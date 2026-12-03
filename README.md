@@ -1,0 +1,128 @@
+# od-harness
+
+> [!WARNING]
+> **Experimental.** This repository is an early pilot of the shared OpenDesign lint rules and CI
+> gates. Rules, presets, commands and the workflow inputs will change without notice until the
+> first stable release.
+
+Machine-checked rules for OpenDesign repositories (od-platform, openmotion, opengame), kept in one place and synced to every repository:
+
+- **`od/*` lint rules** written in ESLint plugin format and run by [Oxlint](https://oxc.rs/docs/guide/usage/linter) through `jsPlugins` ([decision record](docs/decisions/0001-oxlint.md));
+- **presets** (`base`, `platform-boundary`, `product`, and the opt-in `react-compiler`) that a repository extends from its `.oxlintrc.json`;
+- **`od-harness` CLI**: a file size budget (`size`) and a baseline ratchet (`ratchet`);
+- **a reusable `harness-gates` workflow** (`.github/workflows/gates.yml`) that runs a repository's gate commands in CI.
+
+Existing debt is frozen in baselines (`oxlint-suppressions.json`, `.harness/size-baseline.json`); new violations fail, and the baselines may only shrink. Error messages are written for coding agents: what was violated, the correct way, and the legitimate exemption, plus a link to the rule's page.
+
+Status: first version (0.1.0-alpha.0). Distributed through the public npm registry as `@open-design/harness` under the `alpha` dist-tag; nothing is published yet, because the CI release workflow is not set up (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
+
+## Rules
+
+| Rule                                                                    | Preset                     | Reports                                                                                       |
+| ----------------------------------------------------------------------- | -------------------------- | --------------------------------------------------------------------------------------------- |
+| [`od/no-product-literal`](docs/rules/no-product-literal.md)             | platform-boundary, product | branching on product identity (`=== "opengame"`, `currentProductId() === …`)                  |
+| [`od/no-shell-imports-product`](docs/rules/no-shell-imports-product.md) | platform-boundary          | static imports from shell files into product directories (configured per repository)          |
+| [`od/no-locale-branch`](docs/rules/no-locale-branch.md)                 | base                       | hard-coded copy in branches derived from the locale (`isZh ? "标题" : "Title"`)               |
+| [`od/no-raw-storage`](docs/rules/no-raw-storage.md)                     | base                       | `localStorage` / `sessionStorage` outside the storage wrapper                                 |
+| [`od/no-swallowed-catch`](docs/rules/no-swallowed-catch.md)             | base                       | empty `catch {}` and `.catch(() => null)`; `// fail-open: <reason>` marks deliberate ones     |
+| [`od/no-raw-fetch`](docs/rules/no-raw-fetch.md)                         | base                       | global `fetch()` outside the API client                                                       |
+| [`od/no-api-path-literal`](docs/rules/no-api-path-literal.md)           | base                       | hand-written `/api/…`, `/motion-api/…` paths outside the API client                           |
+| [`od/no-window-bus`](docs/rules/no-window-bus.md)                       | base                       | `window.dispatchEvent`, `new CustomEvent`, listeners for custom event names on global objects |
+| [`od/no-process-env`](docs/rules/no-process-env.md)                     | base                       | `process.env` outside the env registry                                                        |
+| [`od/no-error-message-match`](docs/rules/no-error-message-match.md)     | base                       | decisions made by matching error message text                                                 |
+| [`od/no-cjk-literal`](docs/rules/no-cjk-literal.md)                     | base                       | CJK text in source literals and JSX text                                                      |
+| [`od/no-constant-flag`](docs/rules/no-constant-flag.md)                 | base                       | module-level `const xxxEnabled = true` feature toggles                                        |
+
+Every rule is tested with ESLint's `RuleTester` and with the same cases run through the Oxlint CLI; both must report the same diagnostics. Together with `scripts/hit-compare.ts`, which compares ESLint and Oxlint hits on real code, that suite is the regression gate for Oxlint upgrades.
+
+## Presets
+
+| Preset                           | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `presets/base.json`              | the ten base `od/*` rules (`od/no-cjk-literal` off in tests and fixtures); Oxlint's `correctness` category (eslint, typescript, unicorn, oxc, react plugins); `react/rules-of-hooks`; `react/exhaustive-deps`; `eslint-comments/no-restricted-disable` forbidding inline disables of `od/*` and `rules-of-hooks`, and disable comments that name no rule (through od-harness's wrapper of the eslint-comments plugin, see [adopting](docs/adopting.md#3-clean-up-what-cannot-be-baselined)); unused disable directives reported as errors; the React Compiler-derived `react/*` rules turned off (see `react-compiler`) |
+| `presets/platform-boundary.json` | `od/no-product-literal`, `od/no-shell-imports-product` (inactive until the repository sets `shell` and `product`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `presets/product.json`           | `od/no-product-literal`; product-package rules (published-imports-only, manifest checks) arrive with stage 2                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `presets/react-compiler.json`    | opt-in: the eight React Compiler-derived rules (`react/refs`, `react/set-state-in-effect`, `react/immutability`, `react/preserve-manual-memoization`, `react/purity`, `react/use-memo`, `react/incompatible-library`, `react/static-components`) as errors; extend it after `base` ([ADR 0002](docs/decisions/0002-react-compiler-rules.md))                                                                                                                                                                                                                                                                            |
+
+Presets are fragments: extend `base` plus the one that matches the repository. A repository that uses React Compiler also extends `react-compiler`, after `base` (od-platform from the start; a product repository in the change that turns React Compiler on). See [ADR 0002](docs/decisions/0002-react-compiler-rules.md).
+
+> **`od/no-shell-imports-product` is silent until it is configured.** `platform-boundary` turns it on, but it only reports once the repository's `.oxlintrc.json` sets both `shell` and `product` (as below). Without them it checks nothing and says nothing, so set them in the adoption change and check that a known shell-to-product import is reported.
+
+```json
+{
+  "extends": [
+    "./node_modules/@open-design/harness/presets/base.json",
+    "./node_modules/@open-design/harness/presets/platform-boundary.json"
+  ],
+  "rules": {
+    "od/no-shell-imports-product": [
+      "error",
+      { "shell": ["studio/src/"], "product": ["studio/src/motion/game/"] }
+    ]
+  }
+}
+```
+
+Oxlint resolves `extends` as file paths, so the `./node_modules/…` prefix is required. The base preset also turns on `reportUnusedDisableDirectives: "error"`, so the root config does not need to.
+
+## CLI
+
+```text
+od-harness size [--update | --init]   file size budget (800 lines; tests and CSS 1,500)
+od-harness ratchet --base <ref>       baselines may only shrink relative to <ref>
+```
+
+See [docs/size.md](docs/size.md) and [docs/ratchet.md](docs/ratchet.md).
+
+## CI
+
+```yaml
+jobs:
+  harness-gates:
+    uses: nexu-io/od-harness/.github/workflows/gates.yml@v1
+    with:
+      commands: pnpm test # optional: extra commands after the gates
+```
+
+The workflow picks pnpm or npm from the lockfile, sets up Node from `.node-version`, installs with the frozen lockfile and runs the gates itself: `oxlint --deny-warnings`, `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"` (through `pnpm exec` or `npx --no-install`), then each line of `commands`, reporting every failure. Full walkthrough: [docs/adopting.md](docs/adopting.md).
+
+## Versioning
+
+- New rules, and changes that make a rule or a preset report more (for example putting the React Compiler rules back into `base`), only ship in minor or major versions (`0.x`: the second number). Patch versions fix false positives, messages and tooling, and may turn rules off. A patch that turns a rule off makes `oxlint` fail in a repository that baselined the rule ("There are suppressions that do not occur anymore") and turns that rule's disable comments into unused directives: the upgrade change runs `oxlint --prune-suppressions` and deletes those comments.
+- An upgrade that adds a rule commits the new rule's baseline entries in the same change (`oxlint --suppress-all` on an otherwise clean branch); a repository without `oxlint-suppressions.json` fixes the new violations instead, because only the adoption change may create a baseline file. `od-harness ratchet` accepts new rule IDs only when the `@open-design/harness` version or `.oxlintrc.json` changed in that change, both owner-reviewed ([docs/ratchet.md](docs/ratchet.md#why-a-config-or-version-change-admits-new-rule-ids)).
+- Oxlint is pinned exactly (`peerDependencies`); an Oxlint upgrade is its own release, after the conformance suite, `pnpm smoke` and `pnpm hit-compare` agree ([ADR 0001](docs/decisions/0001-oxlint.md)).
+- Releases go to the public npm registry under the `alpha` dist-tag (`publishConfig`), published by CI through npm trusted publishing (OIDC, no npm token stored anywhere). That release workflow is not configured yet.
+- Callers reference `gates.yml` by the git tag `v1`.
+
+## Next steps
+
+- **`od-harness baseline move`**: baselines are keyed by path, and `ratchet` rejects debt re-suppressed under a new path, so moving a file with debt means fixing it. The command must exist before the openmotion pilot branch adopts baselines and before files start moving between directories in the migration, whichever comes first.
+- **`budget-exception`**: an owner-approved way through the gates for a single change (for example a PR label that `gates.yml` reads). Not built yet; today the only exemptions are owner-reviewed `overrides` in the lint config.
+- **knip and jscpd as blocking incremental gates** (new findings only, existing ones tolerated), added to the `gates.yml` defaults.
+
+## Development
+
+```sh
+corepack pnpm install
+pnpm check                          # format, lint, size, build, typecheck, test, knip — what CI runs
+pnpm smoke                          # pack, install into fresh npm and pnpm projects, lint with the presets (network)
+pnpm trial <snapshot-dir>...        # run the presets on git checkouts of product repositories (read-only; writes .trial/)
+pnpm hit-compare <snapshot-dir>...  # ESLint vs Oxlint hits on real code (after pnpm build); required before an Oxlint upgrade
+```
+
+| Path                      | Contents                                                                                           |
+| ------------------------- | -------------------------------------------------------------------------------------------------- |
+| `src/plugin/`             | the `od` plugin: one file per rule in `rules/`, shared helpers in `utils/`                         |
+| `src/eslint-comments/`    | the eslint-comments plugin as the presets load it: upstream rules with a fix for Oxlint            |
+| `src/cli/`                | `od-harness size` and `ratchet`                                                                    |
+| `presets/`                | consumer presets; `presets/rules/` holds the rule sets without the plugin binding                  |
+| `test/`                   | RuleTester cases (`test/rules/*.cases.ts`), Oxlint conformance, CLI, presets, workflow tests       |
+| `docs/`                   | rule pages, adoption guide, decision records; upstream issue drafts (`docs/upstream/`, not packed) |
+| `tools/ts-eslint-parser/` | tests and `scripts/hit-compare.ts` only: typescript-eslint's parser pinned to TypeScript 6         |
+| `scripts/`                | `smoke-pack.ts`, `trial.ts`, `hit-compare.ts`                                                      |
+
+This repository lints itself with the base rule set (`.oxlintrc.json` loads both plugins from `src/`).
+
+## License
+
+[Apache-2.0](LICENSE)

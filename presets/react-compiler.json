@@ -1,0 +1,13 @@
+{
+  "plugins": ["react"],
+  "rules": {
+    "react/refs": "error",
+    "react/set-state-in-effect": "error",
+    "react/immutability": "error",
+    "react/preserve-manual-memoization": "error",
+    "react/purity": "error",
+    "react/use-memo": "error",
+    "react/incompatible-library": "error",
+    "react/static-components": "error"
+  }
+}

@@ -1,0 +1,4 @@
+{
+  "extends": ["./rules/product.json"],
+  "jsPlugins": [{ "name": "od", "specifier": "../dist/plugin.mjs" }]
+}

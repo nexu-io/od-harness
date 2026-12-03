@@ -1,0 +1,41 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "extends": ["./presets/rules/base.json"],
+  "jsPlugins": [
+    {
+      "name": "od",
+      "specifier": "./src/plugin/index.ts"
+    },
+    {
+      "name": "eslint-comments",
+      "specifier": "./src/eslint-comments/index.ts"
+    }
+  ],
+  "ignorePatterns": ["dist/**", "node_modules/**", ".trial/**"],
+  "overrides": [
+    {
+      "files": ["test/**", "scripts/**"],
+      "rules": {
+        "od/no-cjk-literal": "off"
+      }
+    },
+    {
+      "files": ["scripts/**"],
+      "rules": {
+        "od/no-process-env": "off"
+      }
+    },
+    {
+      "files": ["scripts/lib/oxlint-diagnostics.ts"],
+      "rules": {
+        "od/no-error-message-match": "off"
+      }
+    },
+    {
+      "files": ["src/plugin/rules/no-api-path-literal.ts"],
+      "rules": {
+        "od/no-api-path-literal": "off"
+      }
+    }
+  ]
+}

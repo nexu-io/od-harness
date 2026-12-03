@@ -1,0 +1,42 @@
+// The `od` rule plugin. ESLint plugin format; Oxlint loads it through `jsPlugins`, ESLint through
+// `plugins: { od }`. Rules only use the API both runners implement (see docs/decisions/0001).
+import { noApiPathLiteral } from "./rules/no-api-path-literal.ts";
+import { noCjkLiteral } from "./rules/no-cjk-literal.ts";
+import { noConstantFlag } from "./rules/no-constant-flag.ts";
+import { noErrorMessageMatch } from "./rules/no-error-message-match.ts";
+import { noLocaleBranch } from "./rules/no-locale-branch.ts";
+import { noProcessEnv } from "./rules/no-process-env.ts";
+import { noProductLiteral } from "./rules/no-product-literal.ts";
+import { noRawFetch } from "./rules/no-raw-fetch.ts";
+import { noRawStorage } from "./rules/no-raw-storage.ts";
+import { noShellImportsProduct } from "./rules/no-shell-imports-product.ts";
+import { noSwallowedCatch } from "./rules/no-swallowed-catch.ts";
+import { noWindowBus } from "./rules/no-window-bus.ts";
+import type { Plugin } from "./public-types.ts";
+
+export type { Plugin, PluginRule, RuleMeta } from "./public-types.ts";
+
+/** Kept in sync with package.json by test/plugin.test.ts. */
+export const VERSION = "0.1.0-alpha.0";
+
+const plugin: Plugin = {
+  meta: { name: "od", version: VERSION },
+  rules: {
+    // platform-boundary
+    "no-product-literal": noProductLiteral,
+    "no-shell-imports-product": noShellImportsProduct,
+    // base
+    "no-locale-branch": noLocaleBranch,
+    "no-raw-storage": noRawStorage,
+    "no-swallowed-catch": noSwallowedCatch,
+    "no-raw-fetch": noRawFetch,
+    "no-api-path-literal": noApiPathLiteral,
+    "no-window-bus": noWindowBus,
+    "no-process-env": noProcessEnv,
+    "no-error-message-match": noErrorMessageMatch,
+    "no-cjk-literal": noCjkLiteral,
+    "no-constant-flag": noConstantFlag,
+  },
+};
+
+export default plugin;

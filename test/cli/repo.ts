@@ -1,0 +1,45 @@
+// Throwaway git repositories for CLI tests.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+export interface TempRepo {
+  dir: string;
+  write(file: string, content: string): void;
+  remove(file: string): void;
+  commit(message?: string): string;
+  cleanup(): void;
+}
+
+export function lines(count: number): string {
+  return Array.from({ length: count }, (_, i) => `export const v${i} = ${i};`).join("\n") + "\n";
+}
+
+export function createRepo(): TempRepo {
+  const dir = mkdtempSync(path.join(tmpdir(), "od-harness-cli-"));
+  const git = (...args: string[]): string =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "test@example.invalid");
+  git("config", "user.name", "test");
+  git("config", "commit.gpgsign", "false");
+  return {
+    dir,
+    write(file, content) {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      writeFileSync(path.join(dir, file), content);
+    },
+    remove(file) {
+      rmSync(path.join(dir, file));
+    },
+    commit(message = "commit") {
+      git("add", "-A");
+      git("commit", "-q", "--allow-empty", "-m", message);
+      return git("rev-parse", "HEAD");
+    },
+    cleanup() {
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}

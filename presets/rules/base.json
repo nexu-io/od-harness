@@ -1,0 +1,47 @@
+{
+  "options": { "reportUnusedDisableDirectives": "error" },
+  "plugins": ["eslint", "typescript", "unicorn", "oxc", "react"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "od/no-locale-branch": "error",
+    "od/no-raw-storage": "error",
+    "od/no-swallowed-catch": "error",
+    "od/no-raw-fetch": "error",
+    "od/no-api-path-literal": "error",
+    "od/no-window-bus": "error",
+    "od/no-process-env": "error",
+    "od/no-error-message-match": "error",
+    "od/no-cjk-literal": "error",
+    "od/no-constant-flag": "error",
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    "react/refs": "off",
+    "react/set-state-in-effect": "off",
+    "react/immutability": "off",
+    "react/preserve-manual-memoization": "off",
+    "react/purity": "off",
+    "react/use-memo": "off",
+    "react/incompatible-library": "off",
+    "react/static-components": "off",
+    "eslint-comments/no-restricted-disable": [
+      "error",
+      "od/*",
+      "react/rules-of-hooks",
+      "react-hooks/rules-of-hooks"
+    ]
+  },
+  "overrides": [
+    {
+      "files": [
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/__tests__/**",
+        "**/__fixtures__/**",
+        "**/fixtures/**"
+      ],
+      "rules": { "od/no-cjk-literal": "off" }
+    }
+  ]
+}

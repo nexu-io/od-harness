@@ -1,0 +1,77 @@
+{
+  "name": "@open-design/harness",
+  "version": "0.1.0-alpha.0",
+  "description": "OpenDesign harness: od/* lint rules for Oxlint (ESLint plugin format), presets, file size budget and baseline ratchet",
+  "keywords": [
+    "eslint-plugin",
+    "harness",
+    "opendesign",
+    "oxlint"
+  ],
+  "homepage": "https://github.com/nexu-io/od-harness#readme",
+  "bugs": "https://github.com/nexu-io/od-harness/issues",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nexu-io/od-harness.git"
+  },
+  "bin": {
+    "od-harness": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "presets",
+    "docs",
+    "!docs/upstream"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/plugin.d.mts",
+      "default": "./dist/plugin.mjs"
+    },
+    "./presets/*": "./presets/*",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "alpha"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc -p .",
+    "test": "vitest run",
+    "lint": "oxlint --deny-warnings",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "knip": "knip",
+    "size": "node src/cli/index.ts size",
+    "smoke": "node scripts/smoke-pack.ts",
+    "trial": "node scripts/trial.ts",
+    "hit-compare": "node scripts/hit-compare.ts",
+    "check": "pnpm format:check && pnpm lint && pnpm size && pnpm build && pnpm typecheck && pnpm test && pnpm knip"
+  },
+  "dependencies": {
+    "@eslint-community/eslint-plugin-eslint-comments": "catalog:"
+  },
+  "devDependencies": {
+    "@od-harness/ts-eslint-parser": "workspace:*",
+    "@types/node": "catalog:",
+    "@typescript-eslint/types": "catalog:",
+    "eslint": "catalog:",
+    "knip": "catalog:",
+    "oxfmt": "catalog:",
+    "oxlint": "catalog:",
+    "tsdown": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "yaml": "catalog:"
+  },
+  "peerDependencies": {
+    "oxlint": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "packageManager": "pnpm@12.26.0"
+}

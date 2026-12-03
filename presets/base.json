@@ -1,0 +1,7 @@
+{
+  "extends": ["./rules/base.json"],
+  "jsPlugins": [
+    { "name": "od", "specifier": "../dist/plugin.mjs" },
+    { "name": "eslint-comments", "specifier": "../dist/eslint-comments.mjs" }
+  ]
+}

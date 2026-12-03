@@ -1,0 +1,17 @@
+{
+  "name": "@od-harness/ts-eslint-parser",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Test-only: typescript-eslint parser pinned to TypeScript 6 (typescript-estree does not support TypeScript 7.0)",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "dependencies": {
+    "@typescript-eslint/parser": "catalog:",
+    "typescript": "catalog:typescript-estree"
+  }
+}

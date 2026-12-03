@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # This repository runs its own reusable gate, like every consumer does. It cannot `exec` its
+  # own od-harness bin, so size and ratchet run from the build inside `commands`.
+  harness-gates:
+    uses: ./.github/workflows/gates.yml
+    with:
+      size: false
+      ratchet: false
+      commands: |
+        pnpm check
+        node dist/cli.mjs ratchet --base "$HARNESS_BASE_REF"
+        pnpm smoke

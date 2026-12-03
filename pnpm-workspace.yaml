@@ -1,0 +1,26 @@
+packages:
+  - .
+  - tools/*
+
+catalog:
+  typescript: 7.0.2
+  vitest: 5.1.2
+  oxlint: 1.96.0
+  oxfmt: 0.81.0
+  tsdown: 0.23.8
+  knip: 6.50.0
+  "@types/node": 26.6.11
+  eslint: 10.16.0
+  "@typescript-eslint/parser": 8.74.0
+  "@typescript-eslint/types": 8.74.0
+  "@eslint-community/eslint-plugin-eslint-comments": 4.8.1
+  yaml: 2.9.1
+
+catalogs:
+  # typescript-estree 8.74 supports TypeScript < 6.1 only; used by tools/ts-eslint-parser.
+  typescript-estree:
+    typescript: 6.0.3
+
+permissions:
+  tsdown:
+    skills: false

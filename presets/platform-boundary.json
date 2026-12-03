@@ -1,0 +1,4 @@
+{
+  "extends": ["./rules/platform-boundary.json"],
+  "jsPlugins": [{ "name": "od", "specifier": "../dist/plugin.mjs" }]
+}

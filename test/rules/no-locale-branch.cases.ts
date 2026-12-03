@@ -1,0 +1,36 @@
+import { invalid, type RuleCases } from "./case-helpers.ts";
+
+const M = "localeBranch";
+
+export const cases: RuleCases = {
+  valid: [
+    "const e = isZh ? title : undefined;",
+    "const f = /^zh/.test(locale) ? 'a' : 'b';",
+    "const g = title ? 'non-locale' : 'branch';",
+    "const h = isZh ? '' : ' ';",
+    "if (isZh) { doSomething(); }",
+    {
+      code: "const zh = locale.startsWith('zh');\nconst c = zh ? 'A' : 'B';",
+      options: [{ trackAliases: false }],
+    },
+    { code: "const a = isZh ? 'a' : 'b';", options: [{ aliasPattern: "^useZh$" }] },
+  ],
+  invalid: [
+    invalid("const a = isZh ? '标题' : 'Title';", [["isZh", M]]),
+    invalid("const b = locale === 'zh-CN' ? `你好 ${t}` : `Hello ${t}`;", [["locale ===", M]]),
+    invalid("const zh = locale.startsWith('zh');\nconst c = zh ? 'A' : 'B';", [["zh ?", M]]),
+    invalid("const isChinese = useI18n().locale === 'zh-CN';\nconst d = !isChinese ? 'x' : 'y';", [
+      ["!isChinese", M],
+    ]),
+    invalid("if (useI18n().locale.startsWith('zh')) {\n  console.log('zh');\n}", [
+      ["useI18n()", M],
+    ]),
+    invalid("const el = <div title={isZh ? '中' : 'en'} />;", [["isZh", M]]),
+    invalid("const h = isGame && isZh ? 'g' : 'G';", [["isGame", M]]),
+    invalid("const s = isZh ? <span>中文</span> : <span>English</span>;", [["isZh", M]]),
+    invalid("const x = (locale as string) === 'zh' ? 'a' : 'b';", [["(locale", M]]),
+    invalid("const a = useZh ? 'a' : 'b';", [["useZh", M]], {
+      options: [{ aliasPattern: "^useZh$" }],
+    }),
+  ],
+};
