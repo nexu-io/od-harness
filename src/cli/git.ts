@@ -32,6 +32,18 @@ export function listFiles(cwd: string, pathspecs: string[] = []): string[] {
 }
 
 /**
+ * Paths, relative to the repository root, that the working tree adds, changes, deletes or moves
+ * relative to `commit` anywhere in the repository (a move counts under both paths), plus untracked
+ * files that are not ignored.
+ */
+export function changedPaths(cwd: string, commit: string): string[] {
+  const top = git(cwd, ["rev-parse", "--show-toplevel"]).trim();
+  const diff = git(top, ["diff", "--name-only", "-z", "--no-renames", commit, "--"]);
+  const untracked = git(top, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  return `${diff}\0${untracked}`.split("\0").filter(Boolean);
+}
+
+/**
  * Tracked files that ignore rules exclude, relative to `cwd`, limited to `pathspecs`: the rules
  * of .gitignore files, .git/info/exclude and core.excludesFile, or with `perDirectory` only those
  * of the files with that name in each directory (for example `.ignore`).

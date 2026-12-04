@@ -3,7 +3,7 @@
 // knip never reports, and tracked files that ignore rules keep away from the tools.
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { ignoredTrackedFiles, listFiles } from "./git.ts";
+import { changedPaths, ignoredTrackedFiles, listFiles } from "./git.ts";
 
 export type ChangedLines = Map<string, [number, number][]>;
 
@@ -51,21 +51,30 @@ export function addedLinesMatching(
 }
 
 /**
- * Tracked files this change adds or edits that ignore rules exclude, among those `pathspecs`
- * selects: jscpd and knip skip them. `perDirectory` adds another ignore file name (jscpd also
+ * Tracked files that ignore rules exclude, among those `pathspecs` selects, when this change adds
+ * or edits them, or edits an ignore file (`ignoreFiles`, by name) anywhere: jscpd and knip skip
+ * such files, so a new file there, or an existing one newly ignored, would escape the gate.
+ * `.gitignore` stands for git's standard rules; other names are read per directory (jscpd also
  * reads `.ignore`).
  */
 export function changedIgnoredFiles(
   cwd: string,
+  commit: string,
   changed: ChangedLines,
   pathspecs: string[],
-  perDirectory: string[] = [],
+  ignoreFiles: string[] = [".gitignore"],
 ): string[] {
   const ignored = new Set([
     ...ignoredTrackedFiles(cwd, pathspecs),
-    ...perDirectory.flatMap((name) => ignoredTrackedFiles(cwd, pathspecs, name)),
+    ...ignoreFiles
+      .filter((name) => name !== ".gitignore")
+      .flatMap((name) => ignoredTrackedFiles(cwd, pathspecs, name)),
   ]);
-  return [...ignored].filter((file) => (changed.get(file) ?? []).length > 0).sort();
+  if (ignored.size === 0) return [];
+  const rulesChanged = changedPaths(cwd, commit).some((file) =>
+    ignoreFiles.includes(path.posix.basename(file)),
+  );
+  return [...ignored].filter((file) => rulesChanged || (changed.get(file) ?? []).length > 0).sort();
 }
 
 /** The JSDoc tags with which knip never reports an export (knip's `isAlwaysIgnored`). */

@@ -168,8 +168,22 @@ describe("od-harness clones", () => {
     expect(result.ok).toBe(false);
     expect(result.errors).toContainEqual(
       expect.stringMatching(
-        /^This change adds or edits tracked files that ignore rules exclude: src\/hidden\.ts\. jscpd does not scan .* Fix: remove the rule .* Exemption: .*"clones": \{"ignore"/,
+        /^jscpd does not scan these tracked files, because \.gitignore or an \.ignore file excludes them, and this change adds or edits them or the ignore rules: src\/hidden\.ts\. .* Fix: remove the rule .* Exemption: .*"clones": \{"ignore"/,
       ),
+    );
+  });
+
+  it("fails when the change ignores the existing copy of a clone it adds", () => {
+    repo.write("src/a.ts", `export const a = 1;\n${block("first")}`);
+    repo.write("src/other.ts", "export const other = 3;\n");
+    const base = repo.commit("base");
+    repo.write(".gitignore", "src/a.ts\n");
+    repo.write("src/c.ts", `export const c = 4;\n${block("third")}`);
+    repo.commit("ignore the original, then copy it");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      /or the ignore rules: src\/a\.ts\. The gate cannot see their clones/,
     );
   });
 

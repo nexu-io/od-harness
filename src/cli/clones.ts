@@ -186,10 +186,10 @@ export function runClones(options: ClonesOptions): ClonesResult {
     );
   }
   // jscpd skips files that .gitignore or an .ignore file excludes, also tracked ones.
-  const hidden = changedIgnoredFiles(cwd, changed, scanned, [".ignore"]);
+  const hidden = changedIgnoredFiles(cwd, commit, changed, scanned, [".gitignore", ".ignore"]);
   if (hidden.length > 0) {
     errors.push(
-      `This change adds or edits tracked files that ignore rules exclude: ${hidden.slice(0, 10).join(", ")}${hidden.length > 10 ? ", …" : ""}. jscpd does not scan files that .gitignore or an .ignore file excludes, so the gate cannot see their clones. Fix: remove the rule that ignores them, or add a "!path" exception after it, so they are scanned. Exemption: generated or vendored code is excluded through "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews.`,
+      `jscpd does not scan these tracked files, because .gitignore or an .ignore file excludes them, and this change adds or edits them or the ignore rules: ${hidden.slice(0, 10).join(", ")}${hidden.length > 10 ? ", …" : ""}. The gate cannot see their clones. Fix: remove the rule that ignores them, or add a "!path" exception after it, so they are scanned. Exemption: generated or vendored code is excluded through "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews.`,
     );
   }
   if (errors.length > 0) errors.push(`See ${CLONES_DOCS}`);

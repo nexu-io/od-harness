@@ -33,7 +33,7 @@ Tagged exports the change does not touch are left alone. Other tags do not hide 
 
 ### Files that .gitignore excludes
 
-knip does not analyse files that `.gitignore` excludes, also tracked ones (`git add -f`), so a file the change adds or edits there would escape the gate. `od-harness unused` fails when the change adds or edits a tracked JavaScript or TypeScript file that ignore rules exclude (`git ls-files --cached --ignored --exclude-standard`, which also reads `.git/info/exclude` and `core.excludesFile` locally). Fix: remove the rule, or add a `!path` exception after it, so knip analyses the file; a file knip must not analyse goes into `ignore` (or `entry`) in the knip configuration, which the owner reviews.
+knip does not analyse files that `.gitignore` excludes, also tracked ones (`git add -f`), so a file the change adds or edits there, or an existing file the change newly ignores, would escape the gate. `od-harness unused` lists the tracked JavaScript and TypeScript files that ignore rules exclude (`git ls-files --cached --ignored --exclude-standard`, which also reads `.git/info/exclude` and `core.excludesFile` locally) and fails when the change adds or edits one of them, or edits a `.gitignore` file anywhere in the repository. Fix: remove the rule, or add a `!path` exception after it, so knip analyses the file; a file knip must not analyse goes into `ignore` (or `entry`) in the knip configuration, which the owner reviews.
 
 ## Configuration
 
