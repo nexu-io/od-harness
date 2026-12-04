@@ -30,6 +30,9 @@ describe("od-harness exit codes", () => {
     expect(main(["help"], repo.dir)).toBe(0);
     expect(main(["clones"], repo.dir)).toBe(2);
     expect(main(["unused", "--bogus"], repo.dir)).toBe(2);
+    expect(main(["baseline"], repo.dir)).toBe(2);
+    expect(main(["baseline", "move", "a"], repo.dir)).toBe(2);
+    expect(main(["baseline", "move", "a", "b", "c"], repo.dir)).toBe(2);
   });
 
   it("2 with a readable message, not a stack, when a check cannot run", () => {

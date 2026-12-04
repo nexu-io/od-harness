@@ -1,0 +1,210 @@
+// od-harness baseline move <from> <to>: after files were moved (git mv), move their baseline
+// entries to the new paths. Every baseline kind keeps its totals; the move is recorded in
+// .harness/moves.json, which the owner reviews and `ratchet` reads.
+//
+// A baseline kind is one LoadedBaseline below. Adding one (for example stylelint counts) means
+// adding a loader to BASELINES; the command, the totals check and the move record stay the same.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { UsageError } from "./git.ts";
+import {
+  MOVES_FILE,
+  type Move,
+  formatMoves,
+  movedPath,
+  normalizeRepoPath,
+  parseMoves,
+  sameMove,
+} from "./moves.ts";
+import { SIZE_BASELINE, formatSizeBaseline, readSizeBaseline } from "./size.ts";
+import {
+  SUPPRESSIONS,
+  type Suppressions,
+  formatSuppressions,
+  parseSuppressions,
+  totals,
+} from "./suppressions.ts";
+
+const MOVE_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/baseline-move.md";
+
+export interface BaselineMoveOptions {
+  cwd: string;
+  from: string;
+  to: string;
+  suppressions?: string;
+}
+
+export interface BaselineMoveResult {
+  ok: boolean;
+  errors: string[];
+  notes: string[];
+}
+
+interface LoadedBaseline {
+  /** The baseline file, relative to the working directory. */
+  file: string;
+  /** The file paths it has entries for. */
+  keys: string[];
+  /** What the entry for `key` holds, for messages. */
+  describe(key: string): string;
+  /** Totals a move must leave unchanged. */
+  totals(): Map<string, number>;
+  /** The baseline with `renamed` keys (old → new) moved: its new text and totals. */
+  rewrite(renamed: Map<string, string>): { text: string; totals: Map<string, number> };
+}
+
+function renameKeys<T>(
+  entries: Record<string, T>,
+  renamed: Map<string, string>,
+): Record<string, T> {
+  return Object.fromEntries(
+    Object.entries(entries).map(([key, v]) => [renamed.get(key) ?? key, v]),
+  );
+}
+
+function loadSuppressions(cwd: string, file: string): LoadedBaseline | null {
+  const abs = path.join(cwd, file);
+  if (!existsSync(abs)) return null;
+  const data = parseSuppressions(readFileSync(abs, "utf8"), file);
+  return {
+    file,
+    keys: Object.keys(data),
+    describe: (key) =>
+      Object.entries(data[key] ?? {})
+        .map(([rule, { count }]) => `${rule} ${count}`)
+        .join(", "),
+    totals: () => totals(data),
+    rewrite(renamed) {
+      const next: Suppressions = renameKeys(data, renamed);
+      return { text: formatSuppressions(next), totals: totals(next) };
+    },
+  };
+}
+
+function loadSizeBaseline(cwd: string): LoadedBaseline | null {
+  const abs = path.join(cwd, SIZE_BASELINE);
+  if (!existsSync(abs)) return null;
+  const data = readSizeBaseline(readFileSync(abs, "utf8"), SIZE_BASELINE);
+  const lineTotal = (files: Record<string, number>): Map<string, number> =>
+    new Map([["lines", Object.values(files).reduce((sum, n) => sum + n, 0)]]);
+  return {
+    file: SIZE_BASELINE,
+    keys: Object.keys(data.files),
+    describe: (key) => `${data.files[key] ?? 0} lines`,
+    totals: () => lineTotal(data.files),
+    rewrite(renamed) {
+      const files = renameKeys(data.files, renamed);
+      return { text: formatSizeBaseline({ files }), totals: lineTotal(files) };
+    },
+  };
+}
+
+const BASELINES: ((cwd: string, suppressions: string) => LoadedBaseline | null)[] = [
+  (cwd, suppressions) => loadSuppressions(cwd, suppressions),
+  (cwd) => loadSizeBaseline(cwd),
+];
+
+function sameTotals(a: Map<string, number>, b: Map<string, number>): boolean {
+  return a.size === b.size && [...a].every(([key, value]) => b.get(key) === value);
+}
+
+function list(items: string[]): string {
+  return `${items.slice(0, 10).join(", ")}${items.length > 10 ? `, … (${items.length} in all)` : ""}`;
+}
+
+export function runBaselineMove(options: BaselineMoveOptions): BaselineMoveResult {
+  const { cwd } = options;
+  const move: Move = {
+    from: normalizeRepoPath(options.from, "<from>"),
+    to: normalizeRepoPath(options.to, "<to>"),
+  };
+  if (move.from === move.to) throw new UsageError("<from> and <to> are the same path");
+  if (move.to.startsWith(`${move.from}/`) || move.from.startsWith(`${move.to}/`)) {
+    throw new UsageError("<to> may not be inside <from>, nor <from> inside <to>");
+  }
+  const suppressions = options.suppressions ?? SUPPRESSIONS;
+  const baselines = BASELINES.map((load) => load(cwd, suppressions)).filter((b) => b !== null);
+  if (baselines.length === 0) {
+    throw new UsageError(
+      `no baseline here: neither ${suppressions} nor ${SIZE_BASELINE} exists. Run od-harness from the directory that holds them (the repository root).`,
+    );
+  }
+
+  const exists = (file: string): boolean => existsSync(path.join(cwd, file));
+  const plans = baselines.map((baseline) => {
+    const renamed = new Map<string, string>();
+    for (const key of baseline.keys) {
+      const to = movedPath(move, key);
+      if (to !== null) renamed.set(key, to);
+    }
+    return { baseline, renamed };
+  });
+  const files = baselines.map((b) => b.file).join(" and ");
+  if (plans.every((plan) => plan.renamed.size === 0)) {
+    return {
+      ok: false,
+      notes: [],
+      errors: [
+        `${files} ${baselines.length > 1 ? "have" : "has"} no entry under ${move.from}, so there is nothing to move. Check <from>: it is the old path, relative to the repository root, exactly as the baseline keys spell it. See ${MOVE_DOCS}`,
+      ],
+    };
+  }
+
+  const stillThere = new Set<string>();
+  const missing = new Set<string>();
+  const taken: string[] = [];
+  for (const { baseline, renamed } of plans) {
+    for (const [from, to] of renamed) {
+      if (exists(from)) stillThere.add(from);
+      if (!exists(to)) missing.add(to);
+      if (baseline.keys.includes(to) && !renamed.has(to)) taken.push(`${baseline.file}: ${to}`);
+    }
+  }
+  const errors: string[] = [];
+  if (stillThere.size > 0) {
+    errors.push(
+      `${list([...stillThere])} still exist${stillThere.size === 1 ? "s" : ""}. A baseline move follows files that were moved; debt never moves to a file while the old one stays. Fix: move the files first (\`git mv ${move.from} ${move.to}\`), then run this command again.`,
+    );
+  }
+  if (missing.size > 0) {
+    errors.push(
+      `${list([...missing])} ${missing.size === 1 ? "does" : "do"} not exist. <to> is the new path of <from> (not its new parent directory). Fix: move the files first (\`git mv ${move.from} ${move.to}\`), or correct <to>.`,
+    );
+  }
+  if (taken.length > 0) {
+    errors.push(
+      `already in the baseline: ${list(taken)}. A move never merges debt into a file that has its own entries. Fix: move to a path without baseline entries, or fix the debt of one of the two files first.`,
+    );
+  }
+  if (errors.length > 0) return { ok: false, errors: [...errors, `See ${MOVE_DOCS}`], notes: [] };
+
+  const notes: string[] = [];
+  const writes: [string, string][] = [];
+  for (const { baseline, renamed } of plans) {
+    if (renamed.size === 0) continue;
+    const { text, totals: after } = baseline.rewrite(renamed);
+    if (!sameTotals(baseline.totals(), after)) {
+      throw new Error(`${baseline.file}: totals changed while moving entries (bug in od-harness)`);
+    }
+    writes.push([baseline.file, text]);
+    const moved = [...renamed].map(([from, to]) => `${from} → ${to} (${baseline.describe(from)})`);
+    notes.push(
+      `${baseline.file}: moved ${renamed.size} ${renamed.size === 1 ? "entry" : "entries"}, totals unchanged: ${list(moved)}`,
+    );
+  }
+  const movesPath = path.join(cwd, MOVES_FILE);
+  const recorded = parseMoves(
+    existsSync(movesPath) ? readFileSync(movesPath, "utf8") : null,
+    MOVES_FILE,
+  );
+  if (!recorded.some((m) => sameMove(m, move))) recorded.push(move);
+  writes.push([MOVES_FILE, formatMoves(recorded)]);
+  for (const [file, text] of writes) {
+    mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    writeFileSync(path.join(cwd, file), text);
+  }
+  notes.push(
+    `recorded ${move.from} → ${move.to} in ${MOVES_FILE}. Commit it with the baselines and the moved files; the owner reviews the move, and \`od-harness ratchet\` accepts the moved entries.`,
+  );
+  return { ok: true, errors: [], notes };
+}

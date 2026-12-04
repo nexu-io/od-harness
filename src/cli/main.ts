@@ -1,5 +1,6 @@
 // od-harness CLI. Exit codes: 0 pass, 1 a check failed, 2 usage or environment error.
 import { parseArgs } from "node:util";
+import { runBaselineMove } from "./baseline-move.ts";
 import { runClones } from "./clones.ts";
 import { EnvironmentError, UsageError } from "./git.ts";
 import { runRatchet } from "./ratchet.ts";
@@ -14,13 +15,17 @@ Commands:
                              --update  tighten the baseline after files shrank (never loosens)
                              --init    create the first baseline (adoption only)
   ratchet --base <ref>       Fail if oxlint-suppressions.json or the size baseline grew
-                             relative to <ref>, lists files <ref> does not have, still
-                             lists deleted files, or appears outside the adoption change.
+                             relative to <ref>, lists files <ref> does not have (unless they
+                             moved there), still lists deleted files, or appears outside the
+                             adoption change.
                              --suppressions <path>  default: oxlint-suppressions.json
                              --lint-config <path>   default: .oxlintrc.json
   clones --base <ref>        Fail on duplicated code (jscpd) that <ref> does not have.
   unused --base <ref>        Fail on unused files, exports and dependencies (knip) that <ref>
                              does not have.
+  baseline move <from> <to>  After moving files (git mv), move their entries in both baselines
+                             to the new paths and record the move in .harness/moves.json.
+                             --suppressions <path>  default: oxlint-suppressions.json
 
 Run from the repository root.`;
 
@@ -79,6 +84,23 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
   if (command === "unused") {
     const result = runUnused({ cwd, base: baseOption(rest) });
     return print("unused", result, result.summary);
+  }
+  if (command === "baseline") {
+    const [sub, ...args] = rest;
+    if (sub !== "move") throw new UsageError(`unknown baseline command "${sub ?? ""}"`);
+    const { values, positionals } = parseArgs({
+      args,
+      options: { suppressions: { type: "string" } },
+      allowPositionals: true,
+      strict: true,
+    });
+    const [from, to, ...extra] = positionals;
+    if (from === undefined || to === undefined || extra.length > 0) {
+      throw new UsageError("baseline move takes exactly two paths: <from> <to>");
+    }
+    const options: Parameters<typeof runBaselineMove>[0] = { cwd, from, to };
+    if (values.suppressions) options.suppressions = values.suppressions;
+    return print("baseline move", runBaselineMove(options), "");
   }
   if (command === undefined || command === "help" || command === "--help" || command === "-h") {
     console.log(HELP);

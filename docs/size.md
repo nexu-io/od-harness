@@ -39,6 +39,7 @@ od-harness size --init      # adoption only: create the baseline from the curren
 - **New file over budget**: split it into smaller modules by responsibility. New files cannot be added to the baseline.
 - **Frozen file grew**: move the code you added, or more, into a new or existing module.
 - **Baseline not tightened**: run `od-harness size --update` and commit `.harness/size-baseline.json`.
+- **Frozen file moved or renamed**: run [`od-harness baseline move <old path> <new path>`](baseline-move.md) instead of `--update`, so the frozen size moves with the file; the file is then judged by the entry under its new path.
 
 ## Exclusions
 

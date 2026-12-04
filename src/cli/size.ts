@@ -62,7 +62,7 @@ export function readSizeBaseline(text: string, origin: string): SizeBaseline {
   return { files: files as Record<string, number> };
 }
 
-function formatSizeBaseline(baseline: SizeBaseline): string {
+export function formatSizeBaseline(baseline: SizeBaseline): string {
   const files = Object.fromEntries(
     Object.entries(baseline.files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   );
@@ -100,11 +100,15 @@ export function runSize(options: SizeOptions): SizeResult {
     const lines = sizes.get(file);
     const limit = limitFor(file);
     if (lines === undefined) {
-      const why = existsSync(path.join(cwd, file))
-        ? `is excluded by ${HARNESS_CONFIG} (size.ignore)`
-        : "no longer exists";
+      const exists = existsSync(path.join(cwd, file));
+      const why = exists ? `is excluded by ${HARNESS_CONFIG} (size.ignore)` : "no longer exists";
+      // A moved file keeps its frozen size only through `baseline move`; --update would drop it.
+      const moved = exists
+        ? ""
+        : " If it was moved or renamed, run `od-harness baseline move <old path> <new path>` instead, so the frozen size moves with it.";
       if (options.update) notes.push(`${file}: removed from the baseline (the file ${why}).`);
-      else errors.push(`${file}: listed in ${SIZE_BASELINE} but the file ${why}. ${tighten}`);
+      else
+        errors.push(`${file}: listed in ${SIZE_BASELINE} but the file ${why}. ${tighten}${moved}`);
     } else if (lines <= limit) {
       if (options.update) {
         notes.push(`${file}: back within budget (${lines}/${limit}); removed from the baseline.`);
