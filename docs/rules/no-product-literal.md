@@ -33,3 +33,9 @@ The product registry or identity module that maps ids to manifests can be exempt
 ```
 
 Both default to the values shown. Setting an option replaces its default.
+
+`products` defaults to the full product names, because the short ids `game` and `motion` are also ordinary words in product code. In a platform repository the short ids are product identities too (manifest `name`, `/api/<name>/`), so list them explicitly:
+
+```json
+["error", { "products": ["opengame", "openmotion", "game", "motion"] }]
+```
