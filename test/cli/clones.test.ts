@@ -70,6 +70,17 @@ describe("od-harness clones", () => {
     expect(result.errors[1]).toMatch(/src\/my copy\.ts:2-\d+/);
   });
 
+  it("fails on a committed clone in a path with a space when the base has one copy", () => {
+    repo.write("src/a.ts", `export const a = 1;\n${block("first")}`);
+    repo.write("src/other.ts", "export const other = 3;\n");
+    const base = repo.commit("base");
+    repo.write("src/my copy.ts", `export const c = 4;\n${block("third")}`);
+    repo.commit("copy");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.summary).toMatch(/1 new against/);
+  });
+
   it("fails on a committed clone in a file whose earlier added line starts with ++", () => {
     const base = setup();
     repo.write("src/other.ts", `++ counter;\nexport const other = 3;\n${block("again")}`);
