@@ -97,18 +97,15 @@ export function listFilesAt(cwd: string, commit: string): Set<string> {
   );
 }
 
-/**
- * Files git sees as renamed between `commit` and the working tree (tracked and staged files;
- * untracked files are not compared), as new path → old path relative to `cwd`.
- */
-export function renamesSince(cwd: string, commit: string): Map<string, string> {
+/** Renames git reports between `commit` and the working tree with `findRenames`, new → old path. */
+function renamePairs(cwd: string, commit: string, findRenames: string[]): Map<string, string> {
   const fields = git(cwd, [
     "diff",
     "--no-ext-diff",
     "--no-textconv",
     "--name-status",
     "-z",
-    "--find-renames",
+    ...findRenames,
     "--relative",
     commit,
     "--",
@@ -129,43 +126,29 @@ export function renamesSince(cwd: string, commit: string): Map<string, string> {
 }
 
 /**
- * The similarity (percent of content) at which a declared baseline move counts as a move. Below
- * git's default of 50%, so a move that was also heavily edited still counts; an unrelated file
- * stays far below it.
+ * Files git sees as renamed between `commit` and the working tree (tracked and staged files;
+ * untracked files are not compared), as new path → old path relative to `cwd`.
+ */
+export function renamesSince(cwd: string, commit: string): Map<string, string> {
+  return renamePairs(cwd, commit, ["--find-renames"]);
+}
+
+/**
+ * The similarity (percent of content) at which `ratchet` and `baseline move` see a rename, so that
+ * baseline entries follow the file. Below git's default of 50%, so a move that was also heavily
+ * edited still counts; an unrelated file stays far below it.
  */
 export const MOVE_SIMILARITY = 30;
 
 /**
- * Whether git pairs `from` at `commit` with `to` in the working tree as a rename of at least
- * MOVE_SIMILARITY percent, comparing these two paths only (both relative to `cwd`). `to` must be
- * tracked: committed or staged (`git mv`, `git add`).
+ * The renames baseline entries may follow (`ratchet`, `baseline move`): files git sees as renamed
+ * between `commit` and the working tree at MOVE_SIMILARITY percent or more, over the whole change
+ * and without git's limit on the number of files it compares (`git diff -M30% -l0 <commit>`), as
+ * new path → old path relative to `cwd`. Only tracked files count: committed or staged (`git mv`,
+ * `git add`).
  */
-export function pairsAsRename(cwd: string, commit: string, from: string, to: string): boolean {
-  const fields = git(cwd, [
-    "diff",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--name-status",
-    "-z",
-    `--find-renames=${MOVE_SIMILARITY}%`,
-    "-l0",
-    "--relative",
-    commit,
-    "--",
-    `:(literal)${from}`,
-    `:(literal)${to}`,
-  ]).split("\0");
-  for (let i = 0; i < fields.length;) {
-    const status = fields[i++] ?? "";
-    if (status === "") break;
-    if (!status.startsWith("R") && !status.startsWith("C")) {
-      i++;
-      continue;
-    }
-    const [source, target] = [fields[i++], fields[i++]];
-    if (status.startsWith("R") && source === from && target === to) return true;
-  }
-  return false;
+export function movesSince(cwd: string, commit: string): Map<string, string> {
+  return renamePairs(cwd, commit, [`--find-renames=${MOVE_SIMILARITY}%`, "-l0"]);
 }
 
 const C_ESCAPES: Record<string, number> = {

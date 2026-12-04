@@ -1,23 +1,14 @@
-// od-harness baseline move <from> <to>: after files were moved (git mv), move their baseline
-// entries to the new paths. Every new file must correspond to its old one (git pairs them as a
-// rename); every baseline kind keeps its totals; the move is recorded in .harness/moves.json,
-// which the owner reviews and `ratchet` reads.
+// od-harness baseline move <from> <to>: after files were moved and the move was staged (git mv),
+// move their baseline entries to the new paths. Every new file must be a rename git sees of its
+// old one, as `ratchet` requires (`git diff -M30% -l0`); every baseline kind keeps its totals.
+// Nothing is recorded besides the baselines: `ratchet` follows the renames git sees, nothing else.
 //
 // A baseline kind is one LoadedBaseline below. Adding one (for example stylelint counts) means
-// adding a loader to BASELINES; the command, the totals check and the move record stay the same.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// adding a loader to BASELINES; the command and the totals check stay the same.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { MOVE_SIMILARITY, UsageError, pairsAsRename, resolveRef } from "./git.ts";
-import {
-  MOVES_FILE,
-  type Move,
-  existsExactly,
-  formatMoves,
-  movedPath,
-  normalizeRepoPath,
-  parseMoves,
-  sameMove,
-} from "./moves.ts";
+import { MOVE_SIMILARITY, UsageError, movesSince, resolveRef } from "./git.ts";
+import { type Move, existsExactly, movedPath, normalizeRepoPath } from "./moves.ts";
 import { SIZE_BASELINE, formatSizeBaseline, readSizeBaseline } from "./size.ts";
 import {
   SUPPRESSIONS,
@@ -34,7 +25,10 @@ export interface BaselineMoveOptions {
   from: string;
   to: string;
   suppressions?: string;
-  /** The commit the old files are read from; default HEAD (the move is staged, not committed). */
+  /**
+   * The commit the move is checked against; default HEAD (the move is staged, not committed). A
+   * pre-check only: `ratchet` decides against the PR base.
+   */
   base?: string;
 }
 
@@ -168,10 +162,15 @@ export function runBaselineMove(options: BaselineMoveOptions): BaselineMoveResul
       if (!exists(from) && exists(to)) pairs.set(from, to);
     }
   }
-  // The same content check as `ratchet` applies to a declared move: an unrelated file is new.
+  // The renames `ratchet` follows: git pairs each new file with its old one over the whole change.
+  // An unrelated file, or a file git pairs with another old file, is not this move.
+  const renames = movesSince(cwd, commit);
   const unrelated = [...pairs]
-    .filter(([from, to]) => !pairsAsRename(cwd, commit, from, to))
-    .map(([from, to]) => `${from} → ${to}`);
+    .filter(([from, to]) => renames.get(to) !== from)
+    .map(([from, to]) => {
+      const other = renames.get(to);
+      return `${from} → ${to}${other === undefined ? "" : ` (git pairs it with ${other})`}`;
+    });
   const errors: string[] = [];
   if (stillThere.size > 0) {
     errors.push(
@@ -190,7 +189,7 @@ export function runBaselineMove(options: BaselineMoveOptions): BaselineMoveResul
   }
   if (unrelated.length > 0) {
     errors.push(
-      `git does not pair ${unrelated.length === 1 ? "this new file with its old one" : "these new files with their old ones"} (no rename of at least ${MOVE_SIMILARITY}% similarity against ${base}): ${list(unrelated)}. Entries only move with files that were moved. Fix: stage the move (\`git mv <old> <new>\`, or \`git add\` both paths) and run this command before committing it; for a move committed already, pass \`--base <the commit before it>\`. A new file whose content does not correspond to the old one is not a move: the old debt is gone with the old file, so prune its entries (\`oxlint --prune-suppressions\`, \`od-harness size --update\`) and fix the violations in the new file, or split it.`,
+      `git does not see ${unrelated.length === 1 ? "this new file as a rename of its old one" : "these new files as renames of their old ones"} (\`git diff -M${MOVE_SIMILARITY}% -l0 ${base}\`, at least ${MOVE_SIMILARITY}% similarity): ${list(unrelated)}. Entries only move with files that were moved, and \`ratchet\` accepts them only under the same condition. Fix: stage the move (\`git mv <old> <new>\`, or \`git add\` both paths) and run this command before committing it; for a move committed already, pass \`--base <the commit before it>\`. A new file whose content does not correspond to the old one is not a move: the old debt is gone with the old file, so prune its entries (\`oxlint --prune-suppressions\`, \`od-harness size --update\`) and fix the violations in the new file, or split it.`,
     );
   }
   if (errors.length > 0) return { ok: false, errors: [...errors, `See ${MOVE_DOCS}`], notes: [] };
@@ -209,19 +208,9 @@ export function runBaselineMove(options: BaselineMoveOptions): BaselineMoveResul
       `${baseline.file}: moved ${renamed.size} ${renamed.size === 1 ? "entry" : "entries"}, totals unchanged: ${list(moved)}`,
     );
   }
-  const movesPath = path.join(cwd, MOVES_FILE);
-  const recorded = parseMoves(
-    existsSync(movesPath) ? readFileSync(movesPath, "utf8") : null,
-    MOVES_FILE,
-  );
-  if (!recorded.some((m) => sameMove(m, move))) recorded.push(move);
-  writes.push([MOVES_FILE, formatMoves(recorded)]);
-  for (const [file, text] of writes) {
-    mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
-    writeFileSync(path.join(cwd, file), text);
-  }
+  for (const [file, text] of writes) writeFileSync(path.join(cwd, file), text);
   notes.push(
-    `recorded ${move.from} → ${move.to} in ${MOVES_FILE}. Commit it with the baselines and the moved files; the owner reviews the move, and \`od-harness ratchet\` accepts the moved entries.`,
+    `commit the baselines with the moved files, in one change; \`od-harness ratchet\` accepts the moved entries while git sees the renames against the PR base (\`git diff -M${MOVE_SIMILARITY}% -l0 <base>\`).`,
   );
   return { ok: true, errors: [], notes };
 }

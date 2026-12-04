@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runBaselineMove } from "../../src/cli/baseline-move.ts";
@@ -14,6 +14,8 @@ afterEach(() => repo.cleanup());
 
 const read = (file: string): string => readFileSync(path.join(repo.dir, file), "utf8");
 const json = (file: string): unknown => JSON.parse(read(file));
+/** Untracked files: the command never adds one, it only rewrites the baselines. */
+const untracked = (): string => repo.git("ls-files", "--others", "--exclude-standard");
 
 function setup(): string {
   repo.write("src/game/a.ts", lines(900));
@@ -37,7 +39,7 @@ function setup(): string {
 }
 
 describe("od-harness baseline move", () => {
-  it("moves a directory's entries in both baselines, keeps the totals and records the move", () => {
+  it("moves a directory's entries in both baselines and keeps the totals", () => {
     const base = setup();
     repo.move("src/game", "packages/game/src");
     const result = runBaselineMove({ cwd: repo.dir, from: "src/game/", to: "./packages/game/src" });
@@ -59,9 +61,7 @@ describe("od-harness baseline move", () => {
     expect(json(".harness/size-baseline.json")).toEqual({
       files: { "packages/game/src/a.ts": 900 },
     });
-    expect(json(".harness/moves.json")).toEqual({
-      moves: [{ from: "src/game", to: "packages/game/src" }],
-    });
+    expect(untracked()).toBe("");
     expect(runSize({ cwd: repo.dir }).ok).toBe(true);
     repo.commit("move");
     const ratchet = runRatchet({ cwd: repo.dir, base });
@@ -74,18 +74,35 @@ describe("od-harness baseline move", () => {
     );
   });
 
-  it("moves a single file and does not record the same move twice", () => {
+  it("moves a single staged file and writes nothing but the baselines", () => {
     setup();
-    const earlier = { from: "src/shell.ts", to: "src/app-shell.ts" };
-    repo.write(".harness/moves.json", JSON.stringify({ moves: [earlier] }));
     repo.move("src/shell.ts", "src/app-shell.ts");
-    expect(runBaselineMove({ cwd: repo.dir, ...earlier }).ok).toBe(true);
+    const result = runBaselineMove({ cwd: repo.dir, from: "src/shell.ts", to: "src/app-shell.ts" });
+    expect(result).toMatchObject({ ok: true, errors: [] });
     expect(Object.keys(json("oxlint-suppressions.json") as object)).toEqual([
       "src/app-shell.ts",
       "src/game/a.ts",
       "src/game/sub/b.ts",
     ]);
-    expect(json(".harness/moves.json")).toEqual({ moves: [earlier] });
+    expect(untracked()).toBe("");
+    // Only the baseline that has an entry under <from> changed.
+    expect(repo.git("diff", "--name-only")).toBe("oxlint-suppressions.json");
+  });
+
+  it("follows edited and renamed files however many the move has (no rename limit)", () => {
+    setup();
+    repo.git("config", "diff.renameLimit", "1");
+    repo.remove("src/game/a.ts");
+    repo.remove("src/game/sub/b.ts");
+    // Both files change name and content, so only git's exhaustive rename detection pairs them,
+    // which diff.renameLimit=1 would skip without -l0.
+    repo.write("src/core/alpha.ts", `// moved\n${lines(900)}`);
+    repo.write("src/core/sub/beta.ts", "b\n// moved\n");
+    repo.stage("src/game", "src/core");
+    const a = runBaselineMove({ cwd: repo.dir, from: "src/game/a.ts", to: "src/core/alpha.ts" });
+    expect(a).toMatchObject({ ok: true, errors: [] });
+    expect(Object.keys(json("oxlint-suppressions.json") as object)).toContain("src/core/alpha.ts");
+    expect(json(".harness/size-baseline.json")).toEqual({ files: { "src/core/alpha.ts": 900 } });
   });
 
   it("refuses while the old files still exist, and writes nothing", () => {
@@ -93,13 +110,14 @@ describe("od-harness baseline move", () => {
     repo.write("packages/game/src/a.ts", lines(900));
     repo.write("packages/game/src/sub/b.ts", "b\n");
     const before = read("oxlint-suppressions.json");
+    const others = untracked();
     const result = runBaselineMove({ cwd: repo.dir, from: "src/game", to: "packages/game/src" });
     expect(result.ok).toBe(false);
     expect(result.errors[0]).toMatch(
       /^src\/game\/a\.ts, src\/game\/sub\/b\.ts still exist\. A baseline move follows files that were moved; .* Fix: move the files first \(`git mv src\/game packages\/game\/src`\)/,
     );
     expect(read("oxlint-suppressions.json")).toBe(before);
-    expect(existsSync(path.join(repo.dir, ".harness/moves.json"))).toBe(false);
+    expect(untracked()).toBe(others);
   });
 
   it("refuses when the new path does not exist or already has entries", () => {
@@ -128,22 +146,42 @@ describe("od-harness baseline move", () => {
     });
     expect(result.ok).toBe(false);
     expect(result.errors[0]).toMatch(
-      /^git does not pair this new file with its old one \(no rename of at least 30% similarity against HEAD\): src\/shell\.ts → src\/feature\/new\.ts\. .*Fix: stage the move .*not a move: the old debt is gone with the old file/,
+      /^git does not see this new file as a rename of its old one \(`git diff -M30% -l0 HEAD`, at least 30% similarity\): src\/shell\.ts → src\/feature\/new\.ts\. .*Fix: stage the move .*not a move: the old debt is gone with the old file/,
     );
     expect(read("oxlint-suppressions.json")).toBe(before);
-    expect(existsSync(path.join(repo.dir, ".harness/moves.json"))).toBe(false);
+    expect(untracked()).toBe("");
   });
 
-  it("refuses a move that is not staged, and accepts it once staged or with --base", () => {
+  it("refuses a move that is not staged and writes nothing; accepts it once staged or with --base", () => {
     setup();
     repo.remove("src/game/a.ts");
     repo.write("src/core/a.ts", lines(900));
     const options = { cwd: repo.dir, from: "src/game/a.ts", to: "src/core/a.ts" };
-    expect(runBaselineMove(options).errors[0]).toMatch(/^git does not pair this new file/);
+    const before = [read("oxlint-suppressions.json"), read(".harness/size-baseline.json")];
+    expect(runBaselineMove(options).errors[0]).toMatch(
+      /^git does not see this new file as a rename/,
+    );
+    expect([read("oxlint-suppressions.json"), read(".harness/size-baseline.json")]).toEqual(before);
+    expect(untracked()).toBe("src/core/a.ts");
     repo.stage("src/game/a.ts", "src/core/a.ts");
+    expect(runBaselineMove(options)).toMatchObject({ ok: true, errors: [] });
+    repo.git("checkout", "--", "oxlint-suppressions.json", ".harness/size-baseline.json");
     const head = repo.commit("move committed before the baselines");
-    expect(runBaselineMove(options).errors[0]).toMatch(/against HEAD/);
+    expect(runBaselineMove(options).errors[0]).toMatch(/`git diff -M30% -l0 HEAD`/);
     expect(runBaselineMove({ ...options, base: `${head}~1` })).toMatchObject({ ok: true });
+  });
+
+  it("refuses a move that git pairs with another old file", () => {
+    setup();
+    // Both old files are removed; the one new file is a copy of src/shell.ts, not of src/game/a.ts.
+    repo.remove("src/game/a.ts");
+    repo.remove("src/shell.ts");
+    repo.write("src/core/a.ts", "s\n");
+    repo.stage("src/game/a.ts", "src/shell.ts", "src/core/a.ts");
+    const result = runBaselineMove({ cwd: repo.dir, from: "src/game/a.ts", to: "src/core/a.ts" });
+    expect(result.errors[0]).toMatch(
+      /src\/game\/a\.ts → src\/core\/a\.ts \(git pairs it with src\/shell\.ts\)/,
+    );
   });
 
   it("follows a case-only rename", () => {

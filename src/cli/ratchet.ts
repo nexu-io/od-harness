@@ -1,27 +1,32 @@
 // od-harness ratchet --base <ref>: the baselines may only shrink. Compares oxlint-suppressions.json
 // and .harness/size-baseline.json in the working tree with the same files at the base ref. A
 // baseline that the base does not have may only appear in the adoption change, which adds the
-// harness to package.json. Entries may follow a moved file (`od-harness baseline move`) when git
-// sees the rename, or .harness/moves.json declares it in this change and the new file's content
-// corresponds to the old one.
+// harness to package.json. Entries may follow a moved file (`od-harness baseline move`) only when
+// git sees the rename at 30% similarity or more (`git diff -M30% -l0 <base>`).
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   MOVE_SIMILARITY,
   UsageError,
   listFilesAt,
-  pairsAsRename,
-  renamesSince,
+  movesSince,
   resolveRef,
   showFile,
 } from "./git.ts";
 import { type RuleChanges, ruleChanges } from "./lint-config.ts";
-import { MOVES_FILE, existsExactly, originalPath, parseMoves, sameMove } from "./moves.ts";
+import { existsExactly } from "./moves.ts";
 import { SIZE_BASELINE, readSizeBaseline } from "./size.ts";
 import { SUPPRESSIONS, parseSuppressions, totals } from "./suppressions.ts";
 
 const RATCHET_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/ratchet.md";
 const HARNESS_PACKAGE = "@opendesignai/harness";
+/** How an accepted move was recognised, in notes and messages. */
+const RENAMED = "git sees the rename";
+
+/** The one condition under which baseline entries follow a file to a new path. */
+function seesRename(base: string): string {
+  return `git sees the rename at ${MOVE_SIMILARITY}% similarity or more (\`git diff -M${MOVE_SIMILARITY}% -l0 ${base}\`)`;
+}
 
 export interface RatchetOptions {
   cwd: string;
@@ -139,56 +144,34 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
     return false;
   };
 
-  // A file the base does not have may take over the entries of a base file it replaces: git sees
-  // the rename, or .harness/moves.json declares the move in this change (`od-harness baseline
-  // move`, owner review) and git pairs the two files at MOVE_SIMILARITY. The old path must be gone,
-  // each old entry moves at most once, and a moved entry never holds more than the old one did.
-  let renames: Map<string, string> | null = null;
-  const baseMoves = parseMoves(showFile(cwd, commit, MOVES_FILE), `${MOVES_FILE}@${options.base}`);
-  const declared = parseMoves(readWorking(cwd, MOVES_FILE), MOVES_FILE).filter(
-    (move) => !baseMoves.some((m) => sameMove(m, move)),
-  );
+  // A file the base does not have may take over the entries of a base file it replaces, only when
+  // git sees the rename over the whole change (movesSince: MOVE_SIMILARITY, no rename limit). The
+  // old path must be gone, each old entry moves at most once, and a moved entry never holds more
+  // than the old one did.
+  let moves: Map<string, string> | null = null;
   const movedFrom = (
     file: string,
     inBase: (from: string) => boolean,
     claimed: Set<string>,
     grows: (from: string) => string | null,
-  ): { from: string; how: string } | { reason: string } | null => {
+  ): { from: string } | { reason: string } | null => {
     if (baseFiles.has(file)) return null;
-    renames ??= renamesSince(cwd, commit);
-    const candidates: { from: string; how: string; declared: boolean }[] = [];
-    const renamed = renames.get(file);
-    if (renamed !== undefined) {
-      candidates.push({ from: renamed, how: "git sees the rename", declared: false });
-    }
-    for (const move of declared) {
-      const from = originalPath(move, file);
-      if (from !== null) {
-        const how = `${MOVES_FILE} declares ${move.from} → ${move.to}`;
-        candidates.push({ from, how, declared: true });
-      }
-    }
-    let reason: string | null = null;
-    for (const { from, how, declared: isDeclared } of candidates) {
-      const growth = inBase(from) ? grows(from) : null;
-      const problem = !inBase(from)
-        ? `${from} has no entry at ${at}`
-        : existsExactly(cwd, from)
-          ? `${from} still exists, so its debt stays there`
-          : claimed.has(from)
-            ? `the entry of ${from} already moved to another file`
-            : growth !== null
-              ? `it holds more than ${from} did at ${at} (${growth})`
-              : isDeclared && !pairsAsRename(cwd, commit, from, file)
-                ? `the content of ${file} does not correspond to ${from} (git sees no rename at ${MOVE_SIMILARITY}% similarity), so it is a new file`
-                : null;
-      if (problem === null) {
-        claimed.add(from);
-        return { from, how };
-      }
-      reason ??= `moved from ${from} (${how}), but ${problem}`;
-    }
-    return reason === null ? null : { reason };
+    moves ??= movesSince(cwd, commit);
+    const from = moves.get(file);
+    if (from === undefined) return null;
+    const growth = inBase(from) ? grows(from) : null;
+    const problem = !inBase(from)
+      ? `${from} has no entry at ${at}`
+      : existsExactly(cwd, from)
+        ? `${from} still exists, so its debt stays there`
+        : claimed.has(from)
+          ? `the entry of ${from} already moved to another file`
+          : growth !== null
+            ? `it holds more than ${from} did at ${at} (${growth})`
+            : null;
+    if (problem !== null) return { reason: `moved from ${from} (${RENAMED}), but ${problem}` };
+    claimed.add(from);
+    return { from };
   };
 
   // 1. oxlint-suppressions.json
@@ -241,14 +224,14 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
               },
             );
       if (moved !== null && "from" in moved) {
-        notes.push(`${file}: baseline entry moved from ${moved.from} (${moved.how}): ${held}`);
+        notes.push(`${file}: baseline entry moved from ${moved.from} (${RENAMED}): ${held}`);
         continue;
       }
       added.push(`${file} (${held})${moved === null ? "" : `: ${moved.reason}`}`);
     }
     if (added.length > 0 && !rejected) {
       errors.push(
-        `${suppressionsPath}: suppresses violations in ${added.length === 1 ? "a file" : `${added.length} files`} that ${at} does not have: ${added.slice(0, 10).join("; ")}${added.length > 10 ? "; …" : ""}. New files do not get a baseline; it only freezes debt that existed when a rule was adopted. Fix: restore the entries from ${options.base}, fix the violations oxlint reports in these files, then run \`oxlint --prune-suppressions\`. A moved or renamed file keeps its debt only when its old path is gone, its entry does not grow, and git sees the rename, or ${MOVES_FILE} declares the move (\`od-harness baseline move <old path> <new path>\`, reviewed by the owner) and git pairs the two files at ${MOVE_SIMILARITY}% similarity.`,
+        `${suppressionsPath}: suppresses violations in ${added.length === 1 ? "a file" : `${added.length} files`} that ${at} does not have: ${added.slice(0, 10).join("; ")}${added.length > 10 ? "; …" : ""}. New files do not get a baseline; it only freezes debt that existed when a rule was adopted. Fix: restore the entries from ${options.base}, fix the violations oxlint reports in these files, then run \`oxlint --prune-suppressions\`. A moved or renamed file keeps its debt (\`od-harness baseline move <old path> <new path>\`) only when its old path is gone, its entry does not grow, and ${seesRename(options.base)}.`,
       );
     }
     if (base !== null) {
@@ -333,12 +316,12 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
           );
           if (moved !== null && "from" in moved) {
             notes.push(
-              `${file}: frozen size moved from ${moved.from} (${moved.how}): ${lines} lines`,
+              `${file}: frozen size moved from ${moved.from} (${RENAMED}): ${lines} lines`,
             );
             continue;
           }
           errors.push(
-            `${SIZE_BASELINE}: adds ${file} (${lines} lines)${moved === null ? "" : `, ${moved.reason}`}. Only files that were over budget at adoption are frozen; a new or newly oversized file must be split instead. Fix: remove the entry and split the file. A moved file keeps its frozen size only when its old path is gone, the size does not grow, and git sees the rename, or ${MOVES_FILE} declares the move (\`od-harness baseline move\`) and git pairs the two files at ${MOVE_SIMILARITY}% similarity.`,
+            `${SIZE_BASELINE}: adds ${file} (${lines} lines)${moved === null ? "" : `, ${moved.reason}`}. Only files that were over budget at adoption are frozen; a new or newly oversized file must be split instead. Fix: remove the entry and split the file. A moved file keeps its frozen size (\`od-harness baseline move\`) only when its old path is gone, the size does not grow, and ${seesRename(options.base)}.`,
           );
         } else if (lines > before) {
           errors.push(

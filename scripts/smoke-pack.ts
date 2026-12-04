@@ -382,8 +382,8 @@ for (const manager of ["npm", "pnpm"] as const) {
   );
   writeFileSync(path.join(app, "studio/src/motion/math.ts"), mathSource("score"));
 
-  // Moving a file with baselined debt: `baseline move` takes its entries along, then every gate
-  // passes against the commit before the move.
+  // Moving a file with baselined debt: `baseline move` takes its entries along and writes nothing
+  // but the baselines, then every gate passes against the commit before the move.
   mkdirSync(path.join(app, "studio/src/shell"), { recursive: true });
   must("git", ["mv", "studio/src/motion/Shell.tsx", "studio/src/shell/Shell.tsx"], app);
   writeFileSync(
@@ -391,19 +391,28 @@ for (const manager of ["npm", "pnpm"] as const) {
     SOURCE.replace("./game/GameStudio", "../motion/game/GameStudio"),
   );
   const beforeMove = run(oxlint, ["studio"], app);
+  const untracked = (): string =>
+    run("git", ["ls-files", "--others", "--exclude-standard"], app).stdout;
+  const untrackedBefore = untracked();
   const move = run(
     cli,
     ["baseline", "move", "studio/src/motion/Shell.tsx", "studio/src/shell/Shell.tsx"],
     app,
   );
   const afterMove = run(oxlint, ["studio"], app);
+  const untrackedAfter = untracked();
+  const created = untrackedAfter !== untrackedBefore;
   must("git", ["add", "-A"], app);
   must("git", ["commit", "-q", "-m", "move the shell"], app);
   const moved = runGates(app, manager, "HEAD~1");
   check(
-    "a moved file loses its baseline until `od-harness baseline move`, then every gate passes",
-    beforeMove.status === 1 && move.status === 0 && afterMove.status === 0 && moved.status === 0,
-    `oxlint ${beforeMove.status} → move ${move.status} → oxlint ${afterMove.status} → gates ${moved.status}: ${moved.status === 0 ? moved.ran.join("; ") : moved.output.slice(-800)}`,
+    "a moved file loses its baseline until `od-harness baseline move` (which adds no file), then every gate passes",
+    beforeMove.status === 1 &&
+      move.status === 0 &&
+      !created &&
+      afterMove.status === 0 &&
+      moved.status === 0,
+    `oxlint ${beforeMove.status} → move ${move.status}${created ? ` (untracked files: ${untrackedAfter.trim()})` : ""} → oxlint ${afterMove.status} → gates ${moved.status}: ${moved.status === 0 ? moved.ran.join("; ") : moved.output.slice(-800)}`,
   );
 
   // A baseline that grows fails the ratchet.

@@ -23,11 +23,12 @@ Commands:
   clones --base <ref>        Fail on duplicated code (jscpd) that <ref> does not have.
   unused --base <ref>        Fail on unused files, exports and dependencies (knip) that <ref>
                              does not have.
-  baseline move <from> <to>  After moving files (git mv), move their entries in both baselines
-                             to the new paths and record the move in .harness/moves.json.
-                             Each new file must be a rename git sees (${MOVE_SIMILARITY}% similarity).
+  baseline move <from> <to>  After moving files (git mv, staged), move their entries in both
+                             baselines to the new paths. Each new file must be a rename git
+                             sees (git diff -M${MOVE_SIMILARITY}% -l0), as ratchet requires.
                              --suppressions <path>  default: oxlint-suppressions.json
-                             --base <ref>           where the old files are read; default HEAD
+                             --base <ref>           check the move against <ref>; default HEAD
+                                                    (a pre-check: ratchet decides)
 
 Run from the repository root.`;
 
