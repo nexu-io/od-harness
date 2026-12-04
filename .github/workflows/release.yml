@@ -1,0 +1,90 @@
+# Publishes @opendesignai/harness to npm through trusted publishing (OIDC): no npm token is stored
+# anywhere. Pushing a version tag (v0.1.0-alpha.1, v0.2.0, ...) on a commit of main publishes that
+# version; the dist-tag comes from `publishConfig.tag` in package.json. The major tag `v1` that
+# callers of gates.yml reference does not match the pattern and never publishes.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The npm trusted publisher is bound to this workflow file and this environment.
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # No dependency cache: a release must not restore anything another workflow run wrote.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Check the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error title=release::Tag '$TAG' does not match package.json version '$version'. Tag the commit that sets the version, as v$version."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error title=release::Tag '$TAG' points at $GITHUB_SHA, which is not on main. Releases are cut from reviewed commits of main only."
+            exit 1
+          fi
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Check
+        run: pnpm check
+
+      - name: Smoke test the packed tarball
+        run: pnpm smoke
+
+      # Publish the tarball `pnpm pack` writes, never the checkout: only pack replaces the
+      # `catalog:` and `workspace:` specifiers.
+      - name: Pack
+        id: pack
+        run: |
+          dir="$RUNNER_TEMP/pack"
+          mkdir -p "$dir"
+          pnpm pack --pack-destination "$dir"
+          tarballs=("$dir"/*.tgz)
+          if [ "${#tarballs[@]}" -ne 1 ] || [ ! -f "${tarballs[0]}" ]; then
+            echo "::error title=release::Expected exactly one tarball in $dir."
+            exit 1
+          fi
+          echo "tarball=${tarballs[0]}" >> "$GITHUB_OUTPUT"
+
+      # Trusted publishing needs npm 11.5.1 or later; npm adds provenance on its own.
+      - name: Publish
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          npm --version
+          npm publish "$TARBALL" --access public
