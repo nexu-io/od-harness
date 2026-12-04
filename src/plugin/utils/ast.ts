@@ -127,17 +127,49 @@ const TYPE_CONTAINERS = new Set([
   "TSTypeAliasDeclaration",
   "TSPropertySignature",
   "TSIndexSignature",
+  // Members of a type literal, which `as` and `satisfies` hold without a TSTypeAnnotation.
+  "TSTypeLiteral",
+  "TSMethodSignature",
+  "TSCallSignatureDeclaration",
+  "TSConstructSignatureDeclaration",
+  "TSTypePredicate",
+  "TSTypeReference",
 ]);
 
-/** True for nodes that only exist in type positions (`type X = "a"`, `typeof x`). */
+/** Expressions whose `typeAnnotation` child is a type: `x as T`, `x satisfies T`, `<T>x`. */
+const TYPE_OPERATORS = new Set(["TSAsExpression", "TSSatisfiesExpression", "TSTypeAssertion"]);
+
+/** An ambient declaration (`declare const`, `declare class`, `declare module`, `declare global`). */
+function isAmbient(node: Node): boolean {
+  return (node as { declare?: unknown }).declare === true;
+}
+
+/**
+ * True for nodes that only exist in type positions (`type X = "a"`, `typeof x`, the type of
+ * `x as { a: "b" }`) or in ambient declarations, which emit no code (`declare const x = "a"`).
+ */
 export function isInTypePosition(node: Node): boolean {
+  let child: Node = node;
   let current: Node | undefined = node.parent;
+  let statement = false;
   while (current) {
     const type = current.type;
-    if (TYPE_CONTAINERS.has(type) || (type.startsWith("TS") && type.endsWith("Type"))) return true;
-    if (type === "Program" || type.endsWith("Statement") || type.endsWith("Declaration")) {
-      return false;
+    if (isAmbient(current)) return true;
+    if (!statement) {
+      if (TYPE_CONTAINERS.has(type) || (type.startsWith("TS") && type.endsWith("Type"))) {
+        return true;
+      }
+      if (
+        TYPE_OPERATORS.has(type) &&
+        (current as { typeAnnotation?: Node }).typeAnnotation === child
+      ) {
+        return true;
+      }
+      // Past the enclosing statement only an ambient ancestor (`declare module`) still counts.
+      statement = type.endsWith("Statement") || type.endsWith("Declaration");
     }
+    if (type === "Program") return false;
+    child = current;
     current = current.parent;
   }
   return false;
