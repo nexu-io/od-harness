@@ -60,13 +60,19 @@ function workspaceFile(cwd: string): string | null {
   }
 }
 
+/** `text` as a literal inside a regular expression. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
  * The harness release a version spec names: a pnpm catalog reference (`catalog:`) with the
  * harness entries of pnpm-workspace.yaml, where the version of a catalog lives.
  */
 function release(spec: string | null, workspace: string | null): string | null {
   if (spec === null || !spec.startsWith("catalog:") || workspace === null) return spec;
-  const entry = /^\s*["']?@opendesignai\/harness["']?\s*:\s*["']?([^"'\s#]+)/gm;
+  const name = escapeRegExp(HARNESS_PACKAGE);
+  const entry = new RegExp(`^\\s*["']?${name}["']?\\s*:\\s*["']?([^"'\\s#]+)`, "gm");
   const versions = [...workspace.matchAll(entry)].map((match) => match[1]);
   return `${spec} (pnpm-workspace.yaml: ${versions.join(", ") || "no entry"})`;
 }
