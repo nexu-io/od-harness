@@ -131,8 +131,38 @@ describe("od-harness unused", () => {
     const result = runUnused({ cwd: repo.dir, base });
     expect(result.ok).toBe(false);
     expect(result.errors[0]).toMatch(
-      /^knip does not analyse these tracked files, because \.gitignore excludes them, and this change adds or edits them or the ignore rules: src\/hidden\.ts\. .* Fix: remove the \.gitignore rule .* Exemption: .*knip configuration, which the owner reviews\.$/,
+      /^knip does not analyse these tracked files, because \.gitignore excludes them, and this change adds or edits them or the ignore rules: src\/hidden\.ts\. .* Fix: change the \.gitignore rule so it no longer matches them, .*`dir\/\*`\), then add `!dir\/file`\. A file knip must not analyse is then excluded in the knip configuration .* The knip configuration alone does not exempt a file that \.gitignore excludes: this check reads only the ignore rules\.$/,
     );
+  });
+
+  it("needs the .gitignore rule changed, not only the knip configuration, for an ignored tracked file", () => {
+    // The base already has a tracked file in a directory .gitignore excludes.
+    repo.write(".gitignore", "src/legacy/\n");
+    repo.write("src/legacy/old.js", "export const old = 1;\n");
+    repo.git("add", "-f", "src/legacy/old.js");
+    const base = setup();
+    // The change only adds an unrelated rule; every ignored tracked file counts then.
+    repo.write(".gitignore", "src/legacy/\n.DS_Store\n");
+    repo.commit("ignore .DS_Store");
+    const unrelated = runUnused({ cwd: repo.dir, base });
+    expect(unrelated.ok).toBe(false);
+    expect(unrelated.errors[0]).toMatch(/or the ignore rules: src\/legacy\/old\.js\./);
+    // The knip configuration alone does not help, and the message says so.
+    repo.write("knip.json", JSON.stringify({ entry: ["src/index.ts"], ignore: ["src/legacy/**"] }));
+    repo.commit("exempt it in the knip configuration");
+    const knipOnly = runUnused({ cwd: repo.dir, base });
+    expect(knipOnly.ok).toBe(false);
+    expect(knipOnly.errors[0]).toMatch(
+      /The knip configuration alone does not exempt a file that \.gitignore excludes/,
+    );
+    // "!path" after a rule that excludes the parent directory re-includes nothing.
+    repo.write(".gitignore", "src/legacy/\n!src/legacy/old.js\n.DS_Store\n");
+    repo.commit("re-include the file after the directory rule");
+    expect(runUnused({ cwd: repo.dir, base }).ok).toBe(false);
+    // As the message says: exclude the directory's contents, then re-include the file.
+    repo.write(".gitignore", "src/legacy/*\n!src/legacy/old.js\n.DS_Store\n");
+    repo.commit("exclude the contents, re-include the file");
+    expect(runUnused({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
   });
 
   it("fails when the change ignores an existing file that would report a new finding", () => {

@@ -169,7 +169,7 @@ export function runClones(options: ClonesOptions): ClonesResult {
   const hidden = changedIgnoredFiles(cwd, commit, changed, scanned, [".gitignore", ".ignore"]);
   if (hidden.length > 0) {
     errors.push(
-      `jscpd does not scan these tracked files, because .gitignore or an .ignore file excludes them, and this change adds or edits them or the ignore rules: ${hidden.slice(0, 10).join(", ")}${hidden.length > 10 ? ", …" : ""}. The gate cannot see their clones. Fix: remove the rule that ignores them, or add a "!path" exception after it, so they are scanned. Exemption: generated or vendored code is excluded through "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews.`,
+      `jscpd does not scan these tracked files, because .gitignore or an .ignore file excludes them, and this change adds or edits them or the ignore rules: ${hidden.slice(0, 10).join(", ")}${hidden.length > 10 ? ", …" : ""}. The gate cannot see their clones. Fix: change the rule so it no longer matches them, or add a \`!path\` exception after it, so jscpd scans them; a rule that excludes a parent directory (\`dir/\`) cannot be undone with \`!path\`, because git does not look inside an excluded directory: exclude its contents instead (\`dir/*\`), then add \`!dir/file\`. Exemption: code the gate does not check (generated or vendored code) is listed in "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews; a file listed there is not reported.`,
     );
   }
   if (errors.length > 0) errors.push(`See ${CLONES_DOCS}`);

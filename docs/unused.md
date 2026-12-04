@@ -33,7 +33,7 @@ Tagged exports the change does not touch are left alone. Other tags do not hide 
 
 ### Files that .gitignore excludes
 
-knip does not analyse files that `.gitignore` excludes, also tracked ones (`git add -f`), so a file the change adds or edits there, or an existing file the change newly ignores, would escape the gate. `od-harness unused` lists the tracked JavaScript and TypeScript files that ignore rules exclude (`git ls-files --cached --ignored --exclude-standard`, which also reads `.git/info/exclude` and `core.excludesFile` locally) and fails when the change adds or edits one of them, or edits a `.gitignore` file anywhere in the repository. Fix: remove the rule, or add a `!path` exception after it, so knip analyses the file; a file knip must not analyse goes into `ignore` (or `entry`) in the knip configuration, which the owner reviews.
+knip does not analyse files that `.gitignore` excludes, also tracked ones (`git add -f`), so a file the change adds or edits there, or an existing file the change newly ignores, would escape the gate. `od-harness unused` lists the tracked JavaScript and TypeScript files that ignore rules exclude (`git ls-files --cached --ignored --exclude-standard`, which also reads `.git/info/exclude` and `core.excludesFile` locally) and fails when the change adds or edits one of them, or edits a `.gitignore` file anywhere in the repository. Fix: change the rule so it no longer matches the file, or add a `!path` exception after it, so knip analyses the file. A rule that excludes a parent directory (`dir/`) cannot be undone with `!path`, because git does not look inside an excluded directory: exclude its contents instead (`dir/*`), then add `!dir/file`. A file knip must not analyse is then excluded in the knip configuration (`ignore`, or `entry` if it runs on its own), which the owner reviews. The knip configuration alone does not exempt a file that `.gitignore` excludes: this check reads only the ignore rules, so the rule has to change as well.
 
 ## Configuration
 
@@ -56,7 +56,7 @@ The report lists the new findings per type, with a fix and the exemption for eac
 - **Unused file**: import it where it is needed, or delete it. A file that runs on its own (a script, a worker, a configuration) is an entry point: add it to `entry` in the knip configuration (owner review).
 - **Unused export**: delete the export, or the code, if nothing needs it, or import it where it is meant to be used. Do not export code for later. An export used where knip cannot see it goes into the knip configuration (`entry`, `ignore`, `ignoreExportsUsedInFile`), reviewed by the owner.
 - **Tag that hides an export** (`@public`, `@beta`, `@alias`): remove the tag, then treat the export as above. These tags are not an exemption; the knip configuration is.
-- **Tracked file that `.gitignore` excludes**: remove the rule or add a `!path` exception; exempt the file in the knip configuration if knip must not analyse it.
+- **Tracked file that `.gitignore` excludes**: change the rule so it no longer matches the file, or add a `!path` exception (for a file in an excluded directory, exclude `dir/*` instead of `dir/`, then add `!dir/file`); then, if knip must not analyse the file, exclude it in the knip configuration. The knip configuration alone is not enough while `.gitignore` still excludes the file.
 - **Unused dependency**: remove it from `package.json` and the lockfile, or import it. A dependency used where knip cannot see it goes into `ignoreDependencies` (owner review).
 
 ## Why knip is a dependency of od-harness

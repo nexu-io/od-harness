@@ -228,7 +228,7 @@ describe("od-harness clones", () => {
     expect(result.ok).toBe(false);
     expect(result.errors).toContainEqual(
       expect.stringMatching(
-        /^jscpd does not scan these tracked files, because \.gitignore or an \.ignore file excludes them, and this change adds or edits them or the ignore rules: src\/hidden\.ts\. .* Fix: remove the rule .* Exemption: .*"clones": \{"ignore"/,
+        /^jscpd does not scan these tracked files, because \.gitignore or an \.ignore file excludes them, and this change adds or edits them or the ignore rules: src\/hidden\.ts\. .* Fix: change the rule so it no longer matches them, .*\(`dir\/\*`\), then add `!dir\/file`\. Exemption: .*"clones": \{"ignore"/,
       ),
     );
   });
