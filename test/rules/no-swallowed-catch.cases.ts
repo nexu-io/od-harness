@@ -3,6 +3,7 @@ import { invalid, type RuleCases } from "./case-helpers.ts";
 const M = "swallowed";
 const block = { what: "this empty catch block" };
 const handler = { what: "this .catch() handler" };
+const then = { what: "this .then() rejection handler" };
 
 export const cases: RuleCases = {
   valid: [
@@ -16,6 +17,13 @@ export const cases: RuleCases = {
     "p.catch(() => fallbackValue);",
     "p.catch(() => {\n  return defaultConfig;\n});",
     "p.catch(() => {\n  // fail-open: the preview is decorative\n  return null;\n});",
+    "try { a(); } catch {\n  ;\n  // fail-open: the cache is optional\n}",
+    "p.then(ok, (e) => report(e));",
+    "p.then(ok);",
+    "p.then(() => null);",
+    "body.cancel().then(ok, () => null);",
+    "// fail-open: prefetch only\np.then(ok, () => undefined);",
+    "p.catch(() => /x/);",
   ],
   invalid: [
     invalid("try { a(); } catch (e) {}", [["catch", M, block]]),
@@ -33,5 +41,15 @@ export const cases: RuleCases = {
     invalid("try { fs.unlinkSync(p); } catch {}", [["catch", M, block]], {
       options: [{ cleanupCallees: [] }],
     }),
+    invalid("try { a(); } catch { ; }", [["catch", M, block]]),
+    invalid("try { a(); } catch { ;; {} }", [["catch", M, block]]),
+    invalid("p.catch(() => 0);", [["() =>", M, handler]]),
+    invalid("p.catch(() => '');", [["() =>", M, handler]]),
+    invalid("p.catch(() => {\n  return `none`;\n});", [["() =>", M, handler]]),
+    invalid("p.then(ok, () => -1);", [["() =>", M, then]]),
+    invalid("p.catch(() => {\n  ;\n});", [["() =>", M, handler]]),
+    invalid("p.then(ok, () => null);", [["() =>", M, then]]),
+    invalid("p.then(undefined, function () {});", [["function", M, then]]),
+    invalid("const v = await load().then((r) => r.json(), () => ({}));", [["() =>", M, then]]),
   ],
 };
