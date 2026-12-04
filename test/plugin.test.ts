@@ -102,17 +102,20 @@ describe("presets", () => {
     expect([...enabled].sort()).toEqual(rules);
   });
 
-  it("base forbids disabling od/* and rules-of-hooks inline and reports unused directives", () => {
+  it("base forbids disabling od/*, rules-of-hooks and its guards inline, reports unused directives and fails on warnings", () => {
     const base = readJson<{ rules: Record<string, unknown>; options: unknown }>(
       "presets/rules/base.json",
     );
-    expect(base.options).toEqual({ reportUnusedDisableDirectives: "error" });
+    expect(base.options).toEqual({ reportUnusedDisableDirectives: "error", denyWarnings: true });
+    // Native rules are matched bare (`rules-of-hooks` also covers `<any prefix>/rules-of-hooks`).
     expect(base.rules["eslint-comments/no-restricted-disable"]).toEqual([
       "error",
       "od/*",
-      "react/rules-of-hooks",
-      "react-hooks/rules-of-hooks",
+      "eslint-comments/*",
+      "rules-of-hooks",
+      "no-abusive-eslint-disable",
     ]);
+    expect(base.rules["unicorn/no-abusive-eslint-disable"]).toBe("error");
     expect(base.rules["react/rules-of-hooks"]).toBe("error");
     expect(base.rules["react/exhaustive-deps"]).toBe("error");
   });

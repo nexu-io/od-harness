@@ -1,5 +1,5 @@
 {
-  "options": { "reportUnusedDisableDirectives": "error" },
+  "options": { "reportUnusedDisableDirectives": "error", "denyWarnings": true },
   "plugins": ["eslint", "typescript", "unicorn", "oxc", "react"],
   "categories": {
     "correctness": "error"
@@ -25,11 +25,13 @@
     "react/use-memo": "off",
     "react/incompatible-library": "off",
     "react/static-components": "off",
+    "unicorn/no-abusive-eslint-disable": "error",
     "eslint-comments/no-restricted-disable": [
       "error",
       "od/*",
-      "react/rules-of-hooks",
-      "react-hooks/rules-of-hooks"
+      "eslint-comments/*",
+      "rules-of-hooks",
+      "no-abusive-eslint-disable"
     ]
   },
   "overrides": [

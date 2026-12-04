@@ -65,6 +65,100 @@ export const b = localStorage.getItem("b");
 `,
 };
 
+// Every rule the presets protect from inline disables, with code that triggers it on the line
+// after `before`. Oxlint 1.96 lets a directive name a native rule bare or behind any prefix
+// (`rules-of-hooks`, `x/rules-of-hooks`), and a JS plugin rule only as `<plugin>/<rule>`.
+// [rule, diagnostic code, before, target]
+const GUARDED: [string, string, string, string][] = [
+  [
+    "od/no-product-literal",
+    "od(no-product-literal)",
+    "",
+    'export const p = (id: string) => id === "opengame";',
+  ],
+  [
+    "od/no-shell-imports-product",
+    "od(no-shell-imports-product)",
+    "",
+    'import { G } from "../motion/game/G";\nexport { G };',
+  ],
+  [
+    "od/no-locale-branch",
+    "od(no-locale-branch)",
+    "",
+    'export const t = (isZh: boolean) => (isZh ? "a" : "b");',
+  ],
+  ["od/no-raw-storage", "od(no-raw-storage)", "", 'export const a = localStorage.getItem("a");'],
+  [
+    "od/no-swallowed-catch",
+    "od(no-swallowed-catch)",
+    "",
+    "export const s = (p: Promise<number>) => p.catch(() => null);",
+  ],
+  ["od/no-raw-fetch", "od(no-raw-fetch)", "", 'export const f = fetch("/x");'],
+  ["od/no-api-path-literal", "od(no-api-path-literal)", "", 'export const u = "/api/users";'],
+  ["od/no-window-bus", "od(no-window-bus)", "", 'export const e = new CustomEvent("x");'],
+  ["od/no-process-env", "od(no-process-env)", "", "export const v = process.env.X;"],
+  [
+    "od/no-error-message-match",
+    "od(no-error-message-match)",
+    "",
+    'export const m = (err: Error) => err.message.includes("x");',
+  ],
+  ["od/no-cjk-literal", "od(no-cjk-literal)", "", 'export const c = "标题";'],
+  ["od/no-constant-flag", "od(no-constant-flag)", "", "export const fooEnabled = true;"],
+  [
+    "react/rules-of-hooks",
+    "react-hooks(rules-of-hooks)",
+    'import { useState } from "react";\nexport function C({ on }: { on: boolean }) {\n',
+    "  if (on) useState(0);\n  return null;\n}",
+  ],
+];
+// The guards themselves: a block directive that turns one off, then a rule-less directive.
+const GUARDS: [string, string][] = [
+  ["eslint-comments/no-restricted-disable", "eslint-comments(no-restricted-disable)"],
+  ["unicorn/no-abusive-eslint-disable", "unicorn(no-abusive-eslint-disable)"],
+];
+interface DisableCase {
+  file: string;
+  directive: string;
+  rule: string;
+  directiveLine: number;
+  /** What a directive that took effect would hide: `<line> <code>`. */
+  hidden: string;
+  text: string;
+}
+const DISABLE_CASES: DisableCase[] = [
+  ...GUARDED,
+  ...GUARDS.map(([id, code]) => [id, code, "", ""] as const),
+].flatMap(([rule, code, before, target]) => {
+  const bare = rule.slice(rule.indexOf("/") + 1);
+  const guard = GUARDS.some(([id]) => id === rule);
+  return [rule, bare, `x/${bare}`].flatMap((name, variant) =>
+    (["eslint", "oxlint"] as const).map((style) => {
+      const directive = guard
+        ? `/* ${style}-disable ${name} */`
+        : `// ${style}-disable-next-line ${name}`;
+      const directiveLine = guard ? 1 : before.split("\n").length;
+      const text = guard
+        ? `${directive}\n/* ${style}-disable */\nexport const a = localStorage.getItem("a");\n`
+        : `${before}${directive}\n${target}\n`;
+      return {
+        file: `studio/src/disable/${bare}.${["full", "bare", "prefixed"][variant]}.${style}.tsx`,
+        directive,
+        rule,
+        directiveLine,
+        hidden: `${directiveLine + 1} ${code}`,
+        text,
+      };
+    }),
+  );
+});
+
+// Only a warning: the base preset's denyWarnings makes it fail the run.
+const WARN_FILE = "studio/src/warn/Warn.ts";
+const WARN_SOURCE = "export const fooEnabled = true;\n";
+
 // CJK copy where the base preset turns od/no-cjk-literal off (tests, fixtures) and where it does not.
 const CJK = 'export const title = "标题";\n';
 const CJK_FILES: [string, boolean][] = [
@@ -162,6 +256,7 @@ let dir = "";
 let diagnostics: Diagnostic[] = [];
 let exitCode = 0;
 let compilerCodes: string[] = [];
+let warnRun = { status: 0, codes: [] as string[] };
 const inFile = (file: string): string[] =>
   diagnostics
     .filter((d) => d.filename === file)
@@ -183,6 +278,10 @@ beforeAll(() => {
   }
   mkdirSync(path.join(dir, path.dirname(COMPILER_FILE)), { recursive: true });
   writeFileSync(path.join(dir, COMPILER_FILE), COMPILER_SOURCE);
+  mkdirSync(path.join(dir, "studio/src/disable"), { recursive: true });
+  for (const c of DISABLE_CASES) writeFileSync(path.join(dir, c.file), c.text);
+  mkdirSync(path.join(dir, path.dirname(WARN_FILE)), { recursive: true });
+  writeFileSync(path.join(dir, WARN_FILE), WARN_SOURCE);
   const rel = (p: string): string => path.relative(dir, path.join(root, p));
   // The root config does not set options.reportUnusedDisableDirectives: the base rule set does.
   const config = (extra: string[]): string =>
@@ -207,6 +306,10 @@ beforeAll(() => {
     path.join(dir, "react-compiler.oxlintrc.json"),
     config(["presets/react-compiler.json"]),
   );
+  // The root config turns one rule down to a warning and sets no options of its own.
+  const warnConfig = JSON.parse(config([])) as { rules: Record<string, unknown> };
+  warnConfig.rules["od/no-constant-flag"] = "warn";
+  writeFileSync(path.join(dir, "warn.oxlintrc.json"), JSON.stringify(warnConfig));
   const lint = (args: string[]): { stdout: string; status: number } => {
     try {
       const stdout = execFileSync(process.execPath, [OXLINT, "-f", "json", ...args], {
@@ -225,6 +328,13 @@ beforeAll(() => {
   compilerCodes = (JSON.parse(compiler.stdout) as { diagnostics: Diagnostic[] }).diagnostics
     .filter((d) => d.filename === COMPILER_FILE)
     .map((d) => d.code ?? "");
+  const warn = lint(["-c", "warn.oxlintrc.json", WARN_FILE]);
+  warnRun = {
+    status: warn.status,
+    codes: (JSON.parse(warn.stdout) as { diagnostics: Diagnostic[] }).diagnostics.map(
+      (d) => `${d.severity} ${d.code ?? d.message}`,
+    ),
+  };
 }, 60_000);
 
 afterAll(() => {
@@ -271,14 +381,20 @@ describe("disable comments that name no rule", () => {
     expect(diagnostics.filter((d) => ruleOf(d) === PARSE_OR_CONFIG_ERROR)).toEqual([]);
   });
 
+  // Rejected twice: by the eslint-comments guard and by Oxlint's native no-abusive-eslint-disable,
+  // which still works if the JS plugins fail to load.
+  const rejected = (line: number): string[] => [
+    `${line} eslint-comments(no-restricted-disable)`,
+    `${line} unicorn(no-abusive-eslint-disable)`,
+  ];
   it.each([
-    ["block.ts", ["1 eslint-comments(no-restricted-disable)", "4 od(no-raw-storage)"]],
-    ["whole-file.ts", ["1 eslint-comments(no-restricted-disable)"]],
-    ["next-line.ts", ["1 eslint-comments(no-restricted-disable)", "3 od(no-raw-storage)"]],
-    ["same-line.ts", ["1 eslint-comments(no-restricted-disable)", "2 od(no-raw-storage)"]],
-    ["oxlint-block.ts", ["1 eslint-comments(no-restricted-disable)", "4 od(no-raw-storage)"]],
-    ["oxlint-next-line.ts", ["2 eslint-comments(no-restricted-disable)", "4 od(no-raw-storage)"]],
-    ["indented.ts", ["2 eslint-comments(no-restricted-disable)"]],
+    ["block.ts", [...rejected(1), "4 od(no-raw-storage)"]],
+    ["whole-file.ts", rejected(1)],
+    ["next-line.ts", [...rejected(1), "3 od(no-raw-storage)"]],
+    ["same-line.ts", [...rejected(1), "2 od(no-raw-storage)"]],
+    ["oxlint-block.ts", [...rejected(1), "4 od(no-raw-storage)"]],
+    ["oxlint-next-line.ts", [...rejected(2), "4 od(no-raw-storage)"]],
+    ["indented.ts", rejected(2)],
   ])(
     "%s: rejected on the comment's line; od/* still runs on the rest of the file",
     (file, want) => {
@@ -293,8 +409,32 @@ describe("disable comments that name no rule", () => {
         d.code === "eslint-comments(no-restricted-disable)",
     );
     expect(report?.message).toBe(
-      "Disabling 'od/*,react/rules-of-hooks,react-hooks/rules-of-hooks' is not allowed.",
+      "Disabling 'od/*,eslint-comments/*,rules-of-hooks,no-abusive-eslint-disable' is not allowed.",
     );
+  });
+});
+
+describe("protected rules cannot be disabled inline under any name", () => {
+  it("the cases cover every od rule, rules-of-hooks and both guards", () => {
+    const rules = new Set(DISABLE_CASES.map((c) => c.rule));
+    expect(rules.size).toBe(15);
+    expect(DISABLE_CASES).toHaveLength(15 * 3 * 2);
+  });
+
+  it.each(DISABLE_CASES.map((c) => [c.directive, c.rule, c] as const))(
+    "%s (%s): the guard rejects the directive or the directive has no effect",
+    (_directive, _rule, c) => {
+      const found = inFile(c.file);
+      const rejected = found.includes(`${c.directiveLine} eslint-comments(no-restricted-disable)`);
+      expect(rejected || found.includes(c.hidden), found.join(", ")).toBe(true);
+    },
+  );
+});
+
+describe("warnings", () => {
+  it("fail the run: the base preset sets denyWarnings, the root config does not", () => {
+    expect(warnRun.codes).toEqual(["warning od(no-constant-flag)"]);
+    expect(warnRun.status).toBe(1);
   });
 });
 
