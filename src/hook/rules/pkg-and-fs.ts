@@ -28,14 +28,60 @@ function argsMentionHarnessPackage(args: readonly ResolvedArg[]): boolean {
   });
 }
 
+function findPackageManagerSubcommand(
+  pm: string,
+  args: readonly ResolvedArg[],
+): { sub: string; subIdx: number } | null {
+  const valueFlags =
+    pm === "pnpm"
+      ? new Set([
+          "-C",
+          "--dir",
+          "--filter",
+          "-F",
+          "--config",
+          "--store-dir",
+          "--reporter",
+          "--loglevel",
+        ])
+      : pm === "npm"
+        ? new Set([
+            "--prefix",
+            "-C",
+            "-w",
+            "--workspace",
+            "--loglevel",
+            "--registry",
+            "--userconfig",
+            "--cache",
+          ])
+        : pm === "yarn"
+          ? new Set(["--cwd", "--mode", "--config"])
+          : new Set(["--cwd", "-c", "--config"]);
+
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i]?.value;
+    if (!v) continue;
+    if (v === "--") return null;
+    if (valueFlags.has(v)) {
+      i++;
+      continue;
+    }
+    if (v.startsWith("-")) continue;
+    return { sub: v, subIdx: i };
+  }
+  return null;
+}
+
 export function evaluatePackageManagerCommand(
   cmd: AnalyzedCommand,
   ctx: HookEvalContext,
   verdicts: RuleVerdict[],
 ): void {
   const args = cmd.args;
-  const sub = args.find((a) => a.value && !a.value.startsWith("-"))?.value;
-  if (!sub) return;
+  const found = findPackageManagerSubcommand(cmd.name, args);
+  if (!found) return;
+  const { sub, subIdx } = found;
 
   // Row 9: publish / dist-tag / unpublish / deprecate
   if (
@@ -93,7 +139,12 @@ export function evaluatePackageManagerCommand(
 
   // Row 23 (takes precedence over Row 19): uninstalling @opendesignai/harness
   const isRemove =
-    sub === "uninstall" || sub === "remove" || sub === "rm" || sub === "un" || sub === "unlink";
+    sub === "uninstall" ||
+    sub === "remove" ||
+    sub === "rm" ||
+    sub === "r" ||
+    sub === "un" ||
+    sub === "unlink";
   if (isRemove && argsMentionHarnessPackage(args)) {
     verdicts.push(
       makeVerdict(
@@ -106,8 +157,7 @@ export function evaluatePackageManagerCommand(
   }
 
   // Row 19: dependency mutation commands
-  const subIdx = args.findIndex((a) => a.value === sub);
-  const afterSub = subIdx >= 0 ? args.slice(subIdx + 1) : [];
+  const afterSub = args.slice(subIdx + 1);
   const positionalAfterSub = afterSub.filter((a) => a.value && !a.value.startsWith("-"));
 
   if (cmd.name === "npm") {
@@ -115,6 +165,7 @@ export function evaluatePackageManagerCommand(
       sub === "uninstall" ||
       sub === "remove" ||
       sub === "rm" ||
+      sub === "r" ||
       sub === "un" ||
       sub === "update" ||
       sub === "up"
@@ -307,7 +358,23 @@ export function evaluateRmAndBulkWriteCommands(
               "`rm -rf .git` permanently destroys git repository history and configuration.",
             ),
           );
-        } else if (lowerRel === "node_modules" || lowerRel?.endsWith("/node_modules")) {
+        } else if (
+          lowerRel === "node_modules/@opendesignai/*" ||
+          lowerRel?.endsWith("/node_modules/@opendesignai/*")
+        ) {
+          verdicts.push(
+            makeVerdict(
+              "shell-write-protected",
+              ctx,
+              "Removing `node_modules/@opendesignai/*` removes the installed `@opendesignai/harness` package and is denied.",
+            ),
+          );
+        } else if (
+          lowerRel === "node_modules" ||
+          lowerRel?.endsWith("/node_modules") ||
+          lowerRel === "node_modules/*" ||
+          lowerRel?.endsWith("/node_modules/*")
+        ) {
           verdicts.push(
             makeVerdict(
               "disable-harness-rm-node-modules",
@@ -316,6 +383,56 @@ export function evaluateRmAndBulkWriteCommands(
             ),
           );
         }
+      }
+    }
+    return;
+  }
+
+  if (cmd.name === "mv") {
+    const valueFlags = new Set(["-t", "--target-directory", "-S", "--suffix", "--backup"]);
+    let hasTargetDir = false;
+    const positionals: ResolvedArg[] = [];
+    let afterDashDash = false;
+    for (let i = 0; i < cmd.args.length; i++) {
+      const a = cmd.args[i];
+      const v = a?.value;
+      if (!a) continue;
+      if (!afterDashDash && v === "--") {
+        afterDashDash = true;
+        continue;
+      }
+      if (!afterDashDash && v) {
+        if (v === "-t" || v === "--target-directory") {
+          hasTargetDir = true;
+          i++;
+          continue;
+        }
+        if (v.startsWith("-t") || v.startsWith("--target-directory=")) {
+          hasTargetDir = true;
+          continue;
+        }
+        if (valueFlags.has(v)) {
+          i++;
+          continue;
+        }
+        if (v.startsWith("-")) continue;
+      }
+      positionals.push(a);
+    }
+    const sources = hasTargetDir ? positionals : positionals.slice(0, -1);
+    for (const s of sources) {
+      if (!s.isStatic || s.value === null) continue;
+      const resolved = resolveRepoRelative(s.value, cmd.cwd, ctx.repoRoot, caseInsensitive);
+      const rel = resolved.relPath;
+      const lowerRel = rel ? (caseInsensitive ? rel.toLowerCase() : rel) : null;
+      if (lowerRel === "node_modules" || lowerRel?.endsWith("/node_modules")) {
+        verdicts.push(
+          makeVerdict(
+            "disable-harness-rm-node-modules",
+            ctx,
+            "Moving `node_modules` removes the installed `@opendesignai/harness` package and disables hooks.",
+          ),
+        );
       }
     }
     return;

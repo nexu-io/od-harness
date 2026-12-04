@@ -89,6 +89,7 @@ export function extractCommandWriteTargets(
     case "install":
     case "ln": {
       let targetDir: ResolvedArg | null = null;
+      let cpRecursive = false;
       const positionals: ResolvedArg[] = [];
       let afterDashDash = false;
       const valueFlags = new Set([
@@ -113,6 +114,11 @@ export function extractCommandWriteTargets(
           i++;
           continue;
         }
+        if (!afterDashDash && a.value?.startsWith("-t") && a.value.length > 2) {
+          const dir = a.value.slice(2);
+          targetDir = { value: a.isStatic ? dir : null, raw: a.raw, isStatic: a.isStatic };
+          continue;
+        }
         if (!afterDashDash && a.value?.startsWith("--target-directory=")) {
           const dir = a.value.slice("--target-directory=".length);
           targetDir = { value: a.isStatic ? dir : null, raw: a.raw, isStatic: a.isStatic };
@@ -122,7 +128,17 @@ export function extractCommandWriteTargets(
           i++;
           continue;
         }
-        if (!afterDashDash && a.value?.startsWith("-")) continue;
+        if (!afterDashDash && a.value?.startsWith("-")) {
+          if (
+            cmdName === "cp" &&
+            (a.value === "--recursive" ||
+              a.value === "--archive" ||
+              (!a.value.startsWith("--") && /[rRa]/.test(a.value.slice(1))))
+          ) {
+            cpRecursive = true;
+          }
+          continue;
+        }
         positionals.push(a);
       }
 
@@ -131,7 +147,7 @@ export function extractCommandWriteTargets(
         for (const p of positionals) pushTarget(p, true);
       }
       if (targetDir) {
-        pushTarget(targetDir);
+        pushTarget(targetDir, cpRecursive);
         for (const src of positionals) {
           if (
             targetDir.isStatic &&
@@ -140,17 +156,23 @@ export function extractCommandWriteTargets(
             src.value !== null
           ) {
             const combined = joinPaths(targetDir.value, pathBasename(src.value));
-            pushTarget({ value: combined, raw: `${targetDir.raw}/${src.raw}`, isStatic: true });
+            pushTarget(
+              { value: combined, raw: `${targetDir.raw}/${src.raw}`, isStatic: true },
+              cpRecursive,
+            );
           }
         }
       } else if (positionals.length >= 2) {
         const dst = positionals[positionals.length - 1];
         if (dst) {
-          pushTarget(dst);
+          pushTarget(dst, cpRecursive);
           for (const src of positionals.slice(0, -1)) {
             if (dst.isStatic && dst.value !== null && src.isStatic && src.value !== null) {
               const combined = joinPaths(dst.value, pathBasename(src.value));
-              pushTarget({ value: combined, raw: `${dst.raw}/${src.raw}`, isStatic: true });
+              pushTarget(
+                { value: combined, raw: `${dst.raw}/${src.raw}`, isStatic: true },
+                cpRecursive,
+              );
             }
           }
         }
@@ -205,13 +227,39 @@ export function extractCommandWriteTargets(
             }
             continue;
           }
-          if (v.startsWith("-i") || v.startsWith("--in-place=")) {
+          if (v.startsWith("--in-place=")) {
             inPlace = true;
             continue;
           }
           if (v === "-e" || v === "-f" || v === "--expression" || v === "--file") {
             hasExplicitScript = true;
             i++;
+            continue;
+          }
+          if (
+            v.startsWith("--expression=") ||
+            v.startsWith("--file=") ||
+            (v.startsWith("-e") && v.length > 2) ||
+            (v.startsWith("-f") && v.length > 2)
+          ) {
+            hasExplicitScript = true;
+            continue;
+          }
+          if (v.startsWith("-") && !v.startsWith("--") && v.slice(1).includes("i")) {
+            inPlace = true;
+            if (v.endsWith("i")) {
+              const nextVal = args[i + 1]?.value;
+              if (
+                nextVal === "" ||
+                (nextVal !== undefined &&
+                  nextVal !== null &&
+                  nextVal.startsWith(".") &&
+                  !nextVal.includes("/") &&
+                  args.length - i >= 4)
+              ) {
+                i++;
+              }
+            }
             continue;
           }
           if (v.startsWith("-")) continue;
@@ -255,8 +303,35 @@ export function extractCommandWriteTargets(
             i++;
             continue;
           }
+          if ((v.startsWith("-e") || v.startsWith("-E")) && v.length > 2) {
+            hasScript = true;
+            targets.push({
+              kind: "inline-code",
+              target: v.slice(2),
+              raw: a.raw,
+              cwd,
+              cwdUnknown,
+              sourceCommand: rawCommand,
+            });
+            continue;
+          }
           if (v.startsWith("-i") || (v.startsWith("-") && !v.startsWith("--") && v.includes("i"))) {
             inPlace = true;
+          }
+          if (v.startsWith("-") && !v.startsWith("--") && (v.endsWith("e") || v.endsWith("E"))) {
+            hasScript = true;
+            const code = args[i + 1];
+            if (code) {
+              targets.push({
+                kind: "inline-code",
+                target: code.isStatic ? code.value : code.raw,
+                raw: code.raw,
+                cwd,
+                cwdUnknown,
+                sourceCommand: rawCommand,
+              });
+            }
+            i++;
             continue;
           }
           if (v.startsWith("-")) continue;
@@ -277,6 +352,13 @@ export function extractCommandWriteTargets(
           const out = args[i + 1];
           if (out) pushTarget(out);
           i++;
+        } else if (v?.startsWith("-o") && v.length > 2) {
+          const p = v.slice(2);
+          pushTarget({
+            value: args[i]?.isStatic ? p : null,
+            raw: args[i]?.raw ?? "",
+            isStatic: Boolean(args[i]?.isStatic),
+          });
         } else if (v?.startsWith("--output=")) {
           const p = v.slice("--output=".length);
           pushTarget({
@@ -296,6 +378,13 @@ export function extractCommandWriteTargets(
           const out = args[i + 1];
           if (out && out.value !== "-") pushTarget(out);
           i++;
+        } else if (v?.startsWith("-O") && v.length > 2 && v !== "-O-") {
+          const p = v.slice(2);
+          pushTarget({
+            value: args[i]?.isStatic ? p : null,
+            raw: args[i]?.raw ?? "",
+            isStatic: Boolean(args[i]?.isStatic),
+          });
         } else if (v?.startsWith("--output-document=")) {
           const p = v.slice("--output-document=".length);
           if (p !== "-") {
@@ -314,7 +403,18 @@ export function extractCommandWriteTargets(
     case "bun": {
       for (let i = 0; i < args.length; i++) {
         const v = args[i]?.value;
-        if (v === "-e" || v === "-p" || v === "--eval" || v === "--print") {
+        if (
+          v === "-e" ||
+          v === "-p" ||
+          v === "--eval" ||
+          v === "--print" ||
+          (v !== null &&
+            v !== undefined &&
+            v.startsWith("-") &&
+            !v.startsWith("--") &&
+            (v.endsWith("e") || v.endsWith("p")) &&
+            /^[ep]+$/.test(v.slice(1)))
+        ) {
           const code = args[i + 1];
           if (code) {
             targets.push({
@@ -337,18 +437,24 @@ export function extractCommandWriteTargets(
             cwdUnknown,
             sourceCommand: rawCommand,
           });
+        } else if ((v?.startsWith("-e") || v?.startsWith("-p")) && v.length > 2) {
+          targets.push({
+            kind: "inline-code",
+            target: v.slice(2),
+            raw: args[i]?.raw ?? "",
+            cwd,
+            cwdUnknown,
+            sourceCommand: rawCommand,
+          });
         }
       }
       break;
     }
 
-    case "python":
-    case "python3":
     case "ruby": {
-      const codeFlag = cmdName === "ruby" ? "-e" : "-c";
       for (let i = 0; i < args.length; i++) {
         const v = args[i]?.value;
-        if (v === codeFlag) {
+        if (v === "-e" || (v && v.startsWith("-") && !v.startsWith("--") && v.endsWith("e"))) {
           const code = args[i + 1];
           if (code) {
             targets.push({
@@ -361,6 +467,15 @@ export function extractCommandWriteTargets(
             });
           }
           i++;
+        } else if (v?.startsWith("-e") && v.length > 2) {
+          targets.push({
+            kind: "inline-code",
+            target: v.slice(2),
+            raw: args[i]?.raw ?? "",
+            cwd,
+            cwdUnknown,
+            sourceCommand: rawCommand,
+          });
         }
       }
       break;
@@ -383,8 +498,58 @@ export function extractCommandWriteTargets(
       break;
     }
 
-    default:
+    default: {
+      if (/^python(?:\d+(?:\.\d+)*)?$/i.test(cmdName)) {
+        for (let i = 0; i < args.length; i++) {
+          const v = args[i]?.value;
+          if (!v) continue;
+          if (
+            v === "-c" ||
+            (v.startsWith("-") &&
+              !v.startsWith("--") &&
+              v.endsWith("c") &&
+              /^[A-Za-z]+$/.test(v.slice(1)))
+          ) {
+            const code = args[i + 1];
+            if (code) {
+              targets.push({
+                kind: "inline-code",
+                target: code.isStatic ? code.value : code.raw,
+                raw: code.raw,
+                cwd,
+                cwdUnknown,
+                sourceCommand: rawCommand,
+              });
+            }
+            break;
+          }
+          if (v.startsWith("-c") && v.length > 2) {
+            targets.push({
+              kind: "inline-code",
+              target: v.slice(2),
+              raw: args[i]?.raw ?? "",
+              cwd,
+              cwdUnknown,
+              sourceCommand: rawCommand,
+            });
+            break;
+          }
+          const cIdx = v.startsWith("-") && !v.startsWith("--") ? v.indexOf("c", 1) : -1;
+          if (cIdx > 0 && /^[A-Za-z]+$/.test(v.slice(1, cIdx))) {
+            targets.push({
+              kind: "inline-code",
+              target: v.slice(cIdx + 1),
+              raw: args[i]?.raw ?? "",
+              cwd,
+              cwdUnknown,
+              sourceCommand: rawCommand,
+            });
+            break;
+          }
+        }
+      }
       break;
+    }
   }
 
   return targets;

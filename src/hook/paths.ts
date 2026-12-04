@@ -86,12 +86,22 @@ export const PROTECTED_LITERAL_FRAGMENTS: readonly string[] = [
   ".gitattributes",
   ".github/",
   "knip.json",
+  "knip.jsonc",
+  "knip.ts",
+  "knip.js",
+  "knip.mjs",
+  "knip.cjs",
   "knip.config.",
+  ".knip.json",
+  ".knip.jsonc",
   "package.json",
   "package-lock.json",
   "pnpm-lock.yaml",
   "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
   "pnpm-workspace.yaml",
+  "AGENTS.md",
   "node_modules/@opendesignai/harness",
 ];
 
@@ -350,12 +360,15 @@ export function classifyProtectedPath(
   return { kind: "none", pattern: null, reason: null };
 }
 
+const STANDALONE_DOT_GIT_RE = /(?:^|['"`\s\\/])\.git(?:['"`\s\\/]|$)/;
+
 /** Detect literal protected file or directory names inside dynamic text or inline code. */
 export function findProtectedLiteralMention(text: string, config?: HookConfig): string | null {
   const lower = text.toLowerCase().replaceAll("\\", "/");
   for (const frag of PROTECTED_LITERAL_FRAGMENTS) {
     if (lower.includes(frag.toLowerCase())) return frag;
   }
+  if (STANDALONE_DOT_GIT_RE.test(lower)) return ".git";
   if (config?.denyFiles) {
     for (const pat of config.denyFiles) {
       const clean = pat.replace(/[*?]+/g, "").replace(/\/+$/, "");

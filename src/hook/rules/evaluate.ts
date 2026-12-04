@@ -224,6 +224,7 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
       evaluateOxlintOrHarnessCommand(cmd, ctx, verdicts);
     } else if (
       cmd.name === "rm" ||
+      cmd.name === "mv" ||
       cmd.name === "patch" ||
       cmd.name === "unzip" ||
       cmd.name === "tar"

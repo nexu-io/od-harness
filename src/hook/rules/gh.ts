@@ -75,6 +75,10 @@ function evaluateGhApi(
       i++;
       continue;
     }
+    if (v?.startsWith("-X") && v.length > 2) {
+      method = v.slice(2).toUpperCase();
+      continue;
+    }
     if (v?.startsWith("--method=")) {
       method = v.slice("--method=".length).toUpperCase();
       continue;
@@ -141,7 +145,7 @@ function evaluateGhApi(
 
   const endpointArg = positionals[0];
   const endpoint = endpointArg?.value ?? endpointArg?.raw ?? "";
-  const isGraphql = endpoint.replace(/^\/+/, "").toLowerCase() === "graphql";
+  const isGraphql = /(?:^|\/)graphql(?:\?|$)/i.test(endpoint);
 
   if (hasBypassParam) {
     verdicts.push(
@@ -214,12 +218,53 @@ function evaluateGhApi(
   );
 }
 
+const GH_TOP_VALUE_FLAGS = new Set([
+  "-R",
+  "--repo",
+  "-H",
+  "--hostname",
+  "-q",
+  "--jq",
+  "-t",
+  "--template",
+  "--format",
+]);
+
+function extractGhSubAndAction(
+  args: readonly ResolvedArg[],
+): { sub: string; subIdx: number; action: string | null } | null {
+  let sub: string | null = null;
+  let subIdx = -1;
+  let action: string | null = null;
+
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i]?.value;
+    if (!v) continue;
+    if (v === "--") break;
+    if (GH_TOP_VALUE_FLAGS.has(v)) {
+      i++;
+      continue;
+    }
+    if (v.startsWith("-")) continue;
+    if (sub === null) {
+      sub = v;
+      subIdx = i;
+      if (sub === "api") break;
+    } else {
+      action = v;
+      break;
+    }
+  }
+
+  return sub === null ? null : { sub, subIdx, action };
+}
+
 export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): RuleVerdict[] {
   const verdicts: RuleVerdict[] = [];
   const args = cmd.args;
-  const sub = args[0]?.value;
-  const action = args[1]?.value;
-  if (!sub) return verdicts;
+  const parsed = extractGhSubAndAction(args);
+  if (!parsed) return verdicts;
+  const { sub, subIdx, action } = parsed;
 
   // Global check for explicit bypass flags on any `gh` command (Row 11)
   if (args.some((a) => a.value !== null && /^--bypass/i.test(a.value))) {
@@ -267,7 +312,7 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
   }
 
   if (sub === "api") {
-    evaluateGhApi(args.slice(1), ctx, verdicts);
+    evaluateGhApi(args.slice(subIdx + 1), ctx, verdicts);
     return verdicts;
   }
 

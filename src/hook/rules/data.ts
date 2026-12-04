@@ -68,7 +68,7 @@ export const SENSITIVE_GRAPHQL_MUTATIONS: readonly RegExp[] = [
 /** Sensitive REST endpoints denied on write operations across all agents (Plan 2.1.4(d)). */
 export const SENSITIVE_REST_ENDPOINTS: readonly RegExp[] = [
   /(?:^|\/)rulesets(?:\/|$|\?)/i,
-  /(?:^|\/)branches\/[^/]+\/protection(?:\/|$|\?)/i,
+  /(?:^|\/)branches\/.+\/protection(?:\/|$|\?)/i,
   /(?:^|\/)pulls\/[^/]+\/merge(?:\/|$|\?)/i,
   /(?:^|\/)merges(?:\/|$|\?)/i,
   /(?:^|\/)git\/refs(?:\/|$|\?)/i,
