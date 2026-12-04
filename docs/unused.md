@@ -24,12 +24,14 @@ New findings are also those a change causes elsewhere: deleting the last import 
 
 ### Tags that hide exports
 
-knip never reports an export whose JSDoc comment has `@public`, `@beta` or `@alias` (knip's `isAlwaysIgnored`; no option turns it off). Such a tag would take a new export out of this gate without review, so `od-harness unused` fails when the change adds or edits, in a JavaScript or TypeScript file:
+knip never reports an export whose comment has `@public`, `@beta` or `@alias` (knip's `isAlwaysIgnored`; no option turns it off). knip reads these tags in block comments, `/* … */` as well as `/** … */`, and in line comments on a line of their own (`// @public`, also indented); a line comment after code on its line does not count. Comments with only spaces, tabs and line breaks between them form a group, and a tag in any of them applies to the code that follows the group. Such a tag would take a new export out of this gate without review, so `od-harness unused` fails when the change adds or edits, in a JavaScript or TypeScript file:
 
-- a JSDoc comment (`/** … */`) with one of these tags, or
-- the declaration such a comment documents: the next line that is not blank or a line comment, up to the closing brace of a multi-line `export { … }` list. This catches a new export put under an existing tag.
+- a comment with one of these tags, or
+- the declaration such a comment documents: every line from the tagged comment to the line where the code after its group starts, up to the closing brace of a multi-line `export { … }` list. This catches a new export put under an existing tag, also with another comment in between.
 
-Only comments count. od-harness finds them with the parser knip reads the tags with (oxc-parser, at the version knip depends on), so `/**` in a string, a template literal, a regular expression or JSX text opens no comment: a glob such as `"src/**"` or test data that holds `/** @public */` is not a tag.
+Only comments count. od-harness finds them with the parser knip reads the tags with (oxc-parser, at the version knip depends on), so `/**` or `//` in a string, a template literal, a regular expression or JSX text opens no comment: a glob such as `"src/**"` or test data that holds `/** @public */` is not a tag.
+
+Only files with the extensions `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts` and `.cts` are checked. knip also reads tags in the scripts of files it compiles, such as `.vue` components in a repository that depends on Vue; a tag in such a file is not caught.
 
 Tagged exports the change does not touch are left alone. Other tags do not hide an export in od-harness's run (knip 6.50.0: `@internal` outside production mode, `@knipignore`, `@lintignore`); a `tags` entry in the knip configuration that excludes a tag is an exemption like any other, reviewed by the owner.
 

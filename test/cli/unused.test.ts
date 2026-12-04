@@ -97,6 +97,52 @@ describe("od-harness unused", () => {
     expect(errors).toMatch(/or exports under such a tag: src\/api\.ts:1 \(@public\)\./);
   });
 
+  it.each([
+    ["a block comment", "/* @public */", 3, "@public"],
+    ["a multi-line block comment", "/*\n * Kept for the plugin API.\n * @beta\n */", 3, "@beta"],
+    ["a line comment of its own", "  // @alias", 3, "@alias"],
+    ["a group of line comments", "// Kept for the plugin API.\n// @public", 4, "@public"],
+  ])("fails on a new export tagged in %s, which knip reads too", (_, comment, line, tag) => {
+    const base = setup();
+    repo.write(
+      "src/lib/a.ts",
+      `export const used = 1;\nexport const stale = 2;\n${comment}\nexport const brandNew = 3;\n`,
+    );
+    repo.commit("tagged export");
+    const result = runUnused({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      new RegExp(`or exports under such a tag: src/lib/a\\.ts:${line} \\(${tag}\\)\\.`),
+    );
+    // knip does not report the export: the tag is what hides it.
+    expect(result.errors.join("\n")).not.toMatch(/brandNew/);
+  });
+
+  it.each([
+    ["// @public", "// @public"],
+    ["/* @public */", "/* @public */"],
+    ["/** @public */ and /* note */", "/** @public */\n/* note */"],
+  ])("fails on a new export placed under an existing %s", (_, comment) => {
+    repo.write("src/api.ts", `${comment}\n`);
+    const base = setup();
+    repo.write("src/api.ts", `${comment}\nexport const brandNew = 1;\n`);
+    repo.commit("export under an existing tag");
+    const errors = runUnused({ cwd: repo.dir, base }).errors.join("\n");
+    expect(errors).toMatch(/or exports under such a tag: src\/api\.ts:1 \(@public\)\./);
+  });
+
+  it("does not take a line comment after code for a tag: knip reports that export", () => {
+    const base = setup();
+    repo.write(
+      "src/lib/a.ts",
+      "export const used = 1;\nexport const stale = 2;\nexport const extra = 3; // @public\n",
+    );
+    const result = runUnused({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors).toContain("  src/lib/a.ts:3 extra");
+    expect(result.errors.join("\n")).not.toMatch(/under such a tag/);
+  });
+
   it("ignores a tag in a string literal: only comments hide exports", () => {
     const base = setup();
     repo.write("src/sample.ts", 'export const sample = "/** @public */ export const x = 1;";\n');
@@ -468,7 +514,7 @@ describe("taggedDeclarations", () => {
       "const c = `/** @alias ${'*/'} */`;", // 3: a template literal
       'const glob = "src/**"; // opens no comment', // 4: a string ending in /**
       "const re = /\\/\\*\\* @public/;", // 5: a regular expression
-      "// /** @public */ in a line comment", // 6: not a JSDoc comment
+      "// /** @public */ in a line comment", // 6: a line comment of its own, which knip reads
       "export const plain = 1;", // 7
       "/** @beta */ /** @public */ export const two = 1;", // 8: two JSDoc comments on one line
       "const d = `${/** @alias */ 1}`;", // 9: a comment inside a template expression
@@ -476,10 +522,45 @@ describe("taggedDeclarations", () => {
       "export const after = 1;", // 11
     ].join("\n");
     expect(taggedDeclarations(text)).toEqual([
+      { tag: "@public", start: 6, end: 7 },
       { tag: "@beta", start: 8, end: 8 },
       { tag: "@public", start: 8, end: 8 },
       { tag: "@alias", start: 9, end: 9 },
       { tag: "@public", start: 10, end: 11 },
+    ]);
+  });
+
+  it("reads tags as knip does: block and own-line comments, grouped while only blanks separate them", () => {
+    const text = [
+      "/* @public */", // 1: a block comment that is not JSDoc
+      "export const block = 1;", // 2
+      "/*", // 3
+      " * Kept for the plugin API.", // 4
+      " * @beta", // 5
+      " */", // 6
+      "export const multiLine = 1;", // 7
+      "\t // @alias", // 8: indented with a tab and a space, still a line of its own
+      "export const lineOwn = 1;", // 9
+      "// Kept for the plugin API.", // 10: a group of two line comments
+      "// @public", // 11
+      "export const lineGroup = 1;", // 12
+      "/** @public */", // 13
+      "/* note */", // 14: same group, so the tag documents line 16
+      "", // 15
+      "export const afterNote = 1;", // 16
+      "export const trailing = 1; // @public", // 17: after code, knip ignores it
+      "export const next = 1;", // 18
+      "/** @alias */ export {", // 19: a multi-line list on the comment's line
+      "  a,", // 20
+      "};", // 21
+    ].join("\n");
+    expect(taggedDeclarations(text)).toEqual([
+      { tag: "@public", start: 1, end: 2 },
+      { tag: "@beta", start: 3, end: 7 },
+      { tag: "@alias", start: 8, end: 9 },
+      { tag: "@public", start: 11, end: 12 },
+      { tag: "@public", start: 13, end: 16 },
+      { tag: "@alias", start: 19, end: 21 },
     ]);
   });
 

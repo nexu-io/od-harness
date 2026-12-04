@@ -112,58 +112,81 @@ export function changedIgnoredFiles(
 /** The JSDoc tags with which knip never reports an export (knip's `isAlwaysIgnored`). */
 const HIDING_TAG = /@(public|beta|alias)\b/;
 
+/** A space, a tab, "\n" or "\r": what knip skips after a comment. */
+const isBlank = (code: number): boolean => code === 32 || code === 9 || code === 10 || code === 13;
+
+/**
+ * Whether knip reads tags from `comment` (knip's `buildJSDocTagLookup`): every block comment,
+ * `/* … *\/` as well as `/** … *\/`, and a line comment with only spaces and tabs before it on its
+ * line. A line comment after code on its line is not read.
+ */
+function readsTags(text: string, comment: Comment): boolean {
+  if (comment.type === "Block") return true;
+  let at = comment.start;
+  while (at > 0 && (text.charCodeAt(at - 1) === 32 || text.charCodeAt(at - 1) === 9)) at--;
+  return at === 0 || text.charCodeAt(at - 1) === 10 || text.charCodeAt(at - 1) === 13;
+}
+
+/**
+ * For each comment, the offset of the code it documents, as knip finds it: the first character
+ * after the comment that is not blank (`isBlank`). Comments with only blanks between them form a
+ * group, and every comment of the group documents the code after the group's last comment.
+ */
+function documentedOffsets(text: string, comments: Comment[]): number[] {
+  const offsets: number[] = [];
+  let reach = text.length;
+  for (let i = comments.length - 1; i >= 0; i--) {
+    let at = comments[i]?.end ?? text.length;
+    while (at < text.length && isBlank(text.charCodeAt(at))) at++;
+    if (at !== comments[i + 1]?.start) reach = at;
+    offsets[i] = reach;
+  }
+  return offsets;
+}
+
 export interface TaggedDeclaration {
   /** The tag, with its "@". */
   tag: string;
-  /** The JSDoc comment's first line (1-based). */
+  /** The first line of the comment that holds the tag (1-based). */
   start: number;
   /** The last line of the declaration it documents (1-based). */
   end: number;
 }
 
 /**
- * JSDoc comments with a tag that hides an export from knip, each with the declaration it
- * documents: the next line that is not blank or a line comment (or the rest of the comment's
- * last line), up to the closing brace of a multi-line `export { … }` list. Only comments count
- * (`scriptComments`, with `file` naming the language), whatever the parser reports: knip reads the
- * tags from the same comments.
+ * Comments with a tag that hides an export from knip, each with the declaration it documents:
+ * the line of the first character after the comment's group (`documentedOffsets`), up to the
+ * closing brace of a multi-line `export { … }` list. Comments count as knip reads them
+ * (`scriptComments`, with `file` naming the language; `readsTags`), whatever the parser reports.
  */
 export function taggedDeclarations(text: string, file = "source.ts"): TaggedDeclaration[] {
-  const lines = text.split("\n");
   const starts = lineStarts(text);
+  const comments = scriptComments(file, text);
+  const documented = documentedOffsets(text, comments);
   const found: TaggedDeclaration[] = [];
-  for (const comment of scriptComments(file, text)) {
-    if (comment.type !== "Block" || !text.startsWith("/**", comment.start)) continue;
-    const i = lineAt(starts, comment.start);
-    // The closing "*/": its line, and its column in that line.
-    const close = lineAt(starts, comment.end - 2);
-    const closeAt = comment.end - 2 - (starts[close] ?? 0);
-    const last = lines[close] ?? "";
-    const body = text.slice(comment.start, comment.end - 2);
-    const tag = HIDING_TAG.exec(body);
-    if (tag) {
-      let declaration = close;
-      let first = last.slice(closeAt + 2);
-      if (first.trim() === "") {
-        declaration = close + 1;
-        while (declaration < lines.length && /^\s*(\/\/.*)?$/.test(lines[declaration] ?? "")) {
-          declaration++;
-        }
-        first = lines[declaration] ?? "";
-      }
-      let end = Math.min(declaration, lines.length - 1);
-      if (/^\s*export\s+(type\s+)?\{/.test(first) && !first.includes("}")) {
-        while (end < lines.length - 1 && !(lines[end] ?? "").includes("}")) end++;
-      }
-      found.push({ tag: tag[0], start: i + 1, end: end + 1 });
+  comments.forEach((comment, i) => {
+    const tag = readsTags(text, comment) ? HIDING_TAG.exec(comment.value) : null;
+    if (!tag) return;
+    const at = documented[i] ?? text.length;
+    const lineEnd = text.indexOf("\n", at);
+    const first = text.slice(at, lineEnd === -1 ? text.length : lineEnd);
+    let end = at;
+    if (/^\s*export\s+(type\s+)?\{/.test(first) && !first.includes("}")) {
+      const close = text.indexOf("}", at);
+      end = close === -1 ? text.length : close;
     }
-  }
+    found.push({
+      tag: tag[0],
+      start: lineAt(starts, comment.start) + 1,
+      end: lineAt(starts, end) + 1,
+    });
+  });
   return found;
 }
 
 /**
- * Exports this change adds or edits under a JSDoc tag that hides them from knip, or tags it
- * adds or edits, as "file:line (@tag)".
+ * Exports this change adds or edits under a tag that hides them from knip, or tags it adds or
+ * edits, as "file:line (@tag)".
  */
 export function hidingTags(cwd: string, changed: ChangedLines): string[] {
   const found: string[] = [];
