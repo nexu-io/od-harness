@@ -4,15 +4,17 @@ Preset: `base`
 
 ## What it reports
 
-References to the global `localStorage` or `sessionStorage`, directly or as `window.` / `globalThis.` / `self.` members:
+References to the global `localStorage` or `sessionStorage`, directly, as `window.` / `globalThis.` / `self.` members (also computed, `window["localStorage"]`), or destructured from those objects:
 
 ```ts
 localStorage.getItem("k");
 const s = window.sessionStorage;
+const t = globalThis["localStorage"];
+const { localStorage: ls } = window;
 if (typeof sessionStorage !== "undefined") …
 ```
 
-Not reported: object keys and class fields named `localStorage`, parameters, imports and local variables that shadow the global, and type-only positions (`typeof localStorage` in a type).
+Not reported: object keys, class members (fields, methods, `accessor`), enum members and labels (`localStorage:` and `break localStorage`) named `localStorage`; parameters, imports and local variables that shadow the global; type-only positions (`typeof localStorage` in a type, the type of `x as { localStorage(): void }`) and ambient declarations (`declare …`), which emit no code.
 
 ## Why
 
