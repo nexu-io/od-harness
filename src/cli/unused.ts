@@ -22,7 +22,7 @@ import {
   unlinkNodeModules,
 } from "./checkout.ts";
 import { EnvironmentError, UsageError, changedLines, renamesSince, resolveRef } from "./git.ts";
-import { changedIgnoredFiles, hidingTags, scriptPathspecs } from "./hiding.ts";
+import { SCRIPT_EXTENSIONS, changedIgnoredFiles, hidingTags, scriptPathspecs } from "./hiding.ts";
 
 const UNUSED_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/unused.md";
 const DEPENDENCY_KEYS = ["dependencies", "devDependencies", "optionalPeerDependencies"] as const;
@@ -329,7 +329,7 @@ export function runUnused(options: UnusedOptions): UnusedResult {
     );
   }
   // knip skips files that .gitignore excludes, also tracked ones.
-  const ignored = changedIgnoredFiles(cwd, commit, changed, scriptPathspecs());
+  const ignored = changedIgnoredFiles(cwd, commit, changed, scriptPathspecs(SCRIPT_EXTENSIONS));
   if (ignored.length > 0) {
     errors.push(
       `knip does not analyse these tracked files, because .gitignore excludes them, and this change adds or edits them or the ignore rules: ${ignored.slice(0, 10).join(", ")}${ignored.length > 10 ? ", …" : ""}. The gate cannot see whether they or their exports are used. Fix: change the .gitignore rule so it no longer matches them, or add a \`!path\` exception after it, so knip analyses them; a rule that excludes a parent directory (\`dir/\`) cannot be undone with \`!path\`, because git does not look inside an excluded directory: exclude its contents instead (\`dir/*\`), then add \`!dir/file\`. A file knip must not analyse is then excluded in the knip configuration ("ignore", or "entry" if it runs on its own), which the owner reviews. The knip configuration alone does not exempt a file that .gitignore excludes: this check reads only the ignore rules.`,

@@ -10,13 +10,23 @@ import { changedPaths, ignoredTrackedFiles, listFiles } from "./git.ts";
 
 export type ChangedLines = Map<string, [number, number][]>;
 
-/** The extensions of the JavaScript and TypeScript files jscpd and knip analyse here. */
-const SCRIPT_EXTENSIONS: string[] = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
+/** The extensions of the JavaScript and TypeScript files knip analyses (its DEFAULT_EXTENSIONS). */
+export const SCRIPT_EXTENSIONS: string[] = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
 
-/** Pathspecs for the script files, minus `ignore` globs (relative to the working directory). */
-export function scriptPathspecs(ignore: string[] = []): string[] {
+/**
+ * The extensions of the files jscpd 5.4.3 scans with the formats of `JSCPD_SETTINGS` (javascript,
+ * typescript, jsx, tsx): knip's, plus `.es` and `.es6`, which jscpd reads as JavaScript. Review it
+ * when upgrading jscpd; test/cli/clones.test.ts runs jscpd on candidate extensions to check it.
+ */
+export const JSCPD_EXTENSIONS: string[] = [...SCRIPT_EXTENSIONS, "es", "es6"];
+
+/**
+ * Pathspecs for the files with these `extensions`, minus `ignore` globs (relative to the working
+ * directory).
+ */
+export function scriptPathspecs(extensions: string[], ignore: string[] = []): string[] {
   return [
-    ...SCRIPT_EXTENSIONS.map((ext) => `:(glob)**/*.${ext}`),
+    ...extensions.map((ext) => `:(glob)**/*.${ext}`),
     ...ignore.map((glob) => `:(exclude,glob)${glob}`),
   ];
 }

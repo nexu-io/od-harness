@@ -10,7 +10,12 @@ import path from "node:path";
 import { runJscpd } from "jscpd";
 import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
 import { EnvironmentError, UsageError, changedLines, resolveRef } from "./git.ts";
-import { addedLinesMatching, changedIgnoredFiles, scriptPathspecs } from "./hiding.ts";
+import {
+  JSCPD_EXTENSIONS,
+  addedLinesMatching,
+  changedIgnoredFiles,
+  scriptPathspecs,
+} from "./hiding.ts";
 
 const CLONES_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/clones.md";
 // The markers jscpd honours, built from parts: the gate reads the raw text of every line this
@@ -163,8 +168,8 @@ export function runClones(options: ClonesOptions): ClonesResult {
     );
   }
   // Markers on the lines this change adds or edits (also markers moved from elsewhere), in the
-  // files jscpd scans.
-  const scanned = scriptPathspecs(ignore);
+  // files jscpd scans: every extension it reads as one of the four formats, `.es` and `.es6` too.
+  const scanned = scriptPathspecs(JSCPD_EXTENSIONS, ignore);
   const markers = addedLinesMatching(cwd, changed, MARKER, scanned);
   if (markers.length > 0) {
     errors.push(

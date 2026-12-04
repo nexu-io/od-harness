@@ -1,6 +1,11 @@
 // od-harness clones runs the jscpd binary od-harness depends on, in throwaway repositories.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { runJscpd } from "jscpd";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { JSCPD_SETTINGS, runClones } from "../../src/cli/clones.ts";
+import { JSCPD_EXTENSIONS } from "../../src/cli/hiding.ts";
 import { createRepo, type TempRepo } from "./repo.ts";
 
 let repo: TempRepo;
@@ -27,6 +32,10 @@ const block = (name: string): string => `export function ${name}(input: number[]
   return clamped > 100 ? clamped - 100 : clamped;
 }
 `;
+
+/** `block` without type annotations, for JavaScript files. */
+const jsBlock = (name: string): string =>
+  block(name).replace("(input: number[]): number", "(input)");
 
 function setup(): string {
   repo.write("src/a.ts", `export const a = 1;\n${block("first")}`);
@@ -273,6 +282,32 @@ describe("od-harness clones", () => {
     );
   });
 
+  // jscpd reads .es and .es6 files as JavaScript, so a copy there pairs with one in a .js file.
+  it.each(["es", "es6"])(
+    "fails on jscpd:ignore markers around a new clone in a .%s file, which jscpd scans",
+    (ext) => {
+      repo.write("src/a.js", `export const a = 1;\n${jsBlock("first")}`);
+      repo.write("src/other.js", "export const other = 3;\n");
+      const base = repo.commit("base");
+      repo.write(`src/b.${ext}`, jsBlock("second"));
+      const plain = runClones({ cwd: repo.dir, base });
+      expect(plain.ok).toBe(false);
+      expect(plain.errors[1]).toMatch(new RegExp(`src/b\\.${ext}:1-`));
+      repo.write(
+        `src/b.${ext}`,
+        `// jscpd:ignore-start\n${jsBlock("second")}// jscpd:ignore-end\n`,
+      );
+      repo.commit("hide a copy");
+      const result = runClones({ cwd: repo.dir, base });
+      expect(result.ok).toBe(false);
+      // jscpd hides the copy: the markers are what fails.
+      expect(result.errors.join("\n")).not.toMatch(/duplicated fragment/);
+      expect(result.errors[0]).toMatch(
+        new RegExp(`^This change adds jscpd:ignore markers .*: src/b\\.${ext} \\(2\\)\\.`),
+      );
+    },
+  );
+
   it("leaves jscpd:ignore markers alone that the change does not touch", () => {
     repo.write("src/m.ts", "// jscpd:ignore-start\nexport const m = 1;\n// jscpd:ignore-end\n");
     const base = setup();
@@ -301,6 +336,27 @@ describe("od-harness clones", () => {
       ),
     );
   });
+
+  it.each(["es", "es6"])(
+    "fails on a tracked clone in a .%s file that .gitignore excludes",
+    (ext) => {
+      repo.write("src/a.js", `export const a = 1;\n${jsBlock("first")}`);
+      repo.write("src/other.js", "export const other = 3;\n");
+      const base = repo.commit("base");
+      repo.write(".gitignore", `src/b.${ext}\n`);
+      repo.write(`src/b.${ext}`, jsBlock("second"));
+      repo.stage(".gitignore");
+      repo.git("add", "-f", `src/b.${ext}`);
+      repo.commit("hide a copy");
+      const result = runClones({ cwd: repo.dir, base });
+      expect(result.ok).toBe(false);
+      expect(result.errors[0]).toMatch(
+        new RegExp(
+          `^jscpd does not scan these tracked files, .*or the ignore rules: src/b\\.${ext}\\. `,
+        ),
+      );
+    },
+  );
 
   it("fails when the change ignores the existing copy of a clone it adds", () => {
     repo.write("src/a.ts", `export const a = 1;\n${block("first")}`);
@@ -342,5 +398,79 @@ describe("od-harness clones", () => {
     repo.write("src/tiny.ts", "export const tiny = 1;\n");
     const base = repo.commit("base");
     expect(() => runClones({ cwd: repo.dir, base })).toThrow(/jscpd scanned no file/);
+  });
+});
+
+describe("JSCPD_EXTENSIONS", () => {
+  // Candidates: extensions that stand for JavaScript or TypeScript somewhere, and files that embed
+  // scripts. Each one appears twice, so every extension jscpd scans has a clone.
+  const CANDIDATES = [
+    "js",
+    "cjs",
+    "mjs",
+    "es",
+    "es6",
+    "jsm",
+    "pac",
+    "jsb",
+    "jscad",
+    "jsfl",
+    "jslib",
+    "jspre",
+    "jss",
+    "sjs",
+    "ssjs",
+    "xsjs",
+    "xsjslib",
+    "njs",
+    "gs",
+    "frag",
+    "jake",
+    "javascript",
+    "bones",
+    "_js",
+    "ts",
+    "mts",
+    "cts",
+    "d.ts",
+    "d.mts",
+    "jsx",
+    "tsx",
+    "json5",
+    "vue",
+    "svelte",
+    "astro",
+    "mdx",
+    "md",
+    "html",
+    "htm",
+  ];
+
+  it("are the extensions jscpd scans with JSCPD_SETTINGS (review on a jscpd upgrade)", () => {
+    for (const dir of ["one", "two"]) {
+      for (const ext of CANDIDATES) repo.write(`${dir}/f.${ext}`, jsBlock("same"));
+    }
+    const temp = mkdtempSync(path.join(tmpdir(), "od-harness-jscpd-"));
+    try {
+      writeFileSync(path.join(temp, "jscpd.json"), JSON.stringify(JSCPD_SETTINGS));
+      const args = ["--config", path.join(temp, "jscpd.json"), "--reporters", "json,silent"];
+      const output = path.join(temp, "report");
+      const result = runJscpd([...args, "--output", output, "--no-colors", "."], {
+        cwd: repo.dir,
+        encoding: "utf8",
+      });
+      expect(result.status).toBe(0);
+      const report = JSON.parse(readFileSync(path.join(output, "jscpd-report.json"), "utf8")) as {
+        duplicates: { firstFile: { name: string }; secondFile: { name: string } }[];
+      };
+      const scanned = new Set(
+        report.duplicates
+          .flatMap((clone) => [clone.firstFile.name, clone.secondFile.name])
+          .map((name) => name.slice(name.lastIndexOf(".") + 1)),
+      );
+      expect([...scanned].sort()).toEqual([...JSCPD_EXTENSIONS].sort());
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
   });
 });
