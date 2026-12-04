@@ -27,7 +27,7 @@ function setupBase(): string {
   repo.write(".oxlintrc.json", "{}\n");
   repo.write(
     "package.json",
-    JSON.stringify({ devDependencies: { "@open-design/harness": "0.1.0" } }),
+    JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.1.0" } }),
   );
   repo.write(
     "oxlint-suppressions.json",
@@ -163,7 +163,7 @@ describe("od-harness ratchet", () => {
     repo.write(".oxlintrc.json", "{}\n");
     repo.write(
       "package.json",
-      JSON.stringify({ devDependencies: { "@open-design/harness": "0.2.0" } }),
+      JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.2.0" } }),
     );
     expect(runRatchet({ cwd: repo.dir, base }).ok).toBe(true);
   });
@@ -194,7 +194,7 @@ describe("od-harness ratchet", () => {
     const base = repo.commit("before adoption");
     repo.write(
       "package.json",
-      JSON.stringify({ devDependencies: { "@open-design/harness": "0.1.0" } }),
+      JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.1.0" } }),
     );
     repo.write(
       "oxlint-suppressions.json",
@@ -203,7 +203,7 @@ describe("od-harness ratchet", () => {
     repo.write(".harness/size-baseline.json", sizeBaseline({ "src/gone.ts": 900 }));
     const result = runRatchet({ cwd: repo.dir, base });
     expect(result.notes.join("\n")).toMatch(
-      /oxlint-suppressions\.json: absent at .*; adoption change \(@open-design\/harness \(none\) → 0\.1\.0\)/,
+      /oxlint-suppressions\.json: absent at .*; adoption change \(@opendesignai\/harness \(none\) → 0\.1\.0\)/,
     );
     expect(result.errors.join("\n")).toMatch(/still lists src\/gone\.ts/);
     repo.write(".harness/size-baseline.json", sizeBaseline({ "src/a.ts": 900 }));
@@ -215,7 +215,7 @@ describe("od-harness ratchet", () => {
     const base = repo.commit("before adoption");
     repo.write(
       "package.json",
-      JSON.stringify({ devDependencies: { "@open-design/harness": "0.1.0" } }),
+      JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.1.0" } }),
     );
     repo.write("src/new.ts", lines(900));
     repo.write(
@@ -237,7 +237,7 @@ describe("od-harness ratchet", () => {
       repo.write(".oxlintrc.json", "{}\n");
       repo.write(
         "package.json",
-        JSON.stringify({ devDependencies: { "@open-design/harness": "0.1.0" } }),
+        JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.1.0" } }),
       );
       return repo.commit("adopted, no baselines");
     }
@@ -251,7 +251,7 @@ describe("od-harness ratchet", () => {
       const result = runRatchet({ cwd: repo.dir, base });
       expect(result.ok).toBe(false);
       expect(result.errors[0]).toMatch(
-        /^oxlint-suppressions\.json is new in this change, but .* has no such file\. A baseline may only be introduced by the adoption change, which adds @open-design\/harness to package\.json\./,
+        /^oxlint-suppressions\.json is new in this change, but .* has no such file\. A baseline may only be introduced by the adoption change, which adds @opendesignai\/harness to package\.json\./,
       );
       expect(result.errors[0]).toMatch(/already depends on it \(0\.1\.0\)/);
       expect(result.errors[0]).toMatch(/Never run `oxlint --suppress-all`/);
@@ -275,7 +275,7 @@ describe("od-harness ratchet", () => {
       repo.write("src/big.ts", lines(1200));
       repo.write(
         "package.json",
-        JSON.stringify({ devDependencies: { "@open-design/harness": "0.2.0" } }),
+        JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.2.0" } }),
       );
       repo.write(
         "oxlint-suppressions.json",
@@ -332,7 +332,7 @@ describe("od-harness ratchet", () => {
       const base = repo.commit("before the harness");
       repo.write(
         "package.json",
-        JSON.stringify({ devDependencies: { "@open-design/harness": "0.1.0" } }),
+        JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.1.0" } }),
       );
       repo.write(
         "oxlint-suppressions.json",
@@ -349,7 +349,7 @@ describe("od-harness ratchet", () => {
       const base = repo.commit("before the harness");
       repo.write(
         "package.json",
-        JSON.stringify({ dependencies: { react: "19.0.0", "@open-design/harness": "catalog:" } }),
+        JSON.stringify({ dependencies: { react: "19.0.0", "@opendesignai/harness": "catalog:" } }),
       );
       repo.write(
         "oxlint-suppressions.json",
@@ -358,7 +358,7 @@ describe("od-harness ratchet", () => {
       const result = runRatchet({ cwd: repo.dir, base });
       expect(result).toMatchObject({ ok: true, errors: [] });
       expect(result.notes.join("\n")).toMatch(
-        /adoption change \(@open-design\/harness \(none\) → catalog:\)/,
+        /adoption change \(@opendesignai\/harness \(none\) → catalog:\)/,
       );
     });
 
@@ -383,7 +383,7 @@ describe("od-harness ratchet", () => {
     repo.write(".oxlintrc.json", "{}\n");
     repo.write(
       "package.json",
-      JSON.stringify({ devDependencies: { "@open-design/harness": "0.1.0" } }),
+      JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.1.0" } }),
     );
     repo.write(
       "oxlint-suppressions.json",
@@ -392,7 +392,7 @@ describe("od-harness ratchet", () => {
     const base = repo.commit("adopted with a suppressions baseline only");
     repo.write(
       "package.json",
-      JSON.stringify({ devDependencies: { "@open-design/harness": "0.2.0" } }),
+      JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.2.0" } }),
     );
     repo.write(
       "oxlint-suppressions.json",
@@ -401,7 +401,7 @@ describe("od-harness ratchet", () => {
     const upgrade = runRatchet({ cwd: repo.dir, base });
     expect(upgrade).toMatchObject({ ok: true, errors: [] });
     expect(upgrade.notes.join("\n")).toMatch(
-      /od\/no-cjk-literal: enters the baseline with 4 \(allowed: @open-design\/harness 0\.1\.0 → 0\.2\.0/,
+      /od\/no-cjk-literal: enters the baseline with 4 \(allowed: @opendesignai\/harness 0\.1\.0 → 0\.2\.0/,
     );
     repo.write(".harness/size-baseline.json", sizeBaseline({ "src/big.ts": 1200 }));
     const withSize = runRatchet({ cwd: repo.dir, base });
@@ -414,7 +414,7 @@ describe("od-harness ratchet", () => {
     repo.write("app/.oxlintrc.json", "{}\n");
     repo.write(
       "app/package.json",
-      JSON.stringify({ devDependencies: { "@open-design/harness": "0.1.0" } }),
+      JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.1.0" } }),
     );
     repo.write(
       "app/oxlint-suppressions.json",

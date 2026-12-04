@@ -7,11 +7,11 @@ The goal of the adoption change: lint, size budget and baseline ratchet run in C
 Install from the public npm registry, `alpha` dist-tag, and pin both packages exactly. Oxlint must be the version od-harness is tested with (its `peerDependencies`).
 
 ```sh
-pnpm add -D --save-exact @open-design/harness@alpha oxlint@1.96.0
-# or: npm install -D --save-exact @open-design/harness@alpha oxlint@1.96.0
+pnpm add -D --save-exact @opendesignai/harness@alpha oxlint@1.96.0
+# or: npm install -D --save-exact @opendesignai/harness@alpha oxlint@1.96.0
 ```
 
-Releases are published by od-harness's CI with npm trusted publishing (OIDC). That release workflow is not configured yet, so the registry has no version so far; until the first release, install the tarball that `pnpm pack` writes in an od-harness checkout (for example `"@open-design/harness": "file:vendor/open-design-harness-0.1.0-alpha.0.tgz"`) and switch to `@alpha` once it is published.
+Releases are published to npm under the `opendesignai` organization with the `alpha` dist-tag. The first alpha releases are published by hand from the tarball that `pnpm pack` writes (never `npm publish` from the checkout, which would ship `catalog:` and `workspace:` specifiers); a CI release workflow with npm trusted publishing follows once the package exists. To try an unreleased change, install such a tarball directly, for example `"@opendesignai/harness": "file:vendor/opendesignai-harness-0.1.0-alpha.0.tgz"`.
 
 Add a `.node-version` file if the repository does not have one; CI sets up Node from it.
 
@@ -23,8 +23,8 @@ Create `.oxlintrc.json` at the repository root:
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "extends": [
-    "./node_modules/@open-design/harness/presets/base.json",
-    "./node_modules/@open-design/harness/presets/platform-boundary.json"
+    "./node_modules/@opendesignai/harness/presets/base.json",
+    "./node_modules/@opendesignai/harness/presets/platform-boundary.json"
   ],
   "ignorePatterns": ["**/dist/**", "**/build/**", "**/vendor/**", "studio/src/i18n/**"],
   "rules": {
@@ -49,7 +49,8 @@ Create `.oxlintrc.json` at the repository root:
 ```
 
 - Presets: always `base`; add `platform-boundary` where shell and product code share the repository (od-platform, the openmotion pilot branch, opengame); add `product` in product packages.
-- `react-compiler`: add `./node_modules/@open-design/harness/presets/react-compiler.json` as the last `extends` entry in a repository that uses React Compiler. od-platform extends it from the start; a product repository adds it in the change that turns React Compiler on, not before. It turns on the eight React Compiler-derived rules that `base` turns off (`react/refs`, `react/set-state-in-effect`, …), so it only works after `base`. Why: [ADR 0002](decisions/0002-react-compiler-rules.md).
+- `od/no-product-literal` defaults to the full product names (`opengame`, `openmotion`), because the short ids `game` and `motion` are also ordinary words in product code. Platform repositories, where the short ids are product identities (manifest `name`, `/api/<name>/`), list them explicitly: `"od/no-product-literal": ["error", { "products": ["opengame", "openmotion", "game", "motion"] }]`.
+- `react-compiler`: add `./node_modules/@opendesignai/harness/presets/react-compiler.json` as the last `extends` entry in a repository that uses React Compiler. od-platform extends it from the start; a product repository adds it in the change that turns React Compiler on, not before. It turns on the eight React Compiler-derived rules that `base` turns off (`react/refs`, `react/set-state-in-effect`, …), so it only works after `base`. Why: [ADR 0002](decisions/0002-react-compiler-rules.md).
 - `extends` takes file paths, not package names, so keep the `./node_modules/…` prefix.
 - The base preset reports unused disable directives as errors (`options.reportUnusedDisableDirectives`); there is no need to repeat it here.
 - The base preset already turns `od/no-cjk-literal` off in tests and fixtures (`*.test.*`, `*.spec.*`, `__tests__/`, `__fixtures__/`, `fixtures/`). Exclude the repository's own i18n catalog, as `ignorePatterns` does above.
@@ -101,7 +102,7 @@ If some generated or vendored source is exempt from the size budget, list it in 
 { "size": { "ignore": ["studio/src/generated/**"] } }
 ```
 
-`od-harness ratchet` accepts a new baseline file only in the change that adds `@open-design/harness` to `package.json`, so generate the baselines in the adoption change itself. A baseline that the adoption change does not create cannot be added later.
+`od-harness ratchet` accepts a new baseline file only in the change that adds `@opendesignai/harness` to `package.json`, so generate the baselines in the adoption change itself. A baseline that the adoption change does not create cannot be added later.
 
 ### Adopting with zero debt
 

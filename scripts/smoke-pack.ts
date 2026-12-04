@@ -163,7 +163,7 @@ for (const manager of ["npm", "pnpm"] as const) {
         name: `smoke-${manager}`,
         private: true,
         type: "module",
-        devDependencies: { "@open-design/harness": `file:${tarball}`, oxlint: OXLINT_VERSION },
+        devDependencies: { "@opendesignai/harness": `file:${tarball}`, oxlint: OXLINT_VERSION },
       },
       null,
       2,
@@ -174,8 +174,8 @@ for (const manager of ["npm", "pnpm"] as const) {
     JSON.stringify(
       {
         extends: [
-          "./node_modules/@open-design/harness/presets/base.json",
-          "./node_modules/@open-design/harness/presets/platform-boundary.json",
+          "./node_modules/@opendesignai/harness/presets/base.json",
+          "./node_modules/@opendesignai/harness/presets/platform-boundary.json",
         ],
         rules: {
           "od/no-shell-imports-product": [
@@ -197,8 +197,8 @@ for (const manager of ["npm", "pnpm"] as const) {
     path.join(app, "react-compiler.oxlintrc.json"),
     JSON.stringify({
       extends: [
-        "./node_modules/@open-design/harness/presets/base.json",
-        "./node_modules/@open-design/harness/presets/react-compiler.json",
+        "./node_modules/@opendesignai/harness/presets/base.json",
+        "./node_modules/@opendesignai/harness/presets/react-compiler.json",
       ],
     }),
   );
@@ -275,11 +275,11 @@ for (const manager of ["npm", "pnpm"] as const) {
   );
   const resolved = run(
     process.execPath,
-    ["-p", 'require.resolve("@open-design/harness/presets/react-compiler.json")'],
+    ["-p", 'require.resolve("@opendesignai/harness/presets/react-compiler.json")'],
     app,
   );
   check(
-    "exports resolve @open-design/harness/presets/react-compiler.json",
+    "exports resolve @opendesignai/harness/presets/react-compiler.json",
     resolved.status === 0 && resolved.stdout.trim().endsWith("presets/react-compiler.json"),
     resolved.stdout.trim() || resolved.stderr.trim(),
   );
