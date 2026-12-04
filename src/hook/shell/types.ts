@@ -1,0 +1,187 @@
+// AST and analysis types for the zero-dependency POSIX sh parser (Plan 2.1.6).
+
+export type WordPart =
+  | { readonly kind: "literal"; readonly text: string }
+  | { readonly kind: "var"; readonly name: string }
+  | { readonly kind: "cmdsub"; readonly script: string; readonly raw: string }
+  | { readonly kind: "procsub"; readonly direction: "<" | ">"; readonly script: string }
+  | { readonly kind: "dynamic"; readonly raw: string };
+
+export interface ShellWord {
+  readonly raw: string;
+  readonly parts: readonly WordPart[];
+  readonly quoted: boolean;
+}
+
+export interface ShellAssignment {
+  readonly name: string;
+  readonly value: ShellWord;
+  readonly raw: string;
+}
+
+export type RedirectOp =
+  | ">"
+  | ">>"
+  | ">|"
+  | "<>"
+  | "&>"
+  | "&>>"
+  | ">&"
+  | "<"
+  | "<&"
+  | "<<"
+  | "<<-"
+  | "<<<";
+
+export interface ShellRedirect {
+  readonly fd: number | null;
+  readonly op: RedirectOp;
+  readonly target: ShellWord;
+  readonly heredocBody?: string;
+}
+
+export interface SimpleCommandNode {
+  readonly type: "simple";
+  readonly assignments: readonly ShellAssignment[];
+  readonly words: readonly ShellWord[];
+  readonly redirects: readonly ShellRedirect[];
+  readonly raw: string;
+}
+
+export interface SubshellNode {
+  readonly type: "subshell";
+  readonly body: CommandListNode;
+  readonly redirects: readonly ShellRedirect[];
+}
+
+export interface GroupNode {
+  readonly type: "group";
+  readonly body: CommandListNode;
+  readonly redirects: readonly ShellRedirect[];
+}
+
+export interface IfNode {
+  readonly type: "if";
+  readonly branches: readonly {
+    readonly condition: CommandListNode;
+    readonly body: CommandListNode;
+  }[];
+  readonly elseBody: CommandListNode | null;
+  readonly redirects: readonly ShellRedirect[];
+}
+
+export interface LoopNode {
+  readonly type: "loop";
+  readonly kind: "while" | "until";
+  readonly condition: CommandListNode;
+  readonly body: CommandListNode;
+  readonly redirects: readonly ShellRedirect[];
+}
+
+export interface ForNode {
+  readonly type: "for";
+  readonly variable: string;
+  readonly items: readonly ShellWord[];
+  readonly body: CommandListNode;
+  readonly redirects: readonly ShellRedirect[];
+}
+
+export interface CaseNode {
+  readonly type: "case";
+  readonly subject: ShellWord;
+  readonly clauses: readonly {
+    readonly patterns: readonly ShellWord[];
+    readonly body: CommandListNode;
+  }[];
+  readonly redirects: readonly ShellRedirect[];
+}
+
+interface FunctionDefNode {
+  readonly type: "function";
+  readonly name: string;
+  readonly body: CommandNode;
+}
+
+export type CommandNode =
+  | SimpleCommandNode
+  | SubshellNode
+  | GroupNode
+  | IfNode
+  | LoopNode
+  | ForNode
+  | CaseNode
+  | FunctionDefNode;
+
+export interface PipelineNode {
+  readonly negated: boolean;
+  readonly commands: readonly CommandNode[];
+}
+
+export interface AndOrNode {
+  readonly first: PipelineNode;
+  readonly rest: readonly { readonly op: "&&" | "||"; readonly pipeline: PipelineNode }[];
+}
+
+export interface CommandListNode {
+  readonly items: readonly AndOrNode[];
+}
+
+export interface ParseShellResult {
+  readonly ast: CommandListNode;
+  readonly opaque: boolean;
+  readonly parseError: string | null;
+}
+
+export interface ResolvedArg {
+  readonly value: string | null;
+  readonly raw: string;
+  readonly isStatic: boolean;
+}
+
+export interface AnalyzedWriteTarget {
+  readonly kind: "redirect" | "command" | "inline-code";
+  readonly target: string | null;
+  readonly raw: string;
+  readonly cwd: string;
+  readonly cwdUnknown: boolean;
+  readonly recursiveRemovalOrMove?: boolean;
+  readonly sourceCommand: string;
+}
+
+export interface AnalyzedEnvAssignment {
+  readonly name: string;
+  readonly value: string | null;
+  readonly raw: string;
+  readonly source: "prefix" | "env" | "export" | "declare" | "set-a" | "standalone";
+}
+
+export interface AnalyzedCommand {
+  readonly name: string;
+  readonly rawName: string;
+  readonly args: readonly ResolvedArg[];
+  readonly rawCommand: string;
+  readonly cwd: string;
+  readonly cwdUnknown: boolean;
+  readonly assignments: readonly AnalyzedEnvAssignment[];
+  readonly wrappers: readonly string[];
+}
+
+export interface OpaqueSegment {
+  readonly raw: string;
+  readonly reason: string;
+}
+
+export interface PipeToInterpreter {
+  readonly interpreter: string;
+  readonly raw: string;
+}
+
+export interface ShellAnalysis {
+  readonly commands: readonly AnalyzedCommand[];
+  readonly envAssignments: readonly AnalyzedEnvAssignment[];
+  readonly writeTargets: readonly AnalyzedWriteTarget[];
+  readonly pipesToInterpreter: readonly PipeToInterpreter[];
+  readonly opaqueSegments: readonly OpaqueSegment[];
+}
+
+export const MAX_SHELL_DEPTH = 8;
