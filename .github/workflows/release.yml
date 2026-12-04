@@ -98,6 +98,11 @@ jobs:
             exit 1
           fi
           tarball=$(basename "${tarballs[0]}")
+          # Print the effective dist-tag from the packed tarball so reviewers approving the publish
+          # job are not misled by npm's "with tag latest" log line when publishConfig.tag overrides it.
+          manifest=$(tar -xzOf "${tarballs[0]}" package/package.json)
+          dist_tag=$(printf '%s' "$manifest" | node -e 'const pkg = JSON.parse(require("node:fs").readFileSync(0, "utf8")); console.log(pkg.publishConfig?.tag || "latest");')
+          echo "Packed $tarball (dist-tag: $dist_tag)"
           (cd "$dir" && sha256sum "$tarball" > "$tarball.sha256")
           sha256=$(cut -d ' ' -f 1 "$dir/$tarball.sha256")
           {

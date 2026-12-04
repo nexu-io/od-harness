@@ -242,19 +242,35 @@ describe("release.yml shell steps", () => {
     expect(checkTag({ version: "1.2.3+build-7" }, "v1.2.3+build-7").status).toBe(0);
   });
 
-  // pnpm is stubbed as an exported bash function that writes $PACKS tarballs.
-  const STUB = `pnpm() { i=0; while [ "$i" -lt "$PACKS" ]; do i=$((i + 1)); echo "tarball $i" > "$3/pkg-$i.tgz"; done; }
+  // pnpm is stubbed as an exported bash function that writes $PACKS tarballs with package/package.json.
+  const STUB = `pnpm() {
+  i=0
+  while [ "$i" -lt "$PACKS" ]; do
+    i=$((i + 1))
+    stage=$(mktemp -d)
+    mkdir -p "$stage/package"
+    printf '%s' "$PACK_MANIFEST" > "$stage/package/package.json"
+    tar -czf "$3/pkg-$i.tgz" -C "$stage" package
+    rm -rf "$stage"
+  done
+}
 export -f pnpm
 `;
   const pack = (
     packs: number,
+    manifest: Record<string, unknown> = { version: "1.2.3" },
   ): { status: number; output: string; outputs: Record<string, string>; dir: string } => {
     const temp = mkdtempSync(path.join(runners, "runner-"));
     const output = path.join(temp, "output");
     writeFileSync(output, "");
     const result = run(
       stepIn(verify, "Pack").run,
-      { RUNNER_TEMP: temp, GITHUB_OUTPUT: output, PACKS: String(packs) },
+      {
+        RUNNER_TEMP: temp,
+        GITHUB_OUTPUT: output,
+        PACKS: String(packs),
+        PACK_MANIFEST: JSON.stringify(manifest),
+      },
       STUB,
     );
     const outputs = Object.fromEntries(
@@ -280,6 +296,16 @@ export -f pnpm
     expect(readFileSync(path.join(result.dir, "pkg-1.tgz.sha256"), "utf8")).toBe(
       `${sha256}  pkg-1.tgz\n`,
     );
+  });
+
+  it("prints the effective dist-tag from the packed tarball's package.json (defaulting to latest)", () => {
+    const alpha = pack(1, { version: "1.2.3-alpha.1", publishConfig: { tag: "alpha" } });
+    expect(alpha.status).toBe(0);
+    expect(alpha.output).toContain("dist-tag: alpha");
+
+    const latest = pack(1, { version: "1.2.3", publishConfig: { access: "public" } });
+    expect(latest.status).toBe(0);
+    expect(latest.output).toContain("dist-tag: latest");
   });
 
   it("fails unless pnpm pack wrote exactly one tarball", () => {
