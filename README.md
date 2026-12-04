@@ -9,10 +9,10 @@ Machine-checked rules for OpenDesign repositories (od-platform, openmotion, open
 
 - **`od/*` lint rules** written in ESLint plugin format and run by [Oxlint](https://oxc.rs/docs/guide/usage/linter) through `jsPlugins` ([decision record](docs/decisions/0001-oxlint.md));
 - **presets** (`base`, `platform-boundary`, `product`, and the opt-in `react-compiler`) that a repository extends from its `.oxlintrc.json`;
-- **`od-harness` CLI**: a file size budget (`size`) and a baseline ratchet (`ratchet`);
+- **`od-harness` CLI**: a file size budget (`size`), a baseline ratchet (`ratchet`), incremental duplication and unused-code checks (`clones` with jscpd, `unused` with knip), and `baseline move` for files that move;
 - **a reusable `harness-gates` workflow** (`.github/workflows/gates.yml`) that runs a repository's gate commands in CI.
 
-Existing debt is frozen in baselines (`oxlint-suppressions.json`, `.harness/size-baseline.json`); new violations fail, and the baselines may only shrink. Error messages are written for coding agents: what was violated, the correct way, and the legitimate exemption, plus a link to the rule's page.
+Existing debt is frozen in baselines (`oxlint-suppressions.json`, `.harness/size-baseline.json`); new violations fail, and the baselines may only shrink. Duplicated code and unused files, exports and dependencies need no baseline: `clones` and `unused` compare a change with its base commit and fail on what it adds. Error messages are written for coding agents: what was violated, the correct way, and the legitimate exemption, plus a link to the rule's page.
 
 Status: first version (0.1.0-alpha.0). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). 0.1.0-alpha.0 was published by hand; later versions are published by CI through npm trusted publishing (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
 
@@ -70,9 +70,12 @@ Oxlint resolves `extends` as file paths, so the `./node_modules/…` prefix is r
 ```text
 od-harness size [--update | --init]   file size budget (800 lines; tests and CSS 1,500)
 od-harness ratchet --base <ref>       baselines may only shrink relative to <ref>
+od-harness clones --base <ref>        no duplicated code that <ref> does not have (jscpd)
+od-harness unused --base <ref>        no unused files, exports, dependencies that <ref> does not have (knip)
+od-harness baseline move <from> <to>  move baseline entries along with moved files
 ```
 
-See [docs/size.md](docs/size.md) and [docs/ratchet.md](docs/ratchet.md).
+See [docs/size.md](docs/size.md), [docs/ratchet.md](docs/ratchet.md), [docs/clones.md](docs/clones.md), [docs/unused.md](docs/unused.md) and [docs/baseline-move.md](docs/baseline-move.md).
 
 ## CI
 
@@ -84,22 +87,23 @@ jobs:
       commands: pnpm test # optional: extra commands after the gates
 ```
 
-The workflow picks pnpm or npm from the lockfile, sets up Node from `.node-version`, installs with the frozen lockfile and runs the gates itself: `oxlint --deny-warnings`, `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"` (through `pnpm exec` or `npx --no-install`), then each line of `commands`, reporting every failure. Full walkthrough: [docs/adopting.md](docs/adopting.md).
+The workflow picks pnpm or npm from the lockfile, sets up Node from `.node-version`, installs with the frozen lockfile and runs the gates itself: `oxlint --deny-warnings`, `od-harness size`, then `od-harness ratchet`, `clones` and `unused` with `--base "$HARNESS_BASE_REF"` (through `pnpm exec` or `npx --no-install`), then each line of `commands`, reporting every failure. Each gate is an input that defaults to on (`lint`, `size`, `ratchet`, `clones`, `unused`). Full walkthrough: [docs/adopting.md](docs/adopting.md).
 
 ## Versioning
 
 - New rules, and changes that make a rule or a preset report more (for example putting the React Compiler rules back into `base`), only ship in minor or major versions (`0.x`: the second number). Patch versions fix false positives, messages and tooling, and may turn rules off. A patch that turns a rule off makes `oxlint` fail in a repository that baselined the rule ("There are suppressions that do not occur anymore") and turns that rule's disable comments into unused directives: the upgrade change runs `oxlint --prune-suppressions` and deletes those comments.
 - An upgrade that adds a rule commits the new rule's baseline entries in the same change (`oxlint --suppress-all` on an otherwise clean branch); a repository without `oxlint-suppressions.json` fixes the new violations instead, because only the adoption change may create a baseline file. `od-harness ratchet` accepts new rule IDs only when the `@opendesignai/harness` version or `.oxlintrc.json` changed in that change, both owner-reviewed ([docs/ratchet.md](docs/ratchet.md#why-a-config-or-version-change-admits-new-rule-ids)).
 - Oxlint is pinned exactly (`peerDependencies`); an Oxlint upgrade is its own release, after the conformance suite, `pnpm smoke` and `pnpm hit-compare` agree ([ADR 0001](docs/decisions/0001-oxlint.md)).
+- knip and jscpd are `dependencies`, pinned exactly: only od-harness runs them, so their versions are part of the harness release ([why](docs/unused.md#why-knip-is-a-dependency-of-od-harness)).
 - Releases go to the public npm registry under the dist-tag in `publishConfig.tag` (`alpha`). npm set `latest` to 0.1.0-alpha.0 on the first publish and alpha releases do not move it, so install with `@alpha` until the first stable release.
 - Releases are published by `.github/workflows/release.yml` through npm trusted publishing: OIDC, no npm token stored anywhere, provenance added by npm. To release, a pull request sets the new `version` in `package.json`; once it is merged, push the tag `v<version>` on that commit of `main`. The workflow checks that the tag matches the version and that the commit is on `main`, runs `pnpm check` and `pnpm smoke`, and publishes the tarball `pnpm pack` writes (never the checkout, which would ship `catalog:` and `workspace:` specifiers). The job runs in the `npm` environment, which the trusted publisher on npm is bound to.
 - Callers reference `gates.yml` by the git tag `v1`, which never publishes. After a release that keeps `gates.yml` compatible for callers, move `v1` to the release commit.
 
 ## Next steps
 
-- **`od-harness baseline move`**: baselines are keyed by path, and `ratchet` rejects debt re-suppressed under a new path, so moving a file with debt means fixing it. The command must exist before the openmotion pilot branch adopts baselines and before files start moving between directories in the migration, whichever comes first.
-- **`budget-exception`**: an owner-approved way through the gates for a single change (for example a PR label that `gates.yml` reads). Not built yet; today the only exemptions are owner-reviewed `overrides` in the lint config.
-- **knip and jscpd as blocking incremental gates** (new findings only, existing ones tolerated), added to the `gates.yml` defaults.
+- **`budget-exception`**: an owner-approved way through the gates for a single change (for example a PR label that `gates.yml` reads). Not built yet; today the only exemptions are owner-reviewed configuration (`overrides` in the lint config, `.harness/config.json`, the knip configuration).
+- **A narrower condition for new rule IDs** ("off at the base, on in the change"): Oxlint 1.96.0 cannot give the base's effective configuration in CI, where only the change's presets are installed ([why](docs/ratchet.md#why-a-config-or-version-change-admits-new-rule-ids)). One way: ship the rule list of every harness version in the package, so `ratchet` knows which rules an upgrade turned on.
+- **More baseline kinds**: stylelint counts per file, when they exist, join `ratchet` and `baseline move` as a third baseline ([how](docs/baseline-move.md#more-baseline-kinds)).
 
 ## Development
 
@@ -115,7 +119,7 @@ pnpm hit-compare <snapshot-dir>...  # ESLint vs Oxlint hits on real code (after 
 | ------------------------- | -------------------------------------------------------------------------------------------------- |
 | `src/plugin/`             | the `od` plugin: one file per rule in `rules/`, shared helpers in `utils/`                         |
 | `src/eslint-comments/`    | the eslint-comments plugin as the presets load it: upstream rules with a fix for Oxlint            |
-| `src/cli/`                | `od-harness size` and `ratchet`                                                                    |
+| `src/cli/`                | `od-harness size`, `ratchet`, `clones`, `unused` and `baseline move`                               |
 | `presets/`                | consumer presets; `presets/rules/` holds the rule sets without the plugin binding                  |
 | `test/`                   | RuleTester cases (`test/rules/*.cases.ts`), Oxlint conformance, CLI, presets, workflow tests       |
 | `docs/`                   | rule pages, adoption guide, decision records; upstream issue drafts (`docs/upstream/`, not packed) |

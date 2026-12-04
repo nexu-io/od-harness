@@ -1,6 +1,6 @@
 # Adopting od-harness in a repository
 
-The goal of the adoption change: lint, size budget and baseline ratchet run in CI as the single required check `harness-gates`; all existing debt is frozen in baselines, and only new violations fail.
+The goal of the adoption change: lint, size budget, baseline ratchet and the incremental duplication (jscpd) and unused-code (knip) checks run in CI as the single required check `harness-gates`; all existing debt is frozen in baselines or tolerated by comparison with the base commit, and only new violations fail.
 
 ## 1. Install
 
@@ -55,7 +55,7 @@ Create `.oxlintrc.json` at the repository root:
 - The base preset reports unused disable directives as errors (`options.reportUnusedDisableDirectives`); there is no need to repeat it here.
 - The base preset already turns `od/no-cjk-literal` off in tests and fixtures (`*.test.*`, `*.spec.*`, `__tests__/`, `__fixtures__/`, `fixtures/`). Exclude the repository's own i18n catalog, as `ignorePatterns` does above.
 - Exemptions are `overrides` entries in this file. The file belongs to the platform owner (CODEOWNERS); every exemption is reviewed there, never inline.
-- CODEOWNERS also gives the platform owner `package.json` (the harness version) and `.harness/config.json`. `od-harness ratchet` admits new rule IDs into an existing baseline only in a change to `.oxlintrc.json` or the harness version, so this review is what guards the baselines ([ratchet](ratchet.md#why-a-config-or-version-change-admits-new-rule-ids)). A new baseline file it admits only in the adoption change, without relying on review.
+- CODEOWNERS also gives the platform owner `package.json` (the harness version), `.harness/config.json`, `.harness/moves.json` (baseline moves) and the knip configuration (step 3a). `od-harness ratchet` admits new rule IDs into an existing baseline only in a change to `.oxlintrc.json` or the harness version, so this review is what guards the baselines ([ratchet](ratchet.md#why-a-config-or-version-change-admits-new-rule-ids)). A new baseline file it admits only in the adoption change, without relying on review.
 - Run Oxlint from the repository root: path options (`shell`, `product`) are relative to the working directory.
 
 Add scripts:
@@ -65,10 +65,14 @@ Add scripts:
   "scripts": {
     "lint": "oxlint --deny-warnings",
     "size": "od-harness size",
-    "ratchet": "od-harness ratchet --base origin/main"
+    "ratchet": "od-harness ratchet --base origin/main",
+    "clones": "od-harness clones --base origin/main",
+    "unused": "od-harness unused --base origin/main"
   }
 }
 ```
+
+The scripts also tell knip that `oxlint` and `@opendesignai/harness` are in use, so `od-harness unused` does not report the two new devDependencies in the adoption change.
 
 ## 3. Clean up what cannot be baselined
 
@@ -81,6 +85,21 @@ git grep -n -E '(eslint|oxlint)-disable(-next-line|-line)?[[:space:]]*(\*/|--|$)
 ```
 
 Upstream `@eslint-community/eslint-plugin-eslint-comments` crashes under Oxlint 1.96.0 on such a comment in the first line of a file, which drops every `od/*` result for that file. The base preset therefore loads od-harness's wrapper of the plugin (`dist/eslint-comments.mjs`), which reports these comments on their own line instead; see [docs/upstream/oxc-negative-column.md](https://github.com/nexu-io/od-harness/blob/main/docs/upstream/oxc-negative-column.md).
+
+## 3a. Configure the incremental checks
+
+`od-harness clones` (jscpd) and `od-harness unused` (knip) keep no baseline: they compare the change with its base commit and fail only on what the change adds. Both tools are dependencies of od-harness; do not install them for the gates.
+
+- **knip** runs with the repository's knip configuration at the root (`knip.json`, `package.json#knip`, …), on both sides. A repository that ran the maintainability report moves `.github/maintainability/knip.json` to `knip.json` at the root, in the adoption change, and removes the old report job. Without a configuration knip's defaults apply. Exemptions (`entry`, `ignore`, `ignoreDependencies`) live there, so the file belongs to the owner. Details: [unused](unused.md).
+- **jscpd** runs with od-harness's settings (JavaScript and TypeScript, 12 lines and 80 tokens, tests, fixtures, generated and built code left out). Add the repository's own exclusions to `.harness/config.json`; for the old report's `jscpd.json` that is:
+
+```json
+{ "clones": { "ignore": ["**/.github/**", "**/template-library/**", "**/templates/**"] } }
+```
+
+A `.jscpd.json` is not read. Details: [clones](clones.md).
+
+Trial on openmotion and opengame (adoption change against the snapshot HEAD, both clean): `clones` scanned 2,018 and 1,917 files with 84 and 106 existing clones in about 3 s; `unused` found 640 and 464 existing findings in 5 to 8 s, with `npm ci` done first.
 
 ## 4. Generate the baselines (only if there is existing debt)
 
@@ -136,10 +155,10 @@ jobs:
 ```
 
 - The workflow picks pnpm (`pnpm-lock.yaml`) or `npm ci` (`package-lock.json`), sets up Node from `.node-version` and checks out the full history so `ratchet` can read the base commit.
-- It always runs the gates, in this order: `oxlint --deny-warnings`, `od-harness size`, `od-harness ratchet --base "$HARNESS_BASE_REF"`, through `pnpm exec` or `npx --no-install`. Then it runs each line of `commands` (for example `pnpm test`, or `npm test` with npm). Every command runs even after a failure, and the job fails if any failed.
+- It always runs the gates, in this order: `oxlint --deny-warnings`, `od-harness size`, then `od-harness ratchet`, `od-harness clones` and `od-harness unused`, each with `--base "$HARNESS_BASE_REF"`, through `pnpm exec` or `npx --no-install`. Then it runs each line of `commands` (for example `pnpm test`, or `npm test` with npm). Every command runs even after a failure, and the job fails if any failed. The install step comes first, so knip can load the repository's tool configurations.
 - `HARNESS_BASE_REF` is the PR base, the merge-queue base, or the previous commit on push.
-- Inputs: `lint`, `size`, `ratchet` (booleans, default `true`; turning one off is a change to this workflow file and goes through owner review), `commands` (default empty), `working-directory`, `node-version-file`, `fetch-depth`, `timeout-minutes`, `runs-on`.
-- Do not repeat `pnpm lint`, `od-harness size` or `od-harness ratchet` in `commands`: the gates already run them, from one definition in od-harness.
+- Inputs: `lint`, `size`, `ratchet`, `clones`, `unused` (booleans, default `true`; turning one off is a change to this workflow file and goes through owner review), `commands` (default empty), `working-directory`, `node-version-file`, `fetch-depth` (keep `0`: `ratchet`, `clones` and `unused` read the base commit, and fail with exit code 2 when it is missing), `timeout-minutes`, `runs-on`.
+- Do not repeat `pnpm lint` or any `od-harness` gate in `commands`: the gates already run them, from one definition in od-harness.
 - Make the check `harness-gates / harness-gates` required in the branch ruleset.
 - Reference the workflow by the git tag `v1` (`gates.yml@v1`), as above.
 
@@ -151,7 +170,10 @@ jobs:
 | You fixed existing debt               | Run `oxlint --prune-suppressions` and commit the smaller `oxlint-suppressions.json`; CI fails until you do.                                                                                                                                                                                                          |
 | A frozen file got smaller             | Run `od-harness size --update` and commit; CI fails until you do.                                                                                                                                                                                                                                                    |
 | A frozen file must grow               | Move code out of it instead.                                                                                                                                                                                                                                                                                         |
-| A file is deleted or moved            | Prune both baselines. A moved file does not keep its debt: `ratchet` rejects entries for paths the base does not have, so fix the violations at the new path until the owner-reviewed `od-harness baseline move` exists.                                                                                             |
+| A file is deleted                     | Prune both baselines (`oxlint --prune-suppressions`, `od-harness size --update`).                                                                                                                                                                                                                                    |
+| A file or directory is moved          | `git mv`, fix the imports, then `od-harness baseline move <old path> <new path>` and commit the baselines with `.harness/moves.json` in the same change; the owner reviews it. See [baseline move](baseline-move.md).                                                                                                |
+| `od-harness clones` reports a clone   | Extract the shared code instead of copying it. Generated or vendored code goes into `clones.ignore` (owner review); `jscpd:ignore` comments fail the gate.                                                                                                                                                           |
+| `od-harness unused` reports a finding | Delete the unused file, export or dependency, or use it. Code used where knip cannot see it is declared in the knip configuration (owner review).                                                                                                                                                                    |
 | Upgrading od-harness adds a rule      | On an otherwise clean branch, run `oxlint --suppress-all` to baseline the new rule; `ratchet` accepts new rule IDs only when the harness version or `.oxlintrc.json` changed in the same change. A repository without `oxlint-suppressions.json` fixes the violations instead; `ratchet` does not let it create one. |
 | Upgrading od-harness turns a rule off | Run `oxlint --prune-suppressions` and delete the disable comments that became unused, in the upgrade change.                                                                                                                                                                                                         |
 | Turning on React Compiler             | Extend `react-compiler` after `base` in the same change. Fix what it reports, or, in a repository that has `oxlint-suppressions.json`, baseline it there (`oxlint --suppress-all` on an otherwise clean branch); `ratchet` accepts the new rule IDs because `.oxlintrc.json` changed.                                |
