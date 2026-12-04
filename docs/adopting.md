@@ -88,7 +88,7 @@ Upstream `@eslint-community/eslint-plugin-eslint-comments` crashes under Oxlint 
 
 ## 3a. Configure the incremental checks
 
-`od-harness clones` (jscpd) and `od-harness unused` (knip) keep no baseline: they compare the change with its base commit and fail only on what the change adds. Both tools are dependencies of od-harness; do not install them for the gates.
+`od-harness clones` (jscpd) and `od-harness unused` (knip) keep no baseline: they compare the change with its base commit and fail only on what the change adds. Both tools are dependencies of od-harness; do not install them for the gates. In `gates.yml@v1` both gates are off by default: turn them on with `clones: true` and `unused: true` (step 5).
 
 - **knip** runs with the repository's knip configuration at the root (`knip.json`, `package.json#knip`, …), on both sides. A repository that ran the maintainability report moves `.github/maintainability/knip.json` to `knip.json` at the root, in the adoption change, and removes the old report job. Without a configuration knip's defaults apply. Exemptions (`entry`, `ignore`, `ignoreDependencies`) live there, so the file belongs to the owner. Details: [unused](unused.md).
 - **jscpd** runs with od-harness's settings (JavaScript and TypeScript, 12 lines and 80 tokens) and ignores only what `.harness/config.json` lists in `clones.ignore`: od-harness has no ignore list of its own, so without the file jscpd checks tests, fixtures, generated and vendored code too. A `.jscpd.json` is not read. Details: [clones](clones.md).
@@ -138,7 +138,7 @@ od-harness reads `.harness/config.json` from the directory it runs in, the `work
 
 Trial on openmotion and opengame (adoption change against the snapshot HEAD, both clean): `clones` scanned 2,018 and 1,917 files with 84 and 106 existing clones in about 3 s; `unused` found 640 and 464 existing findings in about 5 to 6 s, with `npm ci` done first.
 
-A repository whose JavaScript and TypeScript files are all smaller than jscpd's 80 tokens (a new repository) gives jscpd nothing to scan, and `clones` stops with exit 2 ("jscpd scanned no file") instead of passing. Adopt with `clones: false` in the workflow inputs (owner-reviewed) and turn it on in the first change that adds such code.
+A repository whose JavaScript and TypeScript files are all smaller than jscpd's 80 tokens (a new repository) gives jscpd nothing to scan, and `clones` stops with exit 2 ("jscpd scanned no file") instead of passing. Leave `clones` off in the workflow inputs (the default in `v1`) and turn it on in the first change that adds such code (owner-reviewed).
 
 ## 4. Generate the baselines (only if there is existing debt)
 
@@ -190,13 +190,17 @@ jobs:
   harness-gates:
     uses: nexu-io/od-harness/.github/workflows/gates.yml@v1
     with:
+      clones: true # off by default in v1
+      unused: true # off by default in v1
       commands: pnpm test # optional
 ```
 
+Set `clones: true` and `unused: true` in the change that adopts or upgrades to a version of `@opendesignai/harness` that has these gates, together with the configuration of step 3a.
+
 - The workflow picks pnpm (`pnpm-lock.yaml`) or `npm ci` (`package-lock.json`), sets up Node from `.node-version` and checks out the full history so `ratchet` can read the base commit.
-- It always runs the gates, in this order: `oxlint --deny-warnings`, `od-harness size`, then `od-harness ratchet`, `od-harness clones` and `od-harness unused`, each with `--base "$HARNESS_BASE_REF"`, through `pnpm exec` or `npx --no-install`. Then it runs each line of `commands` (for example `pnpm test`, or `npm test` with npm). Every command runs even after a failure, and the job fails if any failed. The install step comes first, so knip can load the repository's tool configurations.
+- It runs the gates that are on, in this order: `oxlint --deny-warnings`, `od-harness size`, then `od-harness ratchet`, `od-harness clones` and `od-harness unused`, each with `--base "$HARNESS_BASE_REF"`, through `pnpm exec` or `npx --no-install`. Then it runs each line of `commands` (for example `pnpm test`, or `npm test` with npm). Every command runs even after a failure, and the job fails if any failed. The install step comes first, so knip can load the repository's tool configurations.
 - `HARNESS_BASE_REF` is the PR base, the merge-queue base, or the previous commit on push.
-- Inputs: `lint`, `size`, `ratchet`, `clones`, `unused` (booleans, default `true`; turning one off is a change to this workflow file and goes through owner review), `commands` (default empty), `working-directory`, `node-version-file`, `fetch-depth` (keep `0`: `ratchet`, `clones` and `unused` read the base commit, and fail with exit code 2 when it is missing), `timeout-minutes`, `runs-on`.
+- Inputs: `lint`, `size` and `ratchet` (booleans, default `true`); `clones` and `unused` (booleans, default `false` in `v1`, turned on as above; turning them on by default takes a new tag, `v2`); `commands` (default empty), `working-directory`, `node-version-file`, `fetch-depth` (keep `0`: `ratchet`, `clones` and `unused` read the base commit, and fail with exit code 2 when it is missing), `timeout-minutes`, `runs-on`. Turning a gate on or off is a change to this workflow file and goes through owner review.
 - Do not repeat `pnpm lint` or any `od-harness` gate in `commands`: the gates already run them, from one definition in od-harness.
 - Make the check `harness-gates / harness-gates` required in the branch ruleset.
 - Reference the workflow by the git tag `v1` (`gates.yml@v1`), as above.

@@ -8,12 +8,15 @@
 #
 # The job checks out the caller with full history, picks the package manager from the lockfile
 # (pnpm-lock.yaml → pnpm, package-lock.json → npm ci), sets up Node from .node-version, installs,
-# then runs the gates: `oxlint --deny-warnings`, `od-harness size`, and against the base commit
-# `od-harness ratchet`, `od-harness clones` (new duplicated code) and `od-harness unused` (new
-# unused files, exports and dependencies), each with `--base "$HARNESS_BASE_REF"` (through
-# `pnpm exec` or `npx --no-install`), followed by the `commands` lines in order. Every command runs even if an earlier one failed, so
-# one CI round shows all failures; the job fails if any command failed. Turning a gate off
-# (`lint: false`, ...) is a change to the caller's workflow, which the owner reviews.
+# then runs the gates: by default `oxlint --deny-warnings`, `od-harness size` and, against the base
+# commit, `od-harness ratchet --base "$HARNESS_BASE_REF"`. `od-harness clones` (new duplicated
+# code) and `od-harness unused` (new unused files, exports and dependencies) run, with the same
+# `--base`, only when the caller sets `clones: true` and `unused: true`: they are off by default
+# in v1, and a caller turns them on in the change that upgrades the harness to a version that has
+# them. Gates run through `pnpm exec` or `npx --no-install`, followed by the `commands` lines in
+# order. Every command runs even if an earlier one failed, so one CI round shows all failures; the
+# job fails if any command failed. Turning a gate off (`lint: false`, ...) or on is a change to the
+# caller's workflow, which the owner reviews.
 #
 # Commands see HARNESS_BASE_REF: the PR base commit, the merge-queue base, or the previous commit
 # of a push (HEAD when none exists, e.g. a new branch or workflow_dispatch).
@@ -35,13 +38,13 @@ on:
         type: boolean
         default: true
       clones:
-        description: Run `od-harness clones --base "$HARNESS_BASE_REF"` (no new duplicated code, jscpd).
+        description: Run `od-harness clones --base "$HARNESS_BASE_REF"` (no new duplicated code, jscpd). Off by default in v1; the caller turns it on.
         type: boolean
-        default: true
+        default: false
       unused:
-        description: Run `od-harness unused --base "$HARNESS_BASE_REF"` (no new unused files, exports or dependencies, knip).
+        description: Run `od-harness unused --base "$HARNESS_BASE_REF"` (no new unused files, exports or dependencies, knip). Off by default in v1; the caller turns it on.
         type: boolean
-        default: true
+        default: false
       commands:
         description: Extra commands to run after the gates, one per line, in order (bash; blank lines and lines starting with # are skipped).
         type: string

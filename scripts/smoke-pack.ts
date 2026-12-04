@@ -1,6 +1,7 @@
 // Pack the package, install the tarball into fresh npm and pnpm projects, extend the presets and
 // check that Oxlint reports od rules and that the od-harness CLI works: size, ratchet, clones,
-// unused and baseline move, and the default gates of gates.yml. Run: pnpm smoke [--keep]
+// unused and baseline move, and the gates of gates.yml with clones and unused turned on.
+// Run: pnpm smoke [--keep]
 // Needs network access (the consumer installs oxlint and the eslint-comments plugin).
 import { spawnSync } from "node:child_process";
 import {
@@ -353,10 +354,11 @@ for (const manager of ["npm", "pnpm"] as const) {
     ratchet.stdout.trim().split("\n").pop(),
   );
 
-  // The default gates of gates.yml, run with this package manager's exec command.
+  // The five gates of gates.yml (clones and unused turned on, as a caller does), run with this
+  // package manager's exec command.
   const gates = runGates(app, manager);
   check(
-    `gates.yml default gates pass (${manager === "pnpm" ? "pnpm exec" : "npx --no-install"})`,
+    `gates.yml gates pass with clones and unused on (${manager === "pnpm" ? "pnpm exec" : "npx --no-install"})`,
     gates.status === 0 && gates.ran.length === 5,
     gates.ran.join("; ") || gates.output.slice(-500),
   );

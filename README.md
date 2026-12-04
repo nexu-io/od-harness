@@ -87,7 +87,7 @@ jobs:
       commands: pnpm test # optional: extra commands after the gates
 ```
 
-The workflow picks pnpm or npm from the lockfile, sets up Node from `.node-version`, installs with the frozen lockfile and runs the gates itself: `oxlint --deny-warnings`, `od-harness size`, then `od-harness ratchet`, `clones` and `unused` with `--base "$HARNESS_BASE_REF"` (through `pnpm exec` or `npx --no-install`), then each line of `commands`, reporting every failure. Each gate is an input that defaults to on (`lint`, `size`, `ratchet`, `clones`, `unused`). Full walkthrough: [docs/adopting.md](docs/adopting.md).
+The workflow picks pnpm or npm from the lockfile, sets up Node from `.node-version`, installs with the frozen lockfile and runs the gates itself: `oxlint --deny-warnings`, `od-harness size`, then `od-harness ratchet`, `clones` and `unused` with `--base "$HARNESS_BASE_REF"` (through `pnpm exec` or `npx --no-install`), then each line of `commands`, reporting every failure. Each gate is a boolean input: `lint`, `size` and `ratchet` default to on; `clones` and `unused` are off by default in `v1`, and a caller turns them on (`clones: true`, `unused: true`) in the change that upgrades the harness to a version that has them. Full walkthrough: [docs/adopting.md](docs/adopting.md).
 
 ## Versioning
 

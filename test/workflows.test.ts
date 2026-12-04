@@ -45,9 +45,13 @@ describe("gates.yml", () => {
     expect(inputs["fetch-depth"]?.default).toBe(0);
   });
 
-  it("runs lint, size, ratchet, clones and unused by default; commands are optional extras", () => {
-    for (const gate of ["lint", "size", "ratchet", "clones", "unused"]) {
+  it("runs lint, size and ratchet by default, clones and unused only when turned on; commands are optional extras", () => {
+    for (const gate of ["lint", "size", "ratchet"]) {
       expect(inputs[gate], gate).toMatchObject({ type: "boolean", default: true });
+    }
+    // Off in v1: callers turn them on when they upgrade; on by default is for v2.
+    for (const gate of ["clones", "unused"]) {
+      expect(inputs[gate], gate).toMatchObject({ type: "boolean", default: false });
     }
     expect(inputs.commands).toMatchObject({ type: "string", default: "" });
     expect(inputs.commands?.required).not.toBe(true);
