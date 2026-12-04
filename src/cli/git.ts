@@ -169,10 +169,52 @@ export function grepCount(
   return counts;
 }
 
-/** A C-quoted path from git's diff header ("a\"b") as plain text; other paths unchanged. */
-function unquote(file: string): string {
-  if (!file.startsWith('"') || !file.endsWith('"')) return file;
-  return file.slice(1, -1).replace(/\\(["\\])/g, "$1");
+const C_ESCAPES: Record<string, number> = {
+  a: 7,
+  b: 8,
+  t: 9,
+  n: 10,
+  v: 11,
+  f: 12,
+  r: 13,
+  '"': 34,
+  "\\": 92,
+};
+
+/**
+ * A C-quoted path from git ("a\"b", "a\tb", "\303\244"): git quotes paths with control
+ * characters, quotes or backslashes, and writes bytes as octal escapes (UTF-8).
+ */
+function unquote(quoted: string): string {
+  const bytes: number[] = [];
+  let i = 1;
+  while (i < quoted.length && quoted[i] !== '"') {
+    if (quoted[i] === "\\") {
+      const octal = /^[0-7]{3}/.exec(quoted.slice(i + 1, i + 4));
+      if (octal) {
+        bytes.push(Number.parseInt(octal[0], 8));
+        i += 4;
+      } else {
+        const next = quoted[i + 1] ?? "";
+        bytes.push(C_ESCAPES[next] ?? next.charCodeAt(0));
+        i += 2;
+      }
+      continue;
+    }
+    const char = String.fromCodePoint(quoted.codePointAt(i) ?? 0);
+    bytes.push(...Buffer.from(char, "utf8"));
+    i += char.length;
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+/**
+ * The path of a `--- ` or `+++ ` diff header: C-quoted when it has special characters; otherwise
+ * as is, except for the TAB git appends to a path that contains a space.
+ */
+function headerPath(text: string): string {
+  if (text.startsWith('"')) return unquote(text);
+  return text.endsWith("\t") ? text.slice(0, -1) : text;
 }
 
 /**
@@ -197,12 +239,21 @@ export function changedLines(cwd: string, commit: string): Map<string, [number, 
   ]);
   const changed = new Map<string, [number, number][]>();
   let current: [number, number][] | null = null;
+  // A file's header runs from `diff --git` to its first hunk; only there is `+++ ` a header; in a
+  // hunk it is an added line that starts with "++". Hunk lines start with "+", "-", " " or "\",
+  // so neither `diff --git` nor `@@ ` can be one.
+  let header = false;
   for (const line of diff.split("\n")) {
-    if (line.startsWith("+++ ")) {
-      const file = unquote(line.slice(4));
+    if (line.startsWith("diff --git ")) {
+      header = true;
+      current = null;
+    } else if (header && line.startsWith("+++ ")) {
+      const file = headerPath(line.slice(4));
       current = file === "/dev/null" ? null : [];
       if (current) changed.set(file, current);
-    } else if (line.startsWith("@@ ") && current) {
+    } else if (line.startsWith("@@ ")) {
+      header = false;
+      if (!current) continue;
       const match = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
       const start = Number(match?.[1] ?? 0);
       const count = match?.[2] === undefined ? 1 : Number(match[2]);

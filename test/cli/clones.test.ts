@@ -61,6 +61,24 @@ describe("od-harness clones", () => {
     expect(result.errors.at(-1)).toMatch(/docs\/clones\.md$/);
   });
 
+  it("fails on a committed clone in a path with a space", () => {
+    const base = setup();
+    repo.write("src/my copy.ts", `export const c = 4;\n${block("third")}`);
+    repo.commit("copy");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[1]).toMatch(/src\/my copy\.ts:2-\d+/);
+  });
+
+  it("fails on a committed clone in a file whose earlier added line starts with ++", () => {
+    const base = setup();
+    repo.write("src/other.ts", `++ counter;\nexport const other = 3;\n${block("again")}`);
+    repo.commit("copy");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.summary).not.toMatch(/re-paired/);
+  });
+
   it("does not count moved files: renaming a file with three copies only re-pairs them", () => {
     repo.write("src/c.ts", `export const c = 4;\n${block("third")}`);
     const base = setup();
