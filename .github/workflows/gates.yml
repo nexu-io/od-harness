@@ -1,4 +1,5 @@
-# Reusable merge gate. Callers make `harness-gates` their single required check:
+# Reusable merge gate. Callers make its check `harness-gates / harness-gates` (the caller's job,
+# then this job) their single required check:
 #
 #   jobs:
 #     harness-gates:

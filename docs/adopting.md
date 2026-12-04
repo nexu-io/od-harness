@@ -1,6 +1,6 @@
 # Adopting od-harness in a repository
 
-The goal of the adoption change: lint, size budget, baseline ratchet and the incremental duplication (jscpd) and unused-code (knip) checks run in CI as the single required check `harness-gates`; all existing debt is frozen in baselines or tolerated by comparison with the base commit, and only new violations fail.
+The goal of the adoption change: lint, size budget, baseline ratchet and the incremental duplication (jscpd) and unused-code (knip) checks run in CI as the single required check `harness-gates / harness-gates`; all existing debt is frozen in baselines or tolerated by comparison with the base commit, and only new violations fail.
 
 ## 1. Install
 
