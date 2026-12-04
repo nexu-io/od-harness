@@ -421,6 +421,40 @@ for (const manager of ["npm", "pnpm"] as const) {
     entry !== undefined && grown.status === 1 && grown.stderr.includes("od/no-raw-storage grew"),
     `exit ${grown.status}`,
   );
+
+  // A new rule ID enters the baseline only with the .oxlintrc.json change that turns the rule on,
+  // judged from the effective configurations: the presets and plugins of both sides load from
+  // this node_modules.
+  must("git", ["checkout", "--", "oxlint-suppressions.json"], app);
+  const configFile = path.join(app, ".oxlintrc.json");
+  const lintConfig = JSON.parse(readFileSync(configFile, "utf8")) as {
+    rules: Record<string, unknown>;
+  };
+  const withNewRule = JSON.parse(readFileSync(suppressionsFile, "utf8")) as typeof baseline;
+  withNewRule["studio/src/shell/Shell.tsx"] = {
+    ...withNewRule["studio/src/shell/Shell.tsx"],
+    "no-console": { count: 1 },
+  };
+  writeFileSync(suppressionsFile, JSON.stringify(withNewRule, null, 2));
+  writeFileSync(configFile, JSON.stringify({ ...lintConfig, ignorePatterns: ["tmp/**"] }));
+  const unrelated = run(cli, ["ratchet", "--base", "HEAD"], app);
+  writeFileSync(
+    configFile,
+    JSON.stringify({ ...lintConfig, rules: { ...lintConfig.rules, "no-console": "error" } }),
+  );
+  const turnedOn = run(cli, ["ratchet", "--base", "HEAD"], app);
+  const effective = "compared the effective configurations (oxlint --print-config)";
+  check(
+    "a new rule ID enters the baseline only with the .oxlintrc.json change that turns it on",
+    unrelated.status === 1 &&
+      unrelated.stderr.includes(`does not turn it on (${effective})`) &&
+      turnedOn.status === 0 &&
+      turnedOn.stdout.includes(
+        `no-console: enters the baseline with 1 (allowed: .oxlintrc.json turns it on in this change (${effective})`,
+      ),
+    `unrelated config change: exit ${unrelated.status}; turning no-console on: exit ${turnedOn.status}: ${`${turnedOn.stdout}${turnedOn.stderr}`.slice(0, 400)}`,
+  );
+  must("git", ["checkout", "--", "oxlint-suppressions.json", ".oxlintrc.json"], app);
 }
 
 if (keep) console.log(`\nkept ${work}`);

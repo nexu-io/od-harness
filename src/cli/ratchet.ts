@@ -15,6 +15,7 @@ import {
   resolveRef,
   showFile,
 } from "./git.ts";
+import { type RuleChanges, ruleChanges } from "./lint-config.ts";
 import { MOVES_FILE, existsExactly, originalPath, parseMoves, sameMove } from "./moves.ts";
 import { SIZE_BASELINE, readSizeBaseline } from "./size.ts";
 import { SUPPRESSIONS, parseSuppressions, totals } from "./suppressions.ts";
@@ -50,25 +51,24 @@ function harnessVersion(packageJson: string | null): string | null {
   }
 }
 
+/** The nearest pnpm-workspace.yaml from `cwd` up to the repository root, relative to `cwd`. */
+function workspaceFile(cwd: string): string | null {
+  for (let dir = cwd; ; dir = path.dirname(dir)) {
+    const file = path.join(dir, "pnpm-workspace.yaml");
+    if (existsSync(file)) return path.relative(cwd, file).split(path.sep).join("/");
+    if (existsSync(path.join(dir, ".git")) || path.dirname(dir) === dir) return null;
+  }
+}
+
 /**
- * Why this change may add new rule IDs to an existing baseline: it changed the lint config or the
- * harness version (both owner-reviewed). Null when it changed neither.
+ * The harness release a version spec names: a pnpm catalog reference (`catalog:`) with the
+ * harness entries of pnpm-workspace.yaml, where the version of a catalog lives.
  */
-function ownerReviewedChange(
-  cwd: string,
-  commit: string,
-  lintConfig: string,
-  before: string | null,
-  after: string | null,
-): string | null {
-  const reasons: string[] = [];
-  if (showFile(cwd, commit, lintConfig) !== readWorking(cwd, lintConfig)) {
-    reasons.push(`${lintConfig} changed`);
-  }
-  if (before !== after) {
-    reasons.push(`${HARNESS_PACKAGE} ${before ?? "(none)"} → ${after ?? "(none)"}`);
-  }
-  return reasons.length > 0 ? reasons.join(", ") : null;
+function release(spec: string | null, workspace: string | null): string | null {
+  if (spec === null || !spec.startsWith("catalog:") || workspace === null) return spec;
+  const entry = /^\s*["']?@opendesignai\/harness["']?\s*:\s*["']?([^"'\s#]+)/gm;
+  const versions = [...workspace.matchAll(entry)].map((match) => match[1]);
+  return `${spec} (pnpm-workspace.yaml: ${versions.join(", ") || "no entry"})`;
 }
 
 export function runRatchet(options: RatchetOptions): RatchetResult {
@@ -84,8 +84,28 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
   const harnessBefore = harnessVersion(showFile(cwd, commit, "package.json"));
   const harnessAfter = harnessVersion(readWorking(cwd, "package.json"));
   // A new rule ID may enter an existing baseline only together with an owner-reviewed change that
-  // enabled it: the lint config or the harness version.
-  const ownerChange = ownerReviewedChange(cwd, commit, lintConfig, harnessBefore, harnessAfter);
+  // enabled it: an upgrade of the harness (any new rule ID), or a change to the lint config that
+  // turns that rule on (see lint-config.ts; read only when needed).
+  const workspace = workspaceFile(cwd);
+  const releaseBefore = release(harnessBefore, workspace && showFile(cwd, commit, workspace));
+  const releaseAfter = release(harnessAfter, workspace && readWorking(cwd, workspace));
+  const upgrade =
+    releaseBefore === releaseAfter
+      ? null
+      : `${HARNESS_PACKAGE} ${releaseBefore ?? "(none)"} → ${releaseAfter ?? "(none)"}`;
+  const configChanged = showFile(cwd, commit, lintConfig) !== readWorking(cwd, lintConfig);
+  let changes: RuleChanges | null = null;
+  const admits = (rule: string): { ok: boolean; why: string } | null => {
+    if (upgrade !== null) return { ok: true, why: `${upgrade} in this change` };
+    if (!configChanged) return null;
+    changes ??= ruleChanges(cwd, commit, lintConfig);
+    return changes.turnsOn(rule)
+      ? { ok: true, why: `${lintConfig} turns it on in this change (compared ${changes.how})` }
+      : {
+          ok: false,
+          why: `${lintConfig} changed in this change but does not turn it on (compared ${changes.how})`,
+        };
+  };
   // A baseline file may only be created by the adoption change: the base does not depend on the
   // harness yet and this change adds it. Upgrades and config changes do not count, so a repository
   // adopted without a baseline stays without one even if a change skips owner review.
@@ -234,9 +254,10 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
           if (headTotal < baseTotal) notes.push(`${rule}: ${baseTotal} → ${headTotal}`);
           continue;
         }
-        if (baseTotal === 0 && ownerChange !== null) {
+        const admitted = baseTotal === 0 ? admits(rule) : null;
+        if (admitted?.ok) {
           notes.push(
-            `${rule}: enters the baseline with ${headTotal} (allowed: ${ownerChange} in this change, which the owner reviews).`,
+            `${rule}: enters the baseline with ${headTotal} (allowed: ${admitted.why}, which the owner reviews).`,
           );
           continue;
         }
@@ -251,8 +272,12 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
           grown.length > 0
             ? ` (${grown.slice(0, 10).join(", ")}${grown.length > 10 ? ", …" : ""})`
             : "";
+        const newRule =
+          admitted === null
+            ? ""
+            : ` A new rule ID enters the baseline only in the change that turns the rule on or upgrades ${HARNESS_PACKAGE}; ${admitted.why}.`;
         errors.push(
-          `${suppressionsPath}: ${rule} grew from ${baseTotal} to ${headTotal}${where}. The baseline only freezes debt that existed when the rule was adopted; new violations must be fixed, not suppressed. Fix: restore ${suppressionsPath} from ${options.base}, fix the violations oxlint reports, then run \`oxlint --prune-suppressions\` (it can only shrink the file). Never run \`oxlint --suppress-all\` to get a change through.`,
+          `${suppressionsPath}: ${rule} grew from ${baseTotal} to ${headTotal}${where}. The baseline only freezes debt that existed when the rule was adopted; new violations must be fixed, not suppressed.${newRule} Fix: restore ${suppressionsPath} from ${options.base}, fix the violations oxlint reports, then run \`oxlint --prune-suppressions\` (it can only shrink the file). Never run \`oxlint --suppress-all\` to get a change through.`,
         );
       }
     }
