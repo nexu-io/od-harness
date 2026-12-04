@@ -120,6 +120,7 @@ export function parseShell(input: string): ParseShellResult {
       op: tok.redirOp,
       target: targetTok.word,
       ...(tok.heredocBody !== undefined ? { heredocBody: tok.heredocBody } : {}),
+      ...(tok.heredocQuoted !== undefined ? { heredocQuoted: tok.heredocQuoted } : {}),
     };
   }
 

@@ -1,5 +1,6 @@
 // AST walker: constant propagation, `cd` tracking, recursive unwrapping, and analysis (Plan 2.1.6).
 import { joinPaths } from "../paths.ts";
+import { scanEmbeddedCmdSubs } from "./lex-helpers.ts";
 import { parseShell } from "./parser.ts";
 import {
   MAX_SHELL_DEPTH,
@@ -224,6 +225,19 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
           sourceCommand: rawCommand,
         });
       }
+      // POSIX: unquoted here-doc bodies expand `$(...)` and backticks even for non-shell commands.
+      if (
+        (redir.op === "<<" || redir.op === "<<-") &&
+        !redir.heredocQuoted &&
+        redir.heredocBody &&
+        redir.heredocBody.length > 0
+      ) {
+        for (const sub of scanEmbeddedCmdSubs(redir.heredocBody, false)) {
+          const nested = cloneState(state);
+          nested.depth = state.depth + 1;
+          parseAndWalkScript(sub.script, nested, sub.raw);
+        }
+      }
     }
   }
 
@@ -414,7 +428,7 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
       return;
     }
 
-    // `eval` recursive unwrapping (Plan 2.1.6)
+    // `eval` recursive unwrapping (Plan 2.1.6 & M2)
     if (cmdName === "eval") {
       const allStatic = cmdArgs.every((a) => a.isStatic && a.value !== null);
       if (allStatic && cmdArgs.length > 0) {
@@ -426,6 +440,18 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
         parseAndWalkScript(joined, nested, rawCommand);
       } else if (cmdArgs.length > 0) {
         opaqueSegments.push({ raw: rawCommand, reason: "dynamic eval argument" });
+        // Also analyze the static-token projection so unset variables between static tokens
+        // (e.g. `eval "git" $UNSET_VAR "push" origin main`) still hit structured deny rules.
+        const staticTokens = cmdArgs
+          .filter((a) => a.isStatic && a.value !== null && a.value.length > 0)
+          .map((a) => a.value ?? "");
+        if (staticTokens.length > 0) {
+          const nested = cloneState(state);
+          nested.cwd = effectiveCwd;
+          nested.cwdUnknown = effectiveCwdUnknown;
+          nested.depth = state.depth + 1;
+          parseAndWalkScript(staticTokens.join(" "), nested, rawCommand);
+        }
       }
       return;
     }

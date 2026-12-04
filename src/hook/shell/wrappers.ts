@@ -711,7 +711,7 @@ export function extractShellCScript(
       if (v.startsWith("-") && v.slice(1).includes("c")) {
         sawC = true;
         i++;
-        break;
+        continue;
       }
       i++;
       continue;

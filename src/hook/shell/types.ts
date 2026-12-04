@@ -38,6 +38,7 @@ export interface ShellRedirect {
   readonly op: RedirectOp;
   readonly target: ShellWord;
   readonly heredocBody?: string;
+  readonly heredocQuoted?: boolean;
 }
 
 export interface SimpleCommandNode {
