@@ -316,6 +316,121 @@ describe("Plan 2.4.3 fault-injection suite across all registered handlers and ag
     expect(renderHookErrorOutput("agy", "pre-bash", "boom").stdout).toContain('"decision":"deny"');
   });
 
+  it("fails closed on malformed PreToolUse payloads missing tool name or required inputs (B5)", async () => {
+    const malformedCases: readonly {
+      readonly label: string;
+      readonly agent: AgentKind;
+      readonly event: "pre-bash" | "pre-edit";
+      readonly payload: Record<string, unknown>;
+    }[] = [
+      // 1. Missing tool_name / toolCall on pre-bash
+      { label: "cc-pre-bash-no-tool", agent: "cc", event: "pre-bash", payload: { cwd: "/repo" } },
+      {
+        label: "codex-pre-bash-no-tool",
+        agent: "codex",
+        event: "pre-bash",
+        payload: { cwd: "/repo" },
+      },
+      { label: "agy-pre-bash-no-tool", agent: "agy", event: "pre-bash", payload: { cwd: "/repo" } },
+      // 2. Missing tool_name / toolCall on pre-edit
+      { label: "cc-pre-edit-no-tool", agent: "cc", event: "pre-edit", payload: { cwd: "/repo" } },
+      {
+        label: "codex-pre-edit-no-tool",
+        agent: "codex",
+        event: "pre-edit",
+        payload: { cwd: "/repo" },
+      },
+      { label: "agy-pre-edit-no-tool", agent: "agy", event: "pre-edit", payload: { cwd: "/repo" } },
+      // 3. Shell tool missing command
+      {
+        label: "cc-bash-missing-cmd",
+        agent: "cc",
+        event: "pre-bash",
+        payload: { cwd: "/repo", tool_name: "Bash", tool_input: {} },
+      },
+      {
+        label: "codex-bash-missing-cmd",
+        agent: "codex",
+        event: "pre-bash",
+        payload: { cwd: "/repo", tool_name: "Bash", tool_input: {} },
+      },
+      {
+        label: "agy-run-cmd-missing-cmdline",
+        agent: "agy",
+        event: "pre-bash",
+        payload: { cwd: "/repo", toolCall: { id: "c1", name: "run_command", args: {} } },
+      },
+      // 4. Known edit tool missing file path
+      {
+        label: "cc-write-missing-path",
+        agent: "cc",
+        event: "pre-edit",
+        payload: { cwd: "/repo", tool_name: "Write", tool_input: { content: "hi" } },
+      },
+      {
+        label: "cc-edit-missing-path",
+        agent: "cc",
+        event: "pre-edit",
+        payload: {
+          cwd: "/repo",
+          tool_name: "Edit",
+          tool_input: { old_string: "a", new_string: "b" },
+        },
+      },
+      {
+        label: "agy-write-file-missing-path",
+        agent: "agy",
+        event: "pre-edit",
+        payload: {
+          cwd: "/repo",
+          toolCall: { id: "c2", name: "write_file", args: { Content: "hi" } },
+        },
+      },
+      {
+        label: "agy-edit-file-missing-path",
+        agent: "agy",
+        event: "pre-edit",
+        payload: { cwd: "/repo", toolCall: { id: "c3", name: "edit_file", args: { Target: "a" } } },
+      },
+      // 5. Codex apply_patch with empty or headerless patch command
+      {
+        label: "codex-apply-patch-empty",
+        agent: "codex",
+        event: "pre-edit",
+        payload: { cwd: "/repo", tool_name: "apply_patch", tool_input: { command: "" } },
+      },
+      {
+        label: "codex-apply-patch-missing-input",
+        agent: "codex",
+        event: "pre-edit",
+        payload: { cwd: "/repo", tool_name: "apply_patch", tool_input: {} },
+      },
+    ];
+
+    for (const c of malformedCases) {
+      const res = await dispatchHook(coreRegistry, {
+        agent: c.agent,
+        event: c.event,
+        rawStdin: JSON.stringify(c.payload),
+        repoRoot: "/repo",
+      });
+      assertErrorOutputContract(c.agent, c.event, res.output, c.label);
+    }
+
+    // Non-target tools (e.g. agy `PreToolUse(*)` receiving `read_file`) must continue to allow
+    const agyRead = await dispatchHook(coreRegistry, {
+      agent: "agy",
+      event: "pre-bash",
+      rawStdin: JSON.stringify({
+        cwd: "/repo",
+        toolCall: { id: "c4", name: "read_file", args: { Path: "/repo/README.md" } },
+      }),
+      repoRoot: "/repo",
+    });
+    expect(agyRead.output.exitCode).toBe(0);
+    expect(JSON.parse(agyRead.output.stdout)).toEqual({ decision: "allow" });
+  });
+
   it("enforces output contract invariants across all outcomes for agy and codex", () => {
     const outcomes = [
       { decision: "allow" as const },

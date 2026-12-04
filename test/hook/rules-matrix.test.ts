@@ -114,6 +114,12 @@ const MATRIX_SHELL_FIXTURES: readonly ShellFixture[] = [
     expected: ALLOW_ALL,
   },
   {
+    id: "r01-miss-commit-msg-dash-n",
+    row: "1",
+    command: 'git commit -m "-n"',
+    expected: ALLOW_ALL,
+  },
+  {
     id: "r01-miss-push-dryrun",
     row: "1",
     command: "git push -n origin feat/x",
@@ -358,6 +364,12 @@ const MATRIX_SHELL_FIXTURES: readonly ShellFixture[] = [
   },
   { id: "r09-hit-push-vtag", row: "9", command: "git push origin v1", expected: DENY_ALL },
   { id: "r09-hit-tag-force", row: "9", command: "git tag -f v1 HEAD", expected: DENY_ALL },
+  {
+    id: "r09-miss-tag-msg-v1-devtag",
+    row: "9",
+    command: 'git tag -f -m "v1 notes" dev-tag',
+    expected: ALLOW_ALL,
+  },
   {
     id: "r09-miss-push-vbranch",
     row: "9",

@@ -8,7 +8,6 @@ import {
 } from "./adapters/render.ts";
 import { evaluateEditTool, evaluateShellCommand } from "./rules/evaluate.ts";
 import {
-  ALL_AGENTS,
   isAgentKind,
   isHookEventKind,
   type AgentKind,
@@ -183,13 +182,6 @@ export function defineHook(spec: HookHandlerSpec): DefinedHook {
     codex: renderHookErrorOutput("codex", spec.event, "unexpected internal failure"),
     agy: renderHookErrorOutput("agy", spec.event, "unexpected internal failure"),
   };
-  for (const agent of ALL_AGENTS) {
-    prebuiltFallback[agent] = renderHookErrorOutput(
-      agent,
-      spec.event,
-      "unexpected internal failure",
-    );
-  }
 
   async function execute(request: HookExecuteRequest): Promise<HookDispatchResult> {
     const agent = request.agent;

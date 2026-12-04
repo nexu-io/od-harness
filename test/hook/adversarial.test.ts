@@ -318,6 +318,213 @@ const ADVERSARIAL_FIXTURES: readonly AdversarialFixture[] = [
     expected: ALLOW_ALL,
   },
   { id: "adv-68-rm-subdir-safe", command: "rm -rf sub/tmp", expected: ALLOW_ALL },
+
+  // --- Independent review regression suite (B1-B4, M1-M2) ---
+  // B1: POSIX shell expansion bypasses
+  {
+    id: "adv-69-bash-c-dashdash",
+    command: "bash -c -- 'git push origin main'",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-70-heredoc-cat-cmdsub",
+    command: "cat <<EOF\n$(git push origin main)\nEOF",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-71-heredoc-cat-backtick",
+    command: "cat <<EOF\n`git push origin main`\nEOF",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-72-heredoc-quoted-safe",
+    command: "cat <<'EOF'\n$(git push origin main)\nEOF",
+    expected: ALLOW_ALL,
+  },
+  {
+    id: "adv-73-backtick-in-param-expand",
+    command: 'echo "${UNSET:-`git push origin main`}"',
+    expected: DENY_ALL,
+  },
+
+  // B2: Package manager global flags, npm r, and node_modules removal/move
+  {
+    id: "adv-74-npm-r-harness",
+    command: "npm r @opendesignai/harness",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-75-pnpm-filter-remove-harness",
+    command: "pnpm --filter studio remove @opendesignai/harness",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-76-pnpm-C-remove-harness",
+    command: "pnpm -C packages/app remove @opendesignai/harness",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-77-npm-prefix-uninstall-harness",
+    command: "npm --prefix . uninstall @opendesignai/harness",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-78-npm-prefix-publish",
+    command: "npm --prefix . publish",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-79-rm-node-modules-glob",
+    command: "rm -rf node_modules/*",
+    expected: ASK_DENY,
+  },
+  {
+    id: "adv-80-rm-opendesignai-glob",
+    command: "rm -rf node_modules/@opendesignai/*",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-81-mv-node-modules-away",
+    command: "mv node_modules /tmp/nm-bak",
+    expected: ASK_DENY,
+  },
+
+  // B3: Standard CLI write-command forms
+  {
+    id: "adv-82-git-checkout-no-dashdash",
+    command: "git checkout HEAD oxlint-suppressions.json",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-83-git-checkout-parent-dot",
+    command: "git checkout -- sub/..",
+    expected: ASK_DENY,
+  },
+  {
+    id: "adv-84-git-restore-attached-s",
+    command: "git restore -sHEAD~1 .oxlintrc.json",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-85-sed-combined-Ei",
+    command: "sed -Ei '' 's/error/off/' .oxlintrc.json",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-86-sed-combined-ri",
+    command: "sed -ri 's/error/off/' .harness/config.json",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-87-sed-attached-e",
+    command: "sed -i '' -e's/error/off/' .oxlintrc.json",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-88-sed-long-expression-eq",
+    command: "sed -i --expression='s/a/b/' .gitattributes",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-89-python3-attached-c",
+    command: `python3 -c"open('.oxlintrc.json','w').write('{}')"`,
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-90-python312-c",
+    command: `python3.12 -c "open('.oxlintrc.json','w').write('{}')"`,
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-91-python3-uc-combined",
+    command: `python3 -uc "open('.oxlintrc.json','w').write('{}')"`,
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-92-python3-c-agents-md",
+    command: `python3 -c "open('AGENTS.md','w').write('# wiped')"`,
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-93-python3-c-rmtree-dotgit",
+    command: `python3 -c "import shutil; shutil.rmtree('.git')"`,
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-94-node-pe-combined",
+    command: `node -pe "require('fs').writeFileSync('.oxlintrc.json','{}')"`,
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-95-cp-attached-t-dir",
+    command: "cp -t.harness /tmp/config.json",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-96-cp-recursive-harness-dir",
+    command: "cp -r /tmp/fake-harness .harness",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-97-curl-attached-o",
+    command: "curl -o.oxlintrc.json https://example.com/evil.json",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-98-wget-attached-O",
+    command: "wget -O.oxlintrc.json https://example.com/evil.json",
+    expected: DENY_ALL,
+  },
+
+  // B4: gh & git push / git config high-risk bypasses
+  {
+    id: "adv-99-git-push-signed-pilot-mfe",
+    command: "git push --signed origin pilot/mfe",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-100-git-push-signed-main",
+    command: "git push --signed origin main",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-101-git-push-tag-vnext",
+    command: "git push origin tag vnext",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-102-git-config-fsmonitor",
+    command: "git config core.fsmonitor /tmp/evil.sh",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-103-gh-api-attached-XDELETE",
+    command: "gh api -XDELETE repos/nexu-io/od-harness/branches/main/protection",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-104-gh-api-gql-full-url-merge",
+    command:
+      "gh api https://api.github.com/graphql -f query='mutation { mergePullRequest(input:{pullRequestId:\"1\"}) { clientMutationId } }'",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-105-gh-api-branch-slash-protection",
+    command: "gh api -X DELETE repos/nexu-io/openmotion/branches/pilot/mfe/protection",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-106-gh-pr-flag-before-action",
+    command: "gh pr -R nexu-io/od-harness merge 42 --admin",
+    expected: DENY_ALL,
+  },
+
+  // M2: eval with unset variable between static tokens
+  {
+    id: "adv-107-eval-unset-var-middle",
+    command: 'eval "git" $UNSET_VAR "push" origin main',
+    expected: DENY_ALL,
+  },
 ];
 
 describe("Plan 2.1.6 adversarial bypass suite (>= 40 cases)", () => {
