@@ -73,7 +73,7 @@ async function runEslint(tree: string, files: string[]): Promise<{ hits: Hits; f
         files: ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"],
         languageOptions: { parser: tsParser, parserOptions: { ecmaFeatures: { jsx: true } } },
         linterOptions: { reportUnusedDisableDirectives: "off" },
-        plugins: { od: plugin as unknown as ESLint.Plugin },
+        plugins: { od: plugin },
         rules,
       },
       ...CONSUMER_RULES.overrides.map((o) => ({

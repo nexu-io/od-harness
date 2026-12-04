@@ -14,7 +14,7 @@ import { noSwallowedCatch } from "./rules/no-swallowed-catch.ts";
 import { noWindowBus } from "./rules/no-window-bus.ts";
 import type { Plugin } from "./public-types.ts";
 
-export type { Plugin, PluginRule, RuleMeta } from "./public-types.ts";
+export type { Plugin, PluginRule, RuleContextLike, RuleMeta } from "./public-types.ts";
 
 /** Kept in sync with package.json by test/plugin.test.ts. */
 export const VERSION = "0.1.0-alpha.0";
