@@ -525,6 +525,23 @@ const ADVERSARIAL_FIXTURES: readonly AdversarialFixture[] = [
     command: 'eval "git" $UNSET_VAR "push" origin main',
     expected: DENY_ALL,
   },
+
+  // Round-2 review edge regressions (R2-M1, R2-M2)
+  {
+    id: "adv-108-git-config-hookspath-val-list",
+    command: "git config core.hooksPath list",
+    expected: DENY_ALL,
+  },
+  {
+    id: "adv-109-git-config-get-subcmd-safe",
+    command: "git config get core.hooksPath",
+    expected: ALLOW_ALL,
+  },
+  {
+    id: "adv-110-python3-Wonce-before-c",
+    command: `python3 -Wonce -c "open('.oxlintrc.json','w').write('{}')"`,
+    expected: DENY_ALL,
+  },
 ];
 
 describe("Plan 2.1.6 adversarial bypass suite (>= 40 cases)", () => {

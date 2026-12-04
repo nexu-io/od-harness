@@ -257,27 +257,45 @@ function parseGitGlobalOptions(cmd: AnalyzedCommand): ParsedGitCommand {
   };
 }
 
+const CONFIG_READ_SUBCOMMANDS = new Set(["get", "list", "get-all", "get-regexp", "get-urlmatch"]);
+const CONFIG_READ_FLAGS = new Set([
+  "--get",
+  "--get-all",
+  "--get-regexp",
+  "--get-urlmatch",
+  "--list",
+  "-l",
+]);
+
 function evaluateGitConfig(
   subArgs: readonly ResolvedArg[],
   ctx: HookEvalContext,
   verdicts: RuleVerdict[],
 ): void {
-  const isReadOnly = subArgs.some(
-    (a) =>
-      a.value === "--get" ||
-      a.value === "--get-all" ||
-      a.value === "--get-regexp" ||
-      a.value === "--get-urlmatch" ||
-      a.value === "--list" ||
-      a.value === "-l" ||
-      a.value === "get" ||
-      a.value === "list",
-  );
-  if (isReadOnly) return;
-
   const positionals = collectPositionals(subArgs, CONFIG_VALUE_FLAGS);
-  // Skip git 2.46+ write subcommands (`git config set <key> <val>`, `unset <key>`, etc.)
   const firstVal = positionals[0]?.value;
+  let hasReadOnlyFlag = false;
+  for (let i = 0; i < subArgs.length; i++) {
+    const v = subArgs[i]?.value;
+    if (v === "--") break;
+    if (!v) continue;
+    if (CONFIG_VALUE_FLAGS.has(v)) {
+      i++;
+      continue;
+    }
+    if (CONFIG_READ_FLAGS.has(v)) {
+      hasReadOnlyFlag = true;
+      break;
+    }
+  }
+  if (
+    hasReadOnlyFlag ||
+    (firstVal !== undefined && firstVal !== null && CONFIG_READ_SUBCOMMANDS.has(firstVal))
+  ) {
+    return;
+  }
+
+  // Skip git 2.46+ write subcommands (`git config set <key> <val>`, `unset <key>`, etc.)
   const writeSubcommands = new Set(["set", "unset", "unset-all", "add", "replace-all"]);
   const hasExplicitWriteFlag = subArgs.some(
     (a) =>

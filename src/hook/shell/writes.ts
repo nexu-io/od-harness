@@ -500,15 +500,21 @@ export function extractCommandWriteTargets(
 
     default: {
       if (/^python(?:\d+(?:\.\d+)*)?$/i.test(cmdName)) {
+        const pyBoolFlagsRe = /^[BbdEhiIqsSuv]+$/;
         for (let i = 0; i < args.length; i++) {
           const v = args[i]?.value;
           if (!v) continue;
+          if (v === "--") break;
+          if (v === "-W" || v === "-X") {
+            i++;
+            continue;
+          }
           if (
             v === "-c" ||
             (v.startsWith("-") &&
               !v.startsWith("--") &&
               v.endsWith("c") &&
-              /^[A-Za-z]+$/.test(v.slice(1)))
+              pyBoolFlagsRe.test(v.slice(1, -1)))
           ) {
             const code = args[i + 1];
             if (code) {
@@ -535,7 +541,7 @@ export function extractCommandWriteTargets(
             break;
           }
           const cIdx = v.startsWith("-") && !v.startsWith("--") ? v.indexOf("c", 1) : -1;
-          if (cIdx > 0 && /^[A-Za-z]+$/.test(v.slice(1, cIdx))) {
+          if (cIdx > 1 && pyBoolFlagsRe.test(v.slice(1, cIdx))) {
             targets.push({
               kind: "inline-code",
               target: v.slice(cIdx + 1),
