@@ -43,6 +43,17 @@ function aliasMatches(spec: string, prefix: string): boolean {
   return spec === prefix || spec.startsWith(`${prefix}/`);
 }
 
+/** `./studio/src/` is written for `studio/src/`: paths are repo-relative either way. */
+function repoPattern(pattern: string): string {
+  return pattern.replace(/^(?:\.\/)+/, "");
+}
+
+/** Bundler queries name the same module: `./a.svg?url`, `./shader.glsl?raw` → the path alone. */
+function withoutQuery(spec: string): string {
+  const query = spec.indexOf("?");
+  return query === -1 ? spec : spec.slice(0, query);
+}
+
 export const noShellImportsProduct: RuleModule = {
   meta: {
     type: "problem",
@@ -73,8 +84,8 @@ export const noShellImportsProduct: RuleModule = {
   create(context: RuleContext): RuleListener {
     const options = (context.options[0] ?? {}) as Options;
     if (!options.shell?.length || !options.product?.length) return {};
-    const isShell = compilePathPatterns(options.shell);
-    const isProduct = compilePathPatterns(options.product);
+    const isShell = compilePathPatterns(options.shell.map(repoPattern));
+    const isProduct = compilePathPatterns(options.product.map(repoPattern));
     const rel = repoRelativePath(context);
     // A file is shell when it matches `shell` and is not itself inside a product directory.
     if (!isShell(rel) || isProduct(rel)) return {};
@@ -82,18 +93,17 @@ export const noShellImportsProduct: RuleModule = {
     const aliases = Object.entries(options.aliases ?? {}).sort((a, b) => b[0].length - a[0].length);
 
     function resolve(spec: string): string | null {
-      if (spec.startsWith(".")) return path.posix.normalize(path.posix.join(dir, spec));
+      if (spec.startsWith(".")) return path.posix.join(dir, spec);
       for (const [prefix, target] of aliases) {
-        if (aliasMatches(spec, prefix)) {
-          return path.posix.normalize(target + spec.slice(prefix.length));
-        }
+        // Joined as path segments, so `"@/": "studio/src"` and `"@": "studio/src/"` both work.
+        if (aliasMatches(spec, prefix)) return path.posix.join(target, spec.slice(prefix.length));
       }
       return null;
     }
 
     function check(node: ImportLike): void {
       if (!node.source || typeof node.source.value !== "string" || isTypeOnly(node)) return;
-      const target = resolve(node.source.value);
+      const target = resolve(withoutQuery(node.source.value));
       if (target !== null && isProduct(target)) {
         context.report({ node, messageId: "shellImportsProduct", data: { target } });
       }

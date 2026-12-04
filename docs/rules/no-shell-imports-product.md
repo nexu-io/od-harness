@@ -40,7 +40,9 @@ The split itself is configuration: the `shell` and `product` options in the lint
 ]
 ```
 
-- `shell`, `product`: repo-relative path patterns. `dir/` matches the directory and everything below it; globs support `**`, `*` and `?` (`dir/**` also matches `dir`); anything else is an exact path. A file is shell when it matches `shell` and does not match `product`.
-- `aliases`: import specifier prefix → repo-relative path prefix, for path aliases such as `@/`. An alias matches whole path segments: `"@"` matches `@` and `@/motion/x` but not packages such as `@scope/pkg` or `@motion/game`, and `"@/"` matches specifiers that start with `@/`. Other bare specifiers (packages) are never product paths.
+- `shell`, `product`: repo-relative path patterns. `dir/` matches the directory and everything below it; globs support `**`, `*` and `?` (`dir/**` also matches `dir`); anything else is an exact path. A leading `./` is ignored (`./studio/src/` is `studio/src/`). A file is shell when it matches `shell` and does not match `product`.
+- `aliases`: import specifier prefix → repo-relative path prefix, for path aliases such as `@/`. An alias matches whole path segments: `"@"` matches `@` and `@/motion/x` but not packages such as `@scope/pkg` or `@motion/game`, and `"@/"` matches specifiers that start with `@/`. The rest of the specifier is joined to the target as path segments, so a trailing slash on the key or the target does not matter (`"@/": "studio/src"` and `"@": "studio/src/"` resolve `@/motion/x` to `studio/src/motion/x`). Other bare specifiers (packages) are never product paths.
+
+A bundler query on the specifier (`./game/logo.svg?url`, `./shader.glsl?raw`) is removed before resolving: it names the same module.
 
 Paths are relative to the directory the linter runs in, so run Oxlint from the repository root.
