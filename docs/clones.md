@@ -27,7 +27,7 @@ Globs are relative to the directory od-harness runs in. A `.jscpd.json` in the r
 ## How "new" is decided
 
 1. jscpd's own comparison (`--baseline-from-ref <base> --fail-on-new-clones 0`): it checks the base commit out in a temporary git worktree, scans it with the same settings and fingerprints every clone by the text of its two fragments. A clone whose fingerprint the base does not have, or has fewer times, is new. Line shifts and renamed files keep a clone's fingerprint.
-2. od-harness then keeps only the new clones that touch lines this change adds or edits (from `git diff --find-renames <base>`; untracked files count whole). jscpd pairs the copies of a fragment in scan order, so when a file with three or more copies moves, jscpd can pair the copies differently and report an old clone as new. Such re-paired clones in unchanged code are not counted; the summary says how many there were.
+2. od-harness then keeps only the new clones that touch lines this change adds or edits (from `git diff --text --find-renames <base>` over the files with the extensions jscpd scans and the files of new clones; untracked files count whole). `--text` reads every such file as text, so a `-diff` or `binary` attribute in `.gitattributes` does not hide its lines. jscpd pairs the copies of a fragment in scan order, so when a file with three or more copies moves, jscpd can pair the copies differently and report an old clone as new. Such re-paired clones in unchanged code are not counted; the summary says how many there were.
 
 Consequences:
 

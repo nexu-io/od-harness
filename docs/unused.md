@@ -31,7 +31,7 @@ knip never reports an export whose comment has `@public`, `@beta` or `@alias` (k
 
 Only comments count. od-harness finds them with the parser knip reads the tags with (oxc-parser, at the version knip depends on), so `/**` or `//` in a string, a template literal, a regular expression or JSX text opens no comment: a glob such as `"src/**"` or test data that holds `/** @public */` is not a tag.
 
-Only files with the extensions `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts` and `.cts` are checked. knip also reads tags in the scripts of files it compiles, such as `.vue` components in a repository that depends on Vue; a tag in such a file is not caught.
+Only files with the extensions `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts` and `.cts` are checked. Their changed lines come from `git diff --text <base>`, so a `-diff` or `binary` attribute in `.gitattributes` does not hide them. knip also reads tags in the scripts of files it compiles, such as `.vue` components in a repository that depends on Vue; a tag in such a file is not caught.
 
 Tagged exports the change does not touch are left alone. Other tags do not hide an export in od-harness's run (knip 6.50.0: `@internal` outside production mode, `@knipignore`, `@lintignore`); a `tags` entry in the knip configuration that excludes a tag is an exemption like any other, reviewed by the owner.
 

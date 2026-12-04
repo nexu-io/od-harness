@@ -117,6 +117,32 @@ describe("od-harness clones", () => {
     expect(runClones({ cwd: repo.dir, base }).ok).toBe(false);
   });
 
+  it.each(["-diff", "binary"])(
+    "fails on a new clone in a file that .gitattributes marks %s: its lines are read as text",
+    (attribute) => {
+      const base = setup();
+      repo.write(".gitattributes", `src/c.ts ${attribute}\n`);
+      repo.write("src/c.ts", `export const c = 4;\n${block("third")}`);
+      repo.commit("copy");
+      const result = runClones({ cwd: repo.dir, base });
+      expect(result.ok).toBe(false);
+      expect(result.errors[1]).toMatch(/src\/c\.ts:2-/);
+      expect(result.summary).not.toMatch(/re-paired/);
+    },
+  );
+
+  it("counts a new clone in a node script without a script extension, which jscpd scans", () => {
+    repo.write("bin/one", `#!/usr/bin/env node\n${jsBlock("first")}`);
+    repo.write("src/other.js", "export const other = 3;\n");
+    const base = repo.commit("base");
+    repo.write("bin/two", `#!/usr/bin/env node\n${jsBlock("second")}`);
+    repo.commit("copy");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[1]).toMatch(/bin\/(one|two):\d+-\d+ duplicates bin\/(one|two):/);
+    expect(result.summary).not.toMatch(/re-paired/);
+  });
+
   // od-harness has no ignore list of its own: tests, fixtures, generated and vendored code are
   // checked unless .harness/config.json lists them.
   const UNLISTED = [

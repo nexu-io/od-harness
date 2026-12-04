@@ -200,17 +200,25 @@ function headerPath(text: string): string {
 }
 
 /**
- * Lines that the working tree adds or changes relative to `commit`, per file relative to `cwd`
- * (1-based, inclusive ranges). Renames are followed, so a moved file only counts its edited
- * lines; untracked files count whole.
+ * Lines that the working tree adds or changes relative to `commit`, in the files `pathspecs`
+ * selects, per file relative to `cwd` (1-based, inclusive ranges). Renames are followed, so a
+ * moved file only counts its edited lines; untracked files count whole. Every file is compared as
+ * text (`--text`): otherwise a `-diff` or `binary` attribute in .gitattributes, or a NUL byte,
+ * makes git print "Binary files … differ" without lines, and the change would seem to touch none.
+ * `pathspecs` keeps real binary files out of that comparison (an empty list selects every file).
  */
-export function changedLines(cwd: string, commit: string): Map<string, [number, number][]> {
+export function changedLines(
+  cwd: string,
+  commit: string,
+  pathspecs: string[],
+): Map<string, [number, number][]> {
   const diff = git(cwd, [
     "-c",
     "core.quotePath=false",
     "diff",
     "--no-ext-diff",
     "--no-textconv",
+    "--text",
     "--no-color",
     "--no-prefix",
     "--unified=0",
@@ -218,6 +226,7 @@ export function changedLines(cwd: string, commit: string): Map<string, [number, 
     "--relative",
     commit,
     "--",
+    ...pathspecs,
   ]);
   const changed = new Map<string, [number, number][]>();
   let current: [number, number][] | null = null;
@@ -242,7 +251,14 @@ export function changedLines(cwd: string, commit: string): Map<string, [number, 
       if (count > 0) current.push([start, start + count - 1]);
     }
   }
-  const untracked = git(cwd, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  const untracked = git(cwd, [
+    "ls-files",
+    "-z",
+    "--others",
+    "--exclude-standard",
+    "--",
+    ...pathspecs,
+  ]);
   for (const file of untracked.split("\0").filter(Boolean)) {
     changed.set(file, [[1, Number.MAX_SAFE_INTEGER]]);
   }

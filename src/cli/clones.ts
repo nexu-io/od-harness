@@ -144,12 +144,20 @@ export function runClones(options: ClonesOptions): ClonesResult {
   // jscpd pairs the copies of a fragment in scan order, so moving a file with three or more copies
   // can pair them differently and make jscpd call an old clone new. A clone this change adds
   // touches lines it adds or edits; one that only re-pairs untouched code is not new.
-  const changed = changedLines(cwd, commit);
+  const reported = report.duplicates.filter((clone) => clone.isNew);
+  // The lines of the files with the extensions jscpd scans, and of every file a new clone is in:
+  // jscpd also reads some files without such an extension as JavaScript (a node script).
+  const cloned = new Set(
+    reported.flatMap((clone) => [clone.firstFile.name, clone.secondFile.name]),
+  );
+  const changed = changedLines(cwd, commit, [
+    ...scriptPathspecs(JSCPD_EXTENSIONS),
+    ...[...cloned].map((file) => `:(literal)${file}`),
+  ]);
   const touched = (fragment: Fragment): boolean =>
     (changed.get(fragment.name) ?? []).some(
       ([start, end]) => start <= fragment.end && end >= fragment.start,
     );
-  const reported = report.duplicates.filter((clone) => clone.isNew);
   const added = reported.filter((clone) => touched(clone.firstFile) || touched(clone.secondFile));
   const repaired = reported.length - added.length;
   const summary = `${total.sources} files, ${total.clones} clones, ${added.length} new against ${at}${repaired > 0 ? `; ${repaired} re-paired in unchanged code, not counted` : ""}`;

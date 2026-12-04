@@ -131,6 +131,25 @@ describe("od-harness unused", () => {
     expect(errors).toMatch(/or exports under such a tag: src\/api\.ts:1 \(@public\)\./);
   });
 
+  it.each(["-diff", "binary"])(
+    "fails on a new tagged export in a file that .gitattributes marks %s: its lines are read as text",
+    (attribute) => {
+      const base = setup();
+      repo.write(".gitattributes", `src/hidden.ts ${attribute}\n`);
+      repo.write("src/hidden.ts", "/** @public */\nexport const hidden = 1;\n");
+      repo.write(
+        "src/index.ts",
+        'import { used } from "./lib/a.ts";\nimport "./hidden.ts";\nconsole.log(used);\n',
+      );
+      repo.commit("a tagged export git shows as binary");
+      const result = runUnused({ cwd: repo.dir, base });
+      expect(result.ok).toBe(false);
+      expect(result.errors[0]).toMatch(
+        /or exports under such a tag: src\/hidden\.ts:1 \(@public\)\./,
+      );
+    },
+  );
+
   it("does not take a line comment after code for a tag: knip reports that export", () => {
     const base = setup();
     repo.write(
