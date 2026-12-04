@@ -50,5 +50,19 @@ export const cases: RuleCases = {
     invalid("const a = useZh ? 'a' : 'b';", [["useZh", M]], {
       options: [{ aliasPattern: "^useZh$" }],
     }),
+    // Imported bindings and their members count as fixed values (including mutable imports such as
+    // `currentLocale` — copy belongs in the i18n catalog rather than a locale branch).
+    invalid(
+      "import { zhCN } from './locales';\nexport const t = (locale: string) => (locale === zhCN ? 'A' : 'B');",
+      [["locale ===", M]],
+    ),
+    invalid(
+      "import { locales } from './locales';\nexport const t = (locale: string) => (locale === locales.zhCN ? 'A' : 'B');",
+      [["locale ===", M]],
+    ),
+    invalid(
+      "import { currentLocale } from './store';\nexport const t = (locale: string) => (locale === currentLocale ? 'A' : 'B');",
+      [["locale ===", M]],
+    ),
   ],
 };

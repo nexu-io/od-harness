@@ -91,14 +91,29 @@ export const noLocaleBranch: RuleModule = {
       );
     }
 
+    /** An imported binding (`zhCN`) or a static member chain on one (`locales.zhCN`). */
+    function isImportedValue(input: Node): boolean {
+      const node = unwrap(input);
+      if (!node) return false;
+      if (node.type === "Identifier") {
+        return findVariable(context, node, node.name)?.defs[0]?.type === "ImportBinding";
+      }
+      if (node.type === "MemberExpression") {
+        return propertyName(node) !== null && isImportedValue(node.object);
+      }
+      return false;
+    }
+
     /**
      * A fixed value to compare the locale with: a literal, a static template, a constant name
-     * (`DEFAULT_LOCALE`, `Locale.ZhCN`) or a same-file `const` bound to a string.
+     * (`DEFAULT_LOCALE`, `Locale.ZhCN`), an imported binding or member on one (`zhCN`,
+     * `locales.zhCN`), or a same-file `const` bound to a string.
      */
     function isFixed(input: Node): boolean {
       const node = unwrap(input);
       if (!node) return false;
       if (node.type === "Literal" || staticString(node) !== null) return true;
+      if (isImportedValue(node)) return true;
       if (node.type === "MemberExpression") {
         const object = unwrap(node.object);
         return (
