@@ -16,41 +16,21 @@ const CLONES_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/clones
 const INLINE_MARKER = "jscpd:ignore-start";
 
 /**
- * jscpd settings. Formats and thresholds are those of the maintainability report openmotion and
- * opengame ran before; the ignore list leaves out tests, fixtures, generated and built code.
- * Repositories add globs through `clones.ignore` in .harness/config.json.
+ * jscpd settings: formats and thresholds of the maintainability report openmotion and opengame ran
+ * before. od-harness ignores no path or file name of its own: every glob jscpd leaves out comes
+ * from `clones.ignore` in .harness/config.json, which the owner reviews (docs/adopting.md has the
+ * recommended list). jscpd itself skips what .gitignore and .ignore files exclude.
  */
 export const JSCPD_SETTINGS: {
   format: string[];
   mode: string;
   minLines: number;
   minTokens: number;
-  ignore: string[];
 } = {
   format: ["javascript", "typescript", "jsx", "tsx"],
   mode: "weak",
   minLines: 12,
   minTokens: 80,
-  ignore: [
-    "**/node_modules/**",
-    "**/dist/**",
-    "**/build/**",
-    "**/coverage/**",
-    "**/vendor/**",
-    "**/*.d.ts",
-    "**/*.min.js",
-    "**/*.test.*",
-    "**/*.spec.*",
-    "**/__tests__/**",
-    "**/test/**",
-    "**/tests/**",
-    "**/__fixtures__/**",
-    "**/fixtures/**",
-    "**/__mocks__/**",
-    "**/generated/**",
-    "**/__generated__/**",
-    "**/*.generated.*",
-  ],
 };
 
 export interface ClonesOptions {
@@ -101,7 +81,7 @@ function readReport(file: string, failure: string): Report {
   }
 }
 
-/** A jscpd:ignore-start marker in a comment. */
+/** A comment that holds the start marker (INLINE_MARKER). */
 const MARKER_LINE = new RegExp(`(//|/\\*|^\\s*\\*).*${INLINE_MARKER}`);
 
 export function runClones(options: ClonesOptions): ClonesResult {
@@ -109,7 +89,7 @@ export function runClones(options: ClonesOptions): ClonesResult {
   if (!options.base) throw new UsageError("missing --base <ref>");
   const commit = resolveRef(cwd, options.base);
   const at = `${options.base} (${commit.slice(0, 10)})`;
-  const ignore = [...JSCPD_SETTINGS.ignore, ...readHarnessConfig(cwd).clonesIgnore];
+  const ignore = readHarnessConfig(cwd).clonesIgnore;
   const temp = mkdtempSync(path.join(tmpdir(), "od-harness-clones-"));
   let report: Report;
   try {
@@ -147,7 +127,7 @@ export function runClones(options: ClonesOptions): ClonesResult {
   const { total } = report.statistics;
   if (total.sources === 0) {
     throw new EnvironmentError(
-      `jscpd scanned no file in ${cwd}: the ignore globs (od-harness defaults plus clones.ignore in ${HARNESS_CONFIG}) leave nothing, or no JavaScript or TypeScript file is large enough. Fix the globs, or turn the clones gate off for a repository without such code.`,
+      `jscpd scanned no file in ${cwd}: the globs in clones.ignore of ${HARNESS_CONFIG} (od-harness has no ignore list of its own) leave nothing, or no JavaScript or TypeScript file is large enough. Fix the globs, or turn the clones gate off for a repository without such code.`,
     );
   }
   // jscpd pairs the copies of a fragment in scan order, so moving a file with three or more copies
@@ -173,7 +153,7 @@ export function runClones(options: ClonesOptions): ClonesResult {
             `  ${where(clone.firstFile)} duplicates ${where(clone.secondFile)} (${clone.lines} lines)`,
         ),
       ...(added.length > 50 ? [`  … and ${added.length - 50} more`] : []),
-      `This change copies code instead of reusing it. Fix: extract the shared code into one function or module and call it from both places (look for an existing implementation first), then run \`od-harness clones --base ${options.base}\` again. Editing code that was already duplicated also makes its clone new, because jscpd identifies a clone by its text: deduplicate it in this change. Exemption: generated or vendored code and fixtures are excluded through "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews; never with jscpd:ignore comments.`,
+      `This change copies code instead of reusing it. Fix: extract the shared code into one function or module and call it from both places (look for an existing implementation first), then run \`od-harness clones --base ${options.base}\` again. Editing code that was already duplicated also makes its clone new, because jscpd identifies a clone by its text: deduplicate it in this change. Exemption: code the gate does not check (tests, fixtures, generated or vendored code) is listed in "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews; od-harness ignores nothing else. Never use jscpd:ignore comments.`,
     );
   }
   // Markers on the lines this change adds or edits (also markers moved from elsewhere), in the

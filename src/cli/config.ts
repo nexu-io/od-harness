@@ -11,7 +11,7 @@ export const HARNESS_CONFIG = ".harness/config.json";
 export interface HarnessConfig {
   /** Path patterns `od-harness size` does not count (see compilePathPatterns). */
   sizeIgnore: string[];
-  /** Globs `od-harness clones` adds to its default jscpd ignore list. */
+  /** Every glob `od-harness clones` leaves out: od-harness has no jscpd ignore list of its own. */
   clonesIgnore: string[];
 }
 

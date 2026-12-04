@@ -5,6 +5,10 @@
 // maintainability report openmotion and opengame ran before, made blocking. JSDoc tags that hide
 // an export from knip fail when this change adds them or puts an export under one, and so do
 // tracked files it adds or edits that .gitignore keeps away from knip.
+//
+// od-harness ignores no path or file name of its own here: what knip leaves out comes only from the
+// consumer's knip configuration (`entry`, `ignore`, …), which the owner reviews, and from what knip
+// itself skips (.gitignore). `clones.ignore` in .harness/config.json does not apply to `unused`.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

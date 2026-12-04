@@ -91,13 +91,48 @@ Upstream `@eslint-community/eslint-plugin-eslint-comments` crashes under Oxlint 
 `od-harness clones` (jscpd) and `od-harness unused` (knip) keep no baseline: they compare the change with its base commit and fail only on what the change adds. Both tools are dependencies of od-harness; do not install them for the gates.
 
 - **knip** runs with the repository's knip configuration at the root (`knip.json`, `package.json#knip`, …), on both sides. A repository that ran the maintainability report moves `.github/maintainability/knip.json` to `knip.json` at the root, in the adoption change, and removes the old report job. Without a configuration knip's defaults apply. Exemptions (`entry`, `ignore`, `ignoreDependencies`) live there, so the file belongs to the owner. Details: [unused](unused.md).
-- **jscpd** runs with od-harness's settings (JavaScript and TypeScript, 12 lines and 80 tokens, tests, fixtures, generated and built code left out). Add the repository's own exclusions to `.harness/config.json`; for the old report's `jscpd.json` that is:
+- **jscpd** runs with od-harness's settings (JavaScript and TypeScript, 12 lines and 80 tokens) and ignores only what `.harness/config.json` lists in `clones.ignore`: od-harness has no ignore list of its own, so without the file jscpd checks tests, fixtures, generated and vendored code too. A `.jscpd.json` is not read. Details: [clones](clones.md).
+
+The two tools take their exclusions from different files, both owned by the platform owner (CODEOWNERS):
+
+| Gate     | What it leaves out is listed in               | Not read by it         |
+| -------- | --------------------------------------------- | ---------------------- |
+| `clones` | `clones.ignore` in `.harness/config.json`     | the knip configuration |
+| `unused` | the knip configuration (`entry`, `ignore`, …) | `.harness/config.json` |
+
+Recommended `.harness/config.json`, to copy into the adoption change. It holds every glob of the maintainability report's `jscpd.json` (`.github`, `build`, `dist`, `fixtures`, `node_modules`, `template-library`, `templates`, `tests`, test and spec files, `*.d.ts`) and also leaves out coverage output, vendored code, minified files, `test/`, `__tests__/`, `__fixtures__/`, `__mocks__/` and generated code:
 
 ```json
-{ "clones": { "ignore": ["**/.github/**", "**/template-library/**", "**/templates/**"] } }
+{
+  "clones": {
+    "ignore": [
+      "**/node_modules/**",
+      "**/dist/**",
+      "**/build/**",
+      "**/coverage/**",
+      "**/vendor/**",
+      "**/*.d.ts",
+      "**/*.min.js",
+      "**/*.test.*",
+      "**/*.spec.*",
+      "**/__tests__/**",
+      "**/test/**",
+      "**/tests/**",
+      "**/__fixtures__/**",
+      "**/fixtures/**",
+      "**/__mocks__/**",
+      "**/generated/**",
+      "**/__generated__/**",
+      "**/*.generated.*",
+      "**/.github/**",
+      "**/template-library/**",
+      "**/templates/**"
+    ]
+  }
+}
 ```
 
-A `.jscpd.json` is not read. Details: [clones](clones.md).
+A path listed there is not checked by `clones` at all: no clone in it fails, and no clone between it and other code. The owner decides what is added or removed, for example when a repository wants its tests checked too (remove the test globs) or has vendored code elsewhere (add its directory). Globs are relative to the directory od-harness runs in.
 
 Trial on openmotion and opengame (adoption change against the snapshot HEAD, both clean): `clones` scanned 2,018 and 1,917 files with 84 and 106 existing clones in about 3 s; `unused` found 640 and 464 existing findings in about 5 to 6 s, with `npm ci` done first.
 

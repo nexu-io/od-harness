@@ -108,22 +108,71 @@ describe("od-harness clones", () => {
     expect(runClones({ cwd: repo.dir, base }).ok).toBe(false);
   });
 
-  it("leaves out tests by default and the globs in clones.ignore", () => {
+  // od-harness has no ignore list of its own: tests, fixtures, generated and vendored code are
+  // checked unless .harness/config.json lists them.
+  const UNLISTED = [
+    "src/c.test.ts",
+    "test/helpers.ts",
+    "src/generated/api.ts",
+    "src/fixtures/data.ts",
+    "vendor/lib.ts",
+    "src/api.generated.ts",
+    "src/__mocks__/api.ts",
+    "src/templates/game.ts",
+  ];
+
+  it.each(UNLISTED)("fails on a new copy in %s without clones.ignore", (file) => {
     const base = setup();
-    repo.write("src/c.test.ts", `export const c = 4;\n${block("third")}`);
-    repo.write("test/helpers.ts", `export const h = 4;\n${block("fourth")}`);
-    expect(runClones({ cwd: repo.dir, base }).ok).toBe(true);
-    repo.write("src/templates/game.ts", `export const g = 5;\n${block("fifth")}`);
-    expect(runClones({ cwd: repo.dir, base }).ok).toBe(false);
+    repo.write(file, `export const c = 4;\n${block("third")}`);
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[1]).toContain(`${file}:2-`);
+  });
+
+  it("leaves out exactly the globs in clones.ignore", () => {
+    const base = setup();
+    UNLISTED.forEach((file, i) => repo.write(file, `export const c${i} = 4;\n${block(`f${i}`)}`));
     repo.write(
       ".harness/config.json",
-      JSON.stringify({ clones: { ignore: ["src/templates/**"] } }),
+      JSON.stringify({
+        clones: {
+          ignore: [
+            "**/*.test.*",
+            "**/test/**",
+            "**/generated/**",
+            "**/fixtures/**",
+            "**/vendor/**",
+            "**/*.generated.*",
+            "**/__mocks__/**",
+          ],
+        },
+      }),
     );
-    expect(runClones({ cwd: repo.dir, base }).ok).toBe(true);
-    repo.write("src/generated/api.ts", `export const g = 6;\n${block("sixth")}`);
-    repo.write("src/fixtures/data.ts", `export const d = 7;\n${block("seventh")}`);
-    expect(runClones({ cwd: repo.dir, base }).ok).toBe(true);
-    expect(JSCPD_SETTINGS.ignore).toContain("**/fixtures/**");
+    const one = runClones({ cwd: repo.dir, base });
+    expect(one.ok).toBe(false);
+    expect(one.errors[0]).toMatch(/^A new duplicated fragment /);
+    expect(one.errors[1]).toContain("src/templates/game.ts:2-");
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({
+        clones: { ignore: ["src/**/*.test.ts", "test/**", "src/**", "vendor/**"] },
+      }),
+    );
+    // Everything is listed now, also src/a.ts and src/b.ts: nothing is left to scan.
+    expect(() => runClones({ cwd: repo.dir, base })).toThrow(
+      /jscpd scanned no file .*clones\.ignore of \.harness\/config\.json \(od-harness has no ignore list of its own\)/,
+    );
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({
+        clones: { ignore: ["**/*.test.*", "test/**", "src/*/**", "vendor/**", "**/*.generated.*"] },
+      }),
+    );
+    expect(runClones({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
+  });
+
+  it("has no ignore list of its own", () => {
+    expect(Object.keys(JSCPD_SETTINGS).sort()).toEqual(["format", "minLines", "minTokens", "mode"]);
   });
 
   it("fails when the change adds jscpd:ignore comments", () => {

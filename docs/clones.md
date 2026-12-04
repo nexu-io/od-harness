@@ -12,23 +12,17 @@ Exit codes: 0 no new clone, 1 a new clone (or code hidden from jscpd, below), 2 
 
 jscpd 5.4.3 (a dependency of od-harness, pinned) runs with these settings, the ones of the maintainability report openmotion and opengame ran before:
 
-| Setting | Value                                                                                                                |
-| ------- | -------------------------------------------------------------------------------------------------------------------- |
-| formats | `javascript`, `typescript`, `jsx`, `tsx`                                                                             |
-| mode    | `weak` (comments are not compared)                                                                                   |
-| size    | at least 12 lines and 80 tokens                                                                                      |
-| ignored | `node_modules`, `dist`, `build`, `coverage`, `vendor`; `*.d.ts`, `*.min.js`                                          |
-| ignored | tests: `*.test.*`, `*.spec.*`, `__tests__/`, `test/`, `tests/`; fixtures: `fixtures/`, `__fixtures__/`, `__mocks__/` |
-| ignored | generated code: `generated/`, `__generated__/`, `*.generated.*`                                                      |
-| git     | files that `.gitignore` or an `.ignore` file excludes are not scanned (jscpd reads both), also tracked ones          |
+| Setting | Value                                                                                                           |
+| ------- | --------------------------------------------------------------------------------------------------------------- |
+| formats | `javascript`, `typescript`, `jsx`, `tsx`                                                                        |
+| mode    | `weak` (comments are not compared)                                                                              |
+| size    | at least 12 lines and 80 tokens                                                                                 |
+| ignored | only the globs in `clones.ignore` of `.harness/config.json`; od-harness ignores no path or file name of its own |
+| git     | files that `.gitignore` or an `.ignore` file excludes are not scanned (jscpd reads both), also tracked ones     |
 
-A repository adds its own globs in `.harness/config.json` (owner review), for example vendored templates:
+od-harness has no ignore list of its own: without `clones.ignore`, jscpd scans every JavaScript and TypeScript file that git does not ignore, tests, fixtures, generated and vendored code included. A repository lists what the gate does not check in `.harness/config.json`, which the platform owner reviews (CODEOWNERS): a listed path is not checked at all, and the owner decides what is added or removed. Start from the [recommended configuration](adopting.md#3a-configure-the-incremental-checks) (dependencies, built and vendored code, type declarations, minified files, tests, fixtures and mocks, generated code, and the extra globs of the maintainability report's `jscpd.json`).
 
-```json
-{ "clones": { "ignore": ["**/template-library/**", "**/templates/**"] } }
-```
-
-Globs are relative to the directory od-harness runs in. A `.jscpd.json` in the repository is not read; the settings above and `clones.ignore` are the only configuration.
+Globs are relative to the directory od-harness runs in. A `.jscpd.json` in the repository is not read; the settings above and `clones.ignore` are the only configuration. `od-harness unused` does not read `clones.ignore`: what knip leaves out is set in the knip configuration ([unused](unused.md)).
 
 ## How "new" is decided
 
