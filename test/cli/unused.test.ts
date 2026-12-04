@@ -150,6 +150,17 @@ describe("od-harness unused", () => {
     },
   );
 
+  it("fails on a name added to a tagged export list that holds a brace in a comment", () => {
+    const list = (names: string): string =>
+      `const other = 1;\nconst hidden = 2;\n/** @public */\nexport {\n  other, // see {}\n${names}};\n`;
+    repo.write("src/api.ts", list(""));
+    const base = setup();
+    repo.write("src/api.ts", list("  hidden,\n"));
+    repo.commit("add a name to the list");
+    const errors = runUnused({ cwd: repo.dir, base }).errors.join("\n");
+    expect(errors).toMatch(/or exports under such a tag: src\/api\.ts:3 \(@public\)\./);
+  });
+
   it("does not take a line comment after code for a tag: knip reports that export", () => {
     const base = setup();
     repo.write(
@@ -580,6 +591,24 @@ describe("taggedDeclarations", () => {
       { tag: "@public", start: 11, end: 12 },
       { tag: "@public", start: 13, end: 16 },
       { tag: "@alias", start: 19, end: 21 },
+    ]);
+  });
+
+  it("ends an export list at its closing brace, not at a brace in a comment", () => {
+    const text = [
+      "/** @public */", // 1
+      "export {", // 2
+      "  other, // see {}", // 3
+      "  hidden,", // 4
+      "};", // 5
+      "/** @beta */", // 6
+      "export { // keep {}", // 7: a brace in a comment on the list's first line
+      "  later,", // 8
+      "};", // 9
+    ].join("\n");
+    expect(taggedDeclarations(text)).toEqual([
+      { tag: "@public", start: 1, end: 5 },
+      { tag: "@beta", start: 6, end: 9 },
     ]);
   });
 

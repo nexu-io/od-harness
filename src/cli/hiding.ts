@@ -163,11 +163,20 @@ export interface TaggedDeclaration {
   end: number;
 }
 
+/** The offset of the first "}" at or after `from` that is not in one of the `comments`. */
+function closingBrace(text: string, comments: Comment[], from: number): number {
+  for (let at = text.indexOf("}", from); at !== -1; at = text.indexOf("}", at + 1)) {
+    if (!comments.some((comment) => comment.start <= at && at < comment.end)) return at;
+  }
+  return -1;
+}
+
 /**
  * Comments with a tag that hides an export from knip, each with the declaration it documents:
  * the line of the first character after the comment's group (`documentedOffsets`), up to the
- * closing brace of a multi-line `export { … }` list. Comments count as knip reads them
- * (`scriptComments`, with `file` naming the language; `readsTags`), whatever the parser reports.
+ * closing brace of an `export { … }` list (a brace in a comment inside the list does not close
+ * it). Comments count as knip reads them (`scriptComments`, with `file` naming the language;
+ * `readsTags`), whatever the parser reports.
  */
 export function taggedDeclarations(text: string, file = "source.ts"): TaggedDeclaration[] {
   const starts = lineStarts(text);
@@ -178,11 +187,9 @@ export function taggedDeclarations(text: string, file = "source.ts"): TaggedDecl
     const tag = readsTags(text, comment) ? HIDING_TAG.exec(comment.value) : null;
     if (!tag) return;
     const at = documented[i] ?? text.length;
-    const lineEnd = text.indexOf("\n", at);
-    const first = text.slice(at, lineEnd === -1 ? text.length : lineEnd);
     let end = at;
-    if (/^\s*export\s+(type\s+)?\{/.test(first) && !first.includes("}")) {
-      const close = text.indexOf("}", at);
+    if (/^\s*export\s+(type\s+)?\{/.test(text.slice(at))) {
+      const close = closingBrace(text, comments, at);
       end = close === -1 ? text.length : close;
     }
     found.push({
