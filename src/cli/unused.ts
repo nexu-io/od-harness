@@ -2,8 +2,8 @@
 // working tree and on a checkout of the base commit, both with the working tree's knip
 // configuration; a finding fails only when the base does not have it. A file that git sees as
 // renamed keeps the findings it had under its old path. This is the incremental logic of the
-// maintainability report openmotion and opengame ran before, made blocking. JSDoc tags that hide
-// an export from knip fail when this change adds them or puts an export under one, and so do
+// maintainability report openmotion and opengame ran before, made blocking. Tags in comments that
+// hide an export from knip fail when this change adds them or puts an export under one, and so do
 // tracked files it adds or edits that .gitignore keeps away from knip.
 //
 // od-harness ignores no path or file name of its own here: what knip leaves out comes only from the
@@ -326,7 +326,7 @@ export function runUnused(options: UnusedOptions): UnusedResult {
   const tagged = hidingTags(cwd, changed);
   if (tagged.length > 0) {
     errors.push(
-      `This change adds JSDoc tags that hide exports from knip, or exports under such a tag: ${tagged.slice(0, 10).join(", ")}${tagged.length > 10 ? ", …" : ""}. knip never reports an export tagged @public, @beta or @alias, so the tag takes it out of this gate without review. Fix: remove the tag; delete the export if nothing imports it, or import it where it is used. Exemption: an export used where knip cannot see it goes into the knip configuration ("entry", "ignore", "ignoreExportsUsedInFile"), which the owner reviews.`,
+      `This change adds tags (@public, @beta, @alias) in comments that hide exports from knip, or exports under such a tag: ${tagged.slice(0, 10).join(", ")}${tagged.length > 10 ? ", …" : ""}. knip never reports an export tagged @public, @beta or @alias, so the tag takes it out of this gate without review. Fix: remove the tag; delete the export if nothing imports it, or import it where it is used. Exemption: an export used where knip cannot see it goes into the knip configuration ("entry", "ignore", "ignoreExportsUsedInFile"), which the owner reviews.`,
     );
   }
   // knip skips files that .gitignore excludes, also tracked ones.

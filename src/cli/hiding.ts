@@ -1,8 +1,8 @@
 // Ways a change can hide new code from `clones` and `unused` without owner review, found in the
-// files and lines it adds or edits (`changedLines`): inline markers the tool honours, JSDoc tags
-// knip never reports, and tracked files that ignore rules keep away from the tools. Markers count
-// anywhere in a line's text, as jscpd reads them; tags only in comments, as the parser knip uses
-// reads them (`scriptComments`).
+// files and lines it adds or edits (`changedLines`): inline markers the tool honours, tags in
+// comments with which knip never reports an export, and tracked files that ignore rules keep away
+// from the tools. Markers count anywhere in a line's text, as jscpd reads them; tags only in
+// comments, as the parser knip uses reads them (`scriptComments`).
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { type Comment, parseSync } from "oxc-parser";

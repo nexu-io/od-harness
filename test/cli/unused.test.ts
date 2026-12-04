@@ -66,7 +66,7 @@ describe("od-harness unused", () => {
       ),
       expect.stringMatching(/the 3 that .* already has are tolerated.*docs\/unused\.md$/),
     ]);
-    // JSDoc tags are no exemption: they hide an export without review.
+    // Tags in comments are no exemption: they hide an export without review.
     expect(result.errors.join("\n")).not.toMatch(/@public|@beta|@alias/);
   });
 
@@ -82,7 +82,7 @@ describe("od-harness unused", () => {
       const result = runUnused({ cwd: repo.dir, base });
       expect(result.ok).toBe(false);
       expect(result.errors[0]).toBe(
-        `This change adds JSDoc tags that hide exports from knip, or exports under such a tag: src/lib/a.ts:3 (${tag}). knip never reports an export tagged @public, @beta or @alias, so the tag takes it out of this gate without review. Fix: remove the tag; delete the export if nothing imports it, or import it where it is used. Exemption: an export used where knip cannot see it goes into the knip configuration ("entry", "ignore", "ignoreExportsUsedInFile"), which the owner reviews.`,
+        `This change adds tags (@public, @beta, @alias) in comments that hide exports from knip, or exports under such a tag: src/lib/a.ts:3 (${tag}). knip never reports an export tagged @public, @beta or @alias, so the tag takes it out of this gate without review. Fix: remove the tag; delete the export if nothing imports it, or import it where it is used. Exemption: an export used where knip cannot see it goes into the knip configuration ("entry", "ignore", "ignoreExportsUsedInFile"), which the owner reviews.`,
       );
     },
   );
