@@ -234,7 +234,7 @@ describe("od-harness ratchet: moved files", () => {
     );
   });
 
-  it("lets one old entry move to one new file only", () => {
+  it("moves the old entry only to the file git pairs with the old one; a second copy is new", () => {
     const base = setup();
     repo.move("src/game/old.ts", "src/product/old.ts");
     // Half of the old file: git pairs the old file with one new file only, so the other is new.

@@ -147,7 +147,9 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
   // A file the base does not have may take over the entries of a base file it replaces, only when
   // git sees the rename over the whole change (movesSince: MOVE_SIMILARITY, no rename limit). The
   // old path must be gone, each old entry moves at most once, and a moved entry never holds more
-  // than the old one did.
+  // than the old one did. `claimed` is a guard that cannot fire today: git pairs each old file with
+  // one new file at most (one `R` line, and movesSince keeps no copies), so no two files map to the
+  // same old path. It stays so that a later source of moves cannot hand one old entry out twice.
   let moves: Map<string, string> | null = null;
   const movedFrom = (
     file: string,
