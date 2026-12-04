@@ -109,10 +109,10 @@ function runKnip(dir: string, label: string): Finding[] {
     },
   );
   if (result.error) throw result.error;
-  const output = `${result.stderr}${result.stdout}`.trim().slice(-2000);
+  const output = (result.stderr.trim() || result.stdout.trim()).slice(-2000);
   if (result.status !== 0) {
     throw new EnvironmentError(
-      `knip failed on ${label} (exit ${result.status ?? result.signal}): ${output}`,
+      `knip failed on ${label} (exit ${result.status ?? result.signal}). It loads the repository's tool configurations (vite.config.ts, …), so install the dependencies first. knip said: ${output}`,
     );
   }
   let rows: KnipRow[];
