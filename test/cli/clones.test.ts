@@ -204,6 +204,28 @@ describe("od-harness clones", () => {
     );
   });
 
+  it("does not take a marker in a string for a comment", () => {
+    const base = setup();
+    repo.write(
+      "src/m.ts",
+      'export const start = "// jscpd:ignore-start";\nexport const end = `/* jscpd:ignore-start */`;\n',
+    );
+    // Read by its file name: as TypeScript, the JSX would be a syntax error.
+    repo.write("src/view.tsx", 'export const view = <p>{"// jscpd:ignore-start"}</p>;\n');
+    expect(runClones({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
+  });
+
+  it("checks every line of a file the parser cannot read", () => {
+    const base = setup();
+    // A syntax error: the parser may then miss comments, so a line that looks like one counts.
+    repo.write("src/m.ts", "export const m = ;\n// jscpd:ignore-start\nexport const n = 2;\n");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      /^This change adds jscpd:ignore-start comments: src\/m\.ts \(1\)\./,
+    );
+  });
+
   it("leaves jscpd:ignore comments alone that the change does not touch", () => {
     repo.write("src/m.ts", "// jscpd:ignore-start\nexport const m = 1;\n// jscpd:ignore-end\n");
     const base = setup();

@@ -97,6 +97,63 @@ describe("od-harness unused", () => {
     expect(errors).toMatch(/or exports under such a tag: src\/api\.ts:1 \(@public\)\./);
   });
 
+  it("ignores a tag in a string literal: only comments hide exports", () => {
+    const base = setup();
+    repo.write("src/sample.ts", 'export const sample = "/** @public */ export const x = 1;";\n');
+    repo.write(
+      "src/index.ts",
+      'import { used } from "./lib/a.ts";\nimport { sample } from "./sample.ts";\nconsole.log(used, sample);\n',
+    );
+    repo.commit("test data that holds a tag");
+    expect(runUnused({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
+  });
+
+  it("leaves an existing tag alone when the change edits a string ending in /** above it", () => {
+    repo.write(
+      "src/tools.ts",
+      'export const patterns = ["src/generated/**"];\n/**\n * Shared helper.\n * @public\n */\nexport function helper() {\n  return patterns.length;\n}\n',
+    );
+    const base = setup();
+    repo.write(
+      "src/tools.ts",
+      'export const patterns = ["src/gen/**"];\n/**\n * Shared helper.\n * @public\n */\nexport function helper() {\n  return patterns.length;\n}\n',
+    );
+    repo.commit("edit the glob only");
+    expect(runUnused({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
+  });
+
+  it("reads a .tsx file as TSX, so a tag next to JSX still fails", () => {
+    const base = setup();
+    // Read as TypeScript, the JSX before the comment would be a syntax error that hides it.
+    repo.write(
+      "src/view.tsx",
+      "const title = <h1>hi</h1>;\n/** @public */\nexport const View = () => title;\n",
+    );
+    repo.write(
+      "src/index.ts",
+      'import { used } from "./lib/a.ts";\nimport "./view.tsx";\nconsole.log(used);\n',
+    );
+    repo.commit("a tagged component");
+    const result = runUnused({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(/or exports under such a tag: src\/view\.tsx:2 \(@public\)\./);
+  });
+
+  it("still fails on a tag in a JSDoc comment after another comment on its line", () => {
+    const base = setup();
+    repo.write("src/hidden.ts", "/* api */ /** @public */\nexport const hidden = 1;\n");
+    repo.write(
+      "src/index.ts",
+      'import { used } from "./lib/a.ts";\nimport "./hidden.ts";\nconsole.log(used);\n',
+    );
+    repo.commit("a tagged export after a block comment");
+    const result = runUnused({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      /or exports under such a tag: src\/hidden\.ts:1 \(@public\)\./,
+    );
+  });
+
   it("fails on a new unused file and a new unused dependency", () => {
     const base = setup();
     repo.write("src/also-orphan.ts", "export const x = 1;\n");
@@ -367,6 +424,15 @@ describe("KNIP_CONFIGS", () => {
   });
 });
 
+describe("oxc-parser", () => {
+  it("is the version knip reads JSDoc tags with", () => {
+    // The comments od-harness checks are the comments knip reads only with the same parser.
+    const version = (from: string): string =>
+      (createRequire(from)("oxc-parser/package.json") as { version: string }).version;
+    expect(version(import.meta.url)).toBe(version(createRequire(import.meta.url).resolve("knip")));
+  });
+});
+
 describe("taggedDeclarations", () => {
   it("spans the comment and the declaration it documents", () => {
     const text = [
@@ -393,6 +459,34 @@ describe("taggedDeclarations", () => {
       { tag: "@beta", start: 2, end: 8 },
       { tag: "@alias", start: 9, end: 13 },
     ]);
+  });
+
+  it("finds tags in comments only, as the parser reads them", () => {
+    const text = [
+      'const a = "/** @public */";', // 1: a string
+      "const b = '/** @beta */';", // 2: a string
+      "const c = `/** @alias ${'*/'} */`;", // 3: a template literal
+      'const glob = "src/**"; // opens no comment', // 4: a string ending in /**
+      "const re = /\\/\\*\\* @public/;", // 5: a regular expression
+      "// /** @public */ in a line comment", // 6: not a JSDoc comment
+      "export const plain = 1;", // 7
+      "/** @beta */ /** @public */ export const two = 1;", // 8: two JSDoc comments on one line
+      "const d = `${/** @alias */ 1}`;", // 9: a comment inside a template expression
+      "/* api */ /** @public */", // 10
+      "export const after = 1;", // 11
+    ].join("\n");
+    expect(taggedDeclarations(text)).toEqual([
+      { tag: "@beta", start: 8, end: 8 },
+      { tag: "@public", start: 8, end: 8 },
+      { tag: "@alias", start: 9, end: 9 },
+      { tag: "@public", start: 10, end: 11 },
+    ]);
+  });
+
+  it("reads JSX by the file name", () => {
+    const text =
+      "export const el = <p>/** @public */ text</p>;\n/** @beta */\nexport const x = 1;\n";
+    expect(taggedDeclarations(text, "src/view.tsx")).toEqual([{ tag: "@beta", start: 2, end: 3 }]);
   });
 });
 

@@ -10,7 +10,7 @@ import path from "node:path";
 import { runJscpd } from "jscpd";
 import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
 import { EnvironmentError, UsageError, changedLines, resolveRef } from "./git.ts";
-import { addedLinesMatching, changedIgnoredFiles, scriptPathspecs } from "./hiding.ts";
+import { addedCommentsWith, changedIgnoredFiles, scriptPathspecs } from "./hiding.ts";
 
 const CLONES_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/clones.md";
 const INLINE_MARKER = "jscpd:ignore-start";
@@ -81,7 +81,10 @@ function readReport(file: string, failure: string): Report {
   }
 }
 
-/** A comment that holds the start marker (INLINE_MARKER). */
+/**
+ * A line that looks like a comment holding the start marker (INLINE_MARKER): the check for a file
+ * the parser cannot read without a syntax error (`commentLinesWith`). Elsewhere only comments count.
+ */
 const MARKER_LINE = new RegExp(`(//|/\\*|^\\s*\\*).*${INLINE_MARKER}`);
 
 export function runClones(options: ClonesOptions): ClonesResult {
@@ -156,10 +159,10 @@ export function runClones(options: ClonesOptions): ClonesResult {
       `This change copies code instead of reusing it. Fix: extract the shared code into one function or module and call it from both places (look for an existing implementation first), then run \`od-harness clones --base ${options.base}\` again. Editing code that was already duplicated also makes its clone new, because jscpd identifies a clone by its text: deduplicate it in this change. Exemption: code the gate does not check (tests, fixtures, generated or vendored code) is listed in "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews; od-harness ignores nothing else. Never use jscpd:ignore comments.`,
     );
   }
-  // Markers on the lines this change adds or edits (also markers moved from elsewhere), in the
-  // files jscpd scans.
+  // Markers in comments on the lines this change adds or edits (also markers moved from
+  // elsewhere), in the files jscpd scans. A marker in a string is text, not a marker.
   const scanned = scriptPathspecs(ignore);
-  const markers = addedLinesMatching(cwd, changed, MARKER_LINE, scanned);
+  const markers = addedCommentsWith(cwd, changed, INLINE_MARKER, MARKER_LINE, scanned);
   if (markers.length > 0) {
     errors.push(
       `This change adds ${INLINE_MARKER} comments: ${markers.slice(0, 10).join(", ")}. They hide duplicated code from the gate without review. Fix: remove them and deduplicate the code. Exemption: exclude generated or vendored files through "clones": {"ignore": [...]} in ${HARNESS_CONFIG} (owner review).`,

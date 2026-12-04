@@ -29,6 +29,8 @@ knip never reports an export whose JSDoc comment has `@public`, `@beta` or `@ali
 - a JSDoc comment (`/** … */`) with one of these tags, or
 - the declaration such a comment documents: the next line that is not blank or a line comment, up to the closing brace of a multi-line `export { … }` list. This catches a new export put under an existing tag.
 
+Only comments count. od-harness finds them with the parser knip reads the tags with (oxc-parser, at the version knip depends on), so `/**` in a string, a template literal, a regular expression or JSX text opens no comment: a glob such as `"src/**"` or test data that holds `/** @public */` is not a tag.
+
 Tagged exports the change does not touch are left alone. Other tags do not hide an export in od-harness's run (knip 6.50.0: `@internal` outside production mode, `@knipignore`, `@lintignore`); a `tags` entry in the knip configuration that excludes a tag is an exemption like any other, reviewed by the owner.
 
 ### Files that .gitignore excludes
@@ -68,3 +70,5 @@ knip and jscpd are `dependencies` of `@opendesignai/harness`, pinned exactly, no
 - an upgrade of either tool is a harness release, tested here, instead of a change in every repository.
 
 A repository that also runs knip itself can keep its own copy at any version; od-harness uses its own.
+
+oxc-parser is a dependency for the same reason, pinned to the version knip depends on (a test checks that they match): `clones` and `unused` read comments with it, so the JSDoc tags `unused` finds are the ones knip reads.
