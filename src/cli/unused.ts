@@ -22,8 +22,8 @@ import { changedIgnoredFiles, hidingTags, scriptPathspecs } from "./hiding.ts";
 
 const UNUSED_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/unused.md";
 const DEPENDENCY_KEYS = ["dependencies", "devDependencies", "optionalPeerDependencies"] as const;
-/** The configuration files knip looks for (besides package.json#knip). */
-const KNIP_CONFIGS = [
+/** The configuration files knip looks for (besides package.json#knip): its KNIP_CONFIG_LOCATIONS. */
+export const KNIP_CONFIGS: string[] = [
   "knip.json",
   "knip.jsonc",
   ".knip.json",

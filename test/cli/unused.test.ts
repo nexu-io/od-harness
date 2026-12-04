@@ -1,9 +1,17 @@
 // od-harness unused runs the knip version od-harness depends on, in throwaway repositories.
 import { cpSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { taggedDeclarations } from "../../src/cli/hiding.ts";
-import { type Finding, addedFindings, followRenames, runUnused } from "../../src/cli/unused.ts";
+import {
+  type Finding,
+  KNIP_CONFIGS,
+  addedFindings,
+  followRenames,
+  runUnused,
+} from "../../src/cli/unused.ts";
 import { createRepo, type TempRepo } from "./repo.ts";
 
 let repo: TempRepo;
@@ -302,6 +310,19 @@ describe("od-harness unused", () => {
     expect(() => runUnused({ cwd: repo.dir, base: "no-such-ref" })).toThrow(
       /cannot resolve base ref/,
     );
+  });
+});
+
+describe("KNIP_CONFIGS", () => {
+  it("lists the configuration files of the knip version od-harness depends on", async () => {
+    // Not exported by knip's package.json; read from the file next to its entry point.
+    const entry = createRequire(import.meta.url).resolve("knip");
+    const constants = (await import(
+      pathToFileURL(path.join(path.dirname(entry), "constants.js")).href
+    )) as {
+      KNIP_CONFIG_LOCATIONS: string[];
+    };
+    expect(KNIP_CONFIGS).toEqual(constants.KNIP_CONFIG_LOCATIONS);
   });
 });
 

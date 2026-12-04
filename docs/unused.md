@@ -20,7 +20,7 @@ Unused types, enum members, unlisted or unresolved imports and duplicate exports
 
 A finding is identified by its type, its file (relative to the directory od-harness runs in) and its name; line numbers do not matter. A finding is new when the working tree has it more often than the base. Before comparing, every base finding of a file that git sees as renamed (`git diff --find-renames <base>`) moves to the new path, so moving a file or a directory keeps its findings. Locally, stage a move (`git mv` or `git add`) so that git sees it.
 
-New findings are also those a change causes elsewhere: deleting the last import of an export makes that export a new unused export.
+New findings are also those a change causes elsewhere: deleting the last import of an export makes that export a new unused export. Moving an unused export that the base already has into another file (not a file git sees as renamed) makes it new as well, since it is identified by its file: delete it instead of moving it.
 
 ### Tags that hide exports
 
