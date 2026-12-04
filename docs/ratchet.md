@@ -44,8 +44,6 @@ An upgrade keeps the broader condition: CI installs the change's dependencies on
 
 This condition does not admit a new baseline file: only the adoption change may create one (above), so a repository without baselines cannot gain one through a config change or an upgrade, reviewed or not.
 
-A narrower condition, "the rule is off at the base and on in the change", would need the effective configuration of both commits. Oxlint 1.96.0 prints the merged configuration (`oxlint --print-config`), but only for the configuration file of the directory it runs in (nested `.oxlintrc.json` files are separate), with `overrides` as unevaluated glob lists, and it resolves `extends` through `./node_modules/@opendesignai/harness/presets/…`. CI installs the dependencies of the change only, so the base's configuration would be read with the new harness's presets: a rule that an upgrade adds would look enabled at the base already, and the upgrade could not baseline it. The condition therefore stays as above.
-
 The version is read from `dependencies` or `devDependencies` in `package.json`. With a pnpm catalog (`"catalog:"`), the lines that name `@opendesignai/harness` in the nearest `pnpm-workspace.yaml` (from the working directory up to the repository root) are compared as well, so a catalog upgrade counts as a version change. Only the change that adds the harness to `package.json` is the adoption change, also with a catalog.
 
 ## Options

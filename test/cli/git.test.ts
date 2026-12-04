@@ -42,6 +42,22 @@ describe("changedLines", () => {
     );
   });
 
+  it("reads octal escapes, which git writes for control characters without a C escape", () => {
+    // \x01 has no letter escape: git writes "src/ctl\001.ts" even with core.quotePath=false.
+    repo.write("src/ctl\x01.ts", "a\n");
+    const base = repo.commit("base");
+    repo.write("src/ctl\x01.ts", "a\nb\n");
+    repo.write("src/new\x01\x7f.ts", "n\n");
+    repo.commit("change");
+    expect(repo.git("diff", "--name-only", base)).toMatch(/^"src\/ctl\\001\.ts"$/m);
+    expect(new Map(changedLines(repo.dir, base))).toEqual(
+      new Map([
+        ["src/ctl\x01.ts", [[2, 2]]],
+        ["src/new\x01\x7f.ts", [[1, 1]]],
+      ]),
+    );
+  });
+
   it("does not take an added line that starts with ++ for a file header", () => {
     repo.write("src/x.ts", "let counter = 0;\nexport { counter };\n");
     const base = repo.commit("base");
