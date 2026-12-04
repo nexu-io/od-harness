@@ -14,7 +14,7 @@ Machine-checked rules for OpenDesign repositories (od-platform, openmotion, open
 
 Existing debt is frozen in baselines (`oxlint-suppressions.json`, `.harness/size-baseline.json`); new violations fail, and the baselines may only shrink. Error messages are written for coding agents: what was violated, the correct way, and the legitimate exemption, plus a link to the rule's page.
 
-Status: first version (0.1.0-alpha.0). Distributed through the public npm registry as `@open-design/harness` under the `alpha` dist-tag; nothing is published yet, because the CI release workflow is not set up (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
+Status: first version (0.1.0-alpha.0). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). The first alpha releases are published by hand from a `pnpm pack` tarball; a CI release workflow with npm trusted publishing follows once the package exists (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
 
 ## Rules
 
@@ -51,8 +51,8 @@ Presets are fragments: extend `base` plus the one that matches the repository. A
 ```json
 {
   "extends": [
-    "./node_modules/@open-design/harness/presets/base.json",
-    "./node_modules/@open-design/harness/presets/platform-boundary.json"
+    "./node_modules/@opendesignai/harness/presets/base.json",
+    "./node_modules/@opendesignai/harness/presets/platform-boundary.json"
   ],
   "rules": {
     "od/no-shell-imports-product": [
@@ -89,7 +89,7 @@ The workflow picks pnpm or npm from the lockfile, sets up Node from `.node-versi
 ## Versioning
 
 - New rules, and changes that make a rule or a preset report more (for example putting the React Compiler rules back into `base`), only ship in minor or major versions (`0.x`: the second number). Patch versions fix false positives, messages and tooling, and may turn rules off. A patch that turns a rule off makes `oxlint` fail in a repository that baselined the rule ("There are suppressions that do not occur anymore") and turns that rule's disable comments into unused directives: the upgrade change runs `oxlint --prune-suppressions` and deletes those comments.
-- An upgrade that adds a rule commits the new rule's baseline entries in the same change (`oxlint --suppress-all` on an otherwise clean branch); a repository without `oxlint-suppressions.json` fixes the new violations instead, because only the adoption change may create a baseline file. `od-harness ratchet` accepts new rule IDs only when the `@open-design/harness` version or `.oxlintrc.json` changed in that change, both owner-reviewed ([docs/ratchet.md](docs/ratchet.md#why-a-config-or-version-change-admits-new-rule-ids)).
+- An upgrade that adds a rule commits the new rule's baseline entries in the same change (`oxlint --suppress-all` on an otherwise clean branch); a repository without `oxlint-suppressions.json` fixes the new violations instead, because only the adoption change may create a baseline file. `od-harness ratchet` accepts new rule IDs only when the `@opendesignai/harness` version or `.oxlintrc.json` changed in that change, both owner-reviewed ([docs/ratchet.md](docs/ratchet.md#why-a-config-or-version-change-admits-new-rule-ids)).
 - Oxlint is pinned exactly (`peerDependencies`); an Oxlint upgrade is its own release, after the conformance suite, `pnpm smoke` and `pnpm hit-compare` agree ([ADR 0001](docs/decisions/0001-oxlint.md)).
 - Releases go to the public npm registry under the `alpha` dist-tag (`publishConfig`), published by CI through npm trusted publishing (OIDC, no npm token stored anywhere). That release workflow is not configured yet.
 - Callers reference `gates.yml` by the git tag `v1`.

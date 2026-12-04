@@ -1,5 +1,5 @@
 {
-  "name": "@open-design/harness",
+  "name": "@opendesignai/harness",
   "version": "0.1.0-alpha.0",
   "description": "OpenDesign harness: od/* lint rules for Oxlint (ESLint plugin format), presets, file size budget and baseline ratchet",
   "keywords": [

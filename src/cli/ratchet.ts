@@ -9,7 +9,7 @@ import { SIZE_BASELINE, readSizeBaseline } from "./size.ts";
 
 const SUPPRESSIONS = "oxlint-suppressions.json";
 const RATCHET_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/ratchet.md";
-const HARNESS_PACKAGE = "@open-design/harness";
+const HARNESS_PACKAGE = "@opendesignai/harness";
 
 export interface RatchetOptions {
   cwd: string;
