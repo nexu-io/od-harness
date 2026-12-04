@@ -1,6 +1,6 @@
-// ratchet and moved files: entries may follow a file to a new path only when git sees the rename
-// or .harness/moves.json declares the move in this change, the old path is gone, and the moved
-// entry does not grow.
+// ratchet and moved files: entries may follow a file to a new path only when git sees the rename,
+// or .harness/moves.json declares the move in this change and git pairs the two files at 30%
+// similarity; the old path is gone, and the moved entry does not grow.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runRatchet } from "../../src/cli/ratchet.ts";
 import { createRepo, lines, type TempRepo } from "./repo.ts";
@@ -26,6 +26,10 @@ const declare = (...moves: [string, string][]): void =>
     ".harness/moves.json",
     JSON.stringify({ moves: moves.map(([from, to]) => ({ from, to })) }),
   );
+
+/** `count` lines that share nothing with the old modules. */
+const unrelated = (count: number): string =>
+  Array.from({ length: count }, (_, i) => `export const other${i} = "y${i}";`).join("\n") + "\n";
 
 // The old module: 40 distinct lines, so git recognises a moved copy.
 const OLD = Array.from(
@@ -79,7 +83,10 @@ describe("od-harness ratchet: moved files", () => {
   it("accepts a heavily edited move only when .harness/moves.json declares it in this change", () => {
     const base = setup();
     repo.remove("src/game/old.ts");
-    repo.write("src/product/rewritten.ts", "export const value = localStorage.getItem('x');\n");
+    // 16 of the 40 old lines stay: git pairs the files at 30% similarity, not at its default 50%.
+    const kept = OLD.split("\n").slice(0, 16);
+    const added = Array.from({ length: 24 }, (_, i) => `export const fresh${i} = read("k${i}");`);
+    repo.write("src/product/rewritten.ts", `${[...kept, ...added].join("\n")}\n`);
     repo.write(
       "oxlint-suppressions.json",
       suppressions({
@@ -195,7 +202,8 @@ describe("od-harness ratchet: moved files", () => {
   it("lets one old entry move to one new file only", () => {
     const base = setup();
     repo.move("src/game/old.ts", "src/product/old.ts");
-    repo.write("src/product/copy.ts", "c\n");
+    // Half of the old file: git pairs it with the old file too, so only the claim stops it.
+    repo.write("src/product/copy.ts", `${OLD.split("\n").slice(0, 20).join("\n")}\n`);
     declare(["src/game/old.ts", "src/product/copy.ts"]);
     repo.write(
       "oxlint-suppressions.json",
@@ -222,6 +230,83 @@ describe("od-harness ratchet: moved files", () => {
     expect(errors).toMatch(
       /size-baseline\.json: adds src\/product\/big\.ts \(950 lines\), moved from src\/game\/big\.ts \(git sees the rename\), but it holds more than src\/game\/big\.ts did at .* \(900 → 950 lines\)/,
     );
+  });
+
+  it("rejects a declared move to an unrelated new file (suppressions)", () => {
+    const base = setup();
+    repo.remove("src/game/old.ts");
+    repo.write(
+      "src/feature/new.ts",
+      'export const a = localStorage.getItem("token");\nexport const b = localStorage.getItem("user");\n',
+    );
+    declare(["src/game/old.ts", "src/feature/new.ts"]);
+    repo.write(
+      "oxlint-suppressions.json",
+      suppressions({
+        "src/feature/new.ts": { "od/no-raw-storage": 4 },
+        "src/keep.ts": { "od/no-raw-storage": 2 },
+      }),
+    );
+    repo.commit("replace the old module with an unrelated one");
+    const result = runRatchet({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      /does not have: src\/feature\/new\.ts \(od\/no-raw-storage 4\): moved from src\/game\/old\.ts \(\.harness\/moves\.json declares src\/game\/old\.ts → src\/feature\/new\.ts\), but the content of src\/feature\/new\.ts does not correspond to src\/game\/old\.ts \(git sees no rename at 30% similarity\)/,
+    );
+  });
+
+  it("rejects a declared move to an unrelated new file (size baseline)", () => {
+    const base = setup();
+    repo.remove("src/game/big.ts");
+    repo.write("src/feature/huge.ts", unrelated(900));
+    declare(["src/game/big.ts", "src/feature/huge.ts"]);
+    repo.write(".harness/size-baseline.json", sizeBaseline({ "src/feature/huge.ts": 900 }));
+    repo.commit("replace the big module with an unrelated one");
+    const errors = runRatchet({ cwd: repo.dir, base }).errors.join("\n");
+    expect(errors).toMatch(
+      /size-baseline\.json: adds src\/feature\/huge\.ts \(900 lines\), moved from src\/game\/big\.ts \(\.harness\/moves\.json declares .*\), but the content of src\/feature\/huge\.ts does not correspond to src\/game\/big\.ts/,
+    );
+  });
+
+  it("rejects a declared directory move whose files share only their names with the old ones", () => {
+    const base = setup();
+    repo.remove("src/game/old.ts");
+    repo.remove("src/game/big.ts");
+    repo.write("src/newgame/old.ts", 'export const z = localStorage.getItem("z");\n');
+    repo.write("src/newgame/big.ts", unrelated(900));
+    declare(["src/game", "src/newgame"]);
+    repo.write(
+      "oxlint-suppressions.json",
+      suppressions({
+        "src/newgame/old.ts": { "od/no-raw-storage": 4 },
+        "src/keep.ts": { "od/no-raw-storage": 2 },
+      }),
+    );
+    repo.write(".harness/size-baseline.json", sizeBaseline({ "src/newgame/big.ts": 900 }));
+    repo.commit("a new directory with the old file names");
+    const result = runRatchet({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    const errors = result.errors.join("\n");
+    expect(errors).toMatch(
+      /content of src\/newgame\/old\.ts does not correspond to src\/game\/old\.ts/,
+    );
+    expect(errors).toMatch(
+      /content of src\/newgame\/big\.ts does not correspond to src\/game\/big\.ts/,
+    );
+  });
+
+  it("accepts a case-only rename", () => {
+    const base = setup();
+    repo.move("src/game/old.ts", "src/game/Old.ts");
+    repo.write(
+      "oxlint-suppressions.json",
+      suppressions({
+        "src/game/Old.ts": { "od/no-raw-storage": 4 },
+        "src/keep.ts": { "od/no-raw-storage": 2 },
+      }),
+    );
+    repo.commit("rename");
+    expect(runRatchet({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
   });
 
   it("does not move debt onto a file the base already has", () => {

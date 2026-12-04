@@ -2,10 +2,31 @@
 // `od-harness baseline move` records each move in .harness/moves.json, which the owner reviews;
 // `od-harness ratchet` accepts entries under a new path when git sees the rename or this file
 // declares the move in the same change.
+import { readdirSync } from "node:fs";
 import path from "node:path";
 import { UsageError } from "./git.ts";
 
 export const MOVES_FILE = ".harness/moves.json";
+
+/**
+ * Whether `file` (relative to `cwd`, forward slashes) exists spelled exactly so. Unlike
+ * existsSync it tells `old.ts` from `Old.ts` on file systems that ignore case (macOS, Windows),
+ * so a case-only rename does not look like a copy.
+ */
+export function existsExactly(cwd: string, file: string): boolean {
+  let dir = cwd;
+  for (const part of file.split("/")) {
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return false;
+    }
+    if (!names.includes(part)) return false;
+    dir = path.join(dir, part);
+  }
+  return true;
+}
 
 export interface Move {
   from: string;

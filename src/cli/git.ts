@@ -92,6 +92,46 @@ export function renamesSince(cwd: string, commit: string): Map<string, string> {
   return renames;
 }
 
+/**
+ * The similarity (percent of content) at which a declared baseline move counts as a move. Below
+ * git's default of 50%, so a move that was also heavily edited still counts; an unrelated file
+ * stays far below it.
+ */
+export const MOVE_SIMILARITY = 30;
+
+/**
+ * Whether git pairs `from` at `commit` with `to` in the working tree as a rename of at least
+ * MOVE_SIMILARITY percent, comparing these two paths only (both relative to `cwd`). `to` must be
+ * tracked: committed or staged (`git mv`, `git add`).
+ */
+export function pairsAsRename(cwd: string, commit: string, from: string, to: string): boolean {
+  const fields = git(cwd, [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--name-status",
+    "-z",
+    `--find-renames=${MOVE_SIMILARITY}%`,
+    "-l0",
+    "--relative",
+    commit,
+    "--",
+    `:(literal)${from}`,
+    `:(literal)${to}`,
+  ]).split("\0");
+  for (let i = 0; i < fields.length;) {
+    const status = fields[i++] ?? "";
+    if (status === "") break;
+    if (!status.startsWith("R") && !status.startsWith("C")) {
+      i++;
+      continue;
+    }
+    const [source, target] = [fields[i++], fields[i++]];
+    if (status.startsWith("R") && source === from && target === to) return true;
+  }
+  return false;
+}
+
 export interface Checkout {
   /** The directory that corresponds to `cwd` in the checked-out commit. */
   dir: string;

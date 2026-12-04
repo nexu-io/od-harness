@@ -115,6 +115,45 @@ describe("od-harness baseline move", () => {
     );
   });
 
+  it("refuses a new file that does not correspond to the old one, and writes nothing", () => {
+    setup();
+    repo.remove("src/shell.ts");
+    repo.write("src/feature/new.ts", 'export const token = localStorage.getItem("token");\n');
+    repo.stage("src/shell.ts", "src/feature/new.ts");
+    const before = read("oxlint-suppressions.json");
+    const result = runBaselineMove({
+      cwd: repo.dir,
+      from: "src/shell.ts",
+      to: "src/feature/new.ts",
+    });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      /^git does not pair this new file with its old one \(no rename of at least 30% similarity against HEAD\): src\/shell\.ts → src\/feature\/new\.ts\. .*Fix: stage the move .*not a move: the old debt is gone with the old file/,
+    );
+    expect(read("oxlint-suppressions.json")).toBe(before);
+    expect(existsSync(path.join(repo.dir, ".harness/moves.json"))).toBe(false);
+  });
+
+  it("refuses a move that is not staged, and accepts it once staged or with --base", () => {
+    setup();
+    repo.remove("src/game/a.ts");
+    repo.write("src/core/a.ts", lines(900));
+    const options = { cwd: repo.dir, from: "src/game/a.ts", to: "src/core/a.ts" };
+    expect(runBaselineMove(options).errors[0]).toMatch(/^git does not pair this new file/);
+    repo.stage("src/game/a.ts", "src/core/a.ts");
+    const head = repo.commit("move committed before the baselines");
+    expect(runBaselineMove(options).errors[0]).toMatch(/against HEAD/);
+    expect(runBaselineMove({ ...options, base: `${head}~1` })).toMatchObject({ ok: true });
+  });
+
+  it("follows a case-only rename", () => {
+    setup();
+    repo.move("src/shell.ts", "src/Shell.ts");
+    const result = runBaselineMove({ cwd: repo.dir, from: "src/shell.ts", to: "src/Shell.ts" });
+    expect(result).toMatchObject({ ok: true, errors: [] });
+    expect(Object.keys(json("oxlint-suppressions.json") as object)).toContain("src/Shell.ts");
+  });
+
   it("fails when nothing in the baselines is under <from>", () => {
     setup();
     const result = runBaselineMove({ cwd: repo.dir, from: "src/nothing", to: "src/else" });

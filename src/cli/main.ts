@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 import { runBaselineMove } from "./baseline-move.ts";
 import { runClones } from "./clones.ts";
-import { EnvironmentError, UsageError } from "./git.ts";
+import { EnvironmentError, MOVE_SIMILARITY, UsageError } from "./git.ts";
 import { runRatchet } from "./ratchet.ts";
 import { runSize } from "./size.ts";
 import { runUnused } from "./unused.ts";
@@ -25,7 +25,9 @@ Commands:
                              does not have.
   baseline move <from> <to>  After moving files (git mv), move their entries in both baselines
                              to the new paths and record the move in .harness/moves.json.
+                             Each new file must be a rename git sees (${MOVE_SIMILARITY}% similarity).
                              --suppressions <path>  default: oxlint-suppressions.json
+                             --base <ref>           where the old files are read; default HEAD
 
 Run from the repository root.`;
 
@@ -90,7 +92,7 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
     if (sub !== "move") throw new UsageError(`unknown baseline command "${sub ?? ""}"`);
     const { values, positionals } = parseArgs({
       args,
-      options: { suppressions: { type: "string" } },
+      options: { suppressions: { type: "string" }, base: { type: "string" } },
       allowPositionals: true,
       strict: true,
     });
@@ -100,6 +102,7 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
     }
     const options: Parameters<typeof runBaselineMove>[0] = { cwd, from, to };
     if (values.suppressions) options.suppressions = values.suppressions;
+    if (values.base) options.base = values.base;
     return print("baseline move", runBaselineMove(options), "");
   }
   if (command === undefined || command === "help" || command === "--help" || command === "-h") {

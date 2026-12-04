@@ -1,15 +1,17 @@
 // od-harness baseline move <from> <to>: after files were moved (git mv), move their baseline
-// entries to the new paths. Every baseline kind keeps its totals; the move is recorded in
-// .harness/moves.json, which the owner reviews and `ratchet` reads.
+// entries to the new paths. Every new file must correspond to its old one (git pairs them as a
+// rename); every baseline kind keeps its totals; the move is recorded in .harness/moves.json,
+// which the owner reviews and `ratchet` reads.
 //
 // A baseline kind is one LoadedBaseline below. Adding one (for example stylelint counts) means
 // adding a loader to BASELINES; the command, the totals check and the move record stay the same.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { UsageError } from "./git.ts";
+import { MOVE_SIMILARITY, UsageError, pairsAsRename, resolveRef } from "./git.ts";
 import {
   MOVES_FILE,
   type Move,
+  existsExactly,
   formatMoves,
   movedPath,
   normalizeRepoPath,
@@ -32,6 +34,8 @@ export interface BaselineMoveOptions {
   from: string;
   to: string;
   suppressions?: string;
+  /** The commit the old files are read from; default HEAD (the move is staged, not committed). */
+  base?: string;
 }
 
 export interface BaselineMoveResult {
@@ -130,7 +134,7 @@ export function runBaselineMove(options: BaselineMoveOptions): BaselineMoveResul
     );
   }
 
-  const exists = (file: string): boolean => existsSync(path.join(cwd, file));
+  const exists = (file: string): boolean => existsExactly(cwd, file);
   const plans = baselines.map((baseline) => {
     const renamed = new Map<string, string>();
     for (const key of baseline.keys) {
@@ -150,16 +154,24 @@ export function runBaselineMove(options: BaselineMoveOptions): BaselineMoveResul
     };
   }
 
+  const base = options.base ?? "HEAD";
+  const commit = resolveRef(cwd, base);
   const stillThere = new Set<string>();
   const missing = new Set<string>();
   const taken: string[] = [];
+  const pairs = new Map<string, string>();
   for (const { baseline, renamed } of plans) {
     for (const [from, to] of renamed) {
       if (exists(from)) stillThere.add(from);
       if (!exists(to)) missing.add(to);
       if (baseline.keys.includes(to) && !renamed.has(to)) taken.push(`${baseline.file}: ${to}`);
+      if (!exists(from) && exists(to)) pairs.set(from, to);
     }
   }
+  // The same content check as `ratchet` applies to a declared move: an unrelated file is new.
+  const unrelated = [...pairs]
+    .filter(([from, to]) => !pairsAsRename(cwd, commit, from, to))
+    .map(([from, to]) => `${from} → ${to}`);
   const errors: string[] = [];
   if (stillThere.size > 0) {
     errors.push(
@@ -174,6 +186,11 @@ export function runBaselineMove(options: BaselineMoveOptions): BaselineMoveResul
   if (taken.length > 0) {
     errors.push(
       `already in the baseline: ${list(taken)}. A move never merges debt into a file that has its own entries. Fix: move to a path without baseline entries, or fix the debt of one of the two files first.`,
+    );
+  }
+  if (unrelated.length > 0) {
+    errors.push(
+      `git does not pair ${unrelated.length === 1 ? "this new file with its old one" : "these new files with their old ones"} (no rename of at least ${MOVE_SIMILARITY}% similarity against ${base}): ${list(unrelated)}. Entries only move with files that were moved. Fix: stage the move (\`git mv <old> <new>\`, or \`git add\` both paths) and run this command before committing it; for a move committed already, pass \`--base <the commit before it>\`. A new file whose content does not correspond to the old one is not a move: the old debt is gone with the old file, so prune its entries (\`oxlint --prune-suppressions\`, \`od-harness size --update\`) and fix the violations in the new file, or split it.`,
     );
   }
   if (errors.length > 0) return { ok: false, errors: [...errors, `See ${MOVE_DOCS}`], notes: [] };

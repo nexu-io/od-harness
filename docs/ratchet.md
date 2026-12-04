@@ -21,8 +21,8 @@ Paths are read relative to the directory `ratchet` runs in, both in the working 
 
 Entries may follow a file to a new path; [`od-harness baseline move`](baseline-move.md) rewrites them and records the move in `.harness/moves.json`. `ratchet` accepts an entry for a path the base does not have as a move only when:
 
-- git sees the rename between the base and the working tree, or `.harness/moves.json` declares the move in this change (declarations the base already has do not count);
-- the old path had an entry in the same baseline at the base and no longer exists;
+- git sees the rename between the base and the working tree (git's default of 50% similarity), or `.harness/moves.json` declares the move in this change (declarations the base already has do not count) and git pairs the two files at 30% similarity, comparing the two paths only (`git diff --find-renames=30% <base> -- <old> <new>`): an unrelated new file never takes over the debt of a deleted one, declared or not;
+- the old path had an entry in the same baseline at the base and no longer exists (spelled exactly so, also on file systems that ignore case);
 - the moved entry holds no more than the old one did (per rule, or in lines), and each old entry moves to one file only.
 
 The rule totals are compared as always, so a move never lets a total grow. Accepted moves are listed in the output (`baseline entry moved from …`, `frozen size moved from …`); rejected ones say which condition failed.
