@@ -49,7 +49,7 @@ After `baseline move`, `od-harness size` judges a moved file that is over budget
 
 ## Review
 
-A baseline move is reviewed with the change that makes it. No file of its own records the move: `ratchet` accepts moved entries only for renames git sees, whatever a reviewer approves, and lists each one in its output (`baseline entry moved from …`, `frozen size moved from …`). In a repository whose CODEOWNERS covers every path (`* @owner`), the platform owner reviews it as every change. The baselines themselves stay outside CODEOWNERS otherwise, so that changes that only shrink them need no owner.
+A baseline move is reviewed with the change that makes it. No file of its own records the move: `ratchet` accepts moved entries only for renames git sees, whatever a reviewer approves, and lists each one in its output (`baseline entry moved from …`, `frozen size moved from …`). In a repository whose CODEOWNERS covers every path (`* @owner`), the platform owner reviews it like any other change. The baselines themselves stay outside CODEOWNERS otherwise, so that changes that only shrink them need no owner.
 
 ## More baseline kinds
 
