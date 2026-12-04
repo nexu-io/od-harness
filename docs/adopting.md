@@ -11,7 +11,7 @@ pnpm add -D --save-exact @opendesignai/harness@alpha oxlint@1.96.0
 # or: npm install -D --save-exact @opendesignai/harness@alpha oxlint@1.96.0
 ```
 
-Releases are published to npm under the `opendesignai` organization with the `alpha` dist-tag. The first alpha releases are published by hand from the tarball that `pnpm pack` writes (never `npm publish` from the checkout, which would ship `catalog:` and `workspace:` specifiers); a CI release workflow with npm trusted publishing follows once the package exists. To try an unreleased change, install such a tarball directly, for example `"@opendesignai/harness": "file:vendor/opendesignai-harness-0.1.0-alpha.0.tgz"`.
+Releases are published to npm under the `opendesignai` organization with the `alpha` dist-tag, by the release workflow through npm trusted publishing ([README, Versioning](../README.md#versioning)). To try an unreleased change, run `pnpm pack` in an od-harness checkout and install the tarball it writes (never the checkout itself, which has `catalog:` and `workspace:` specifiers), for example `"@opendesignai/harness": "file:vendor/opendesignai-harness-0.1.0-alpha.0.tgz"`.
 
 Add a `.node-version` file if the repository does not have one; CI sets up Node from it.
 
