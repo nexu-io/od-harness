@@ -12,7 +12,7 @@ const play = `/motion-api/games/${id}/play/index.html`;
 path.replace(/^\/api\//, "/motion-api/");
 ```
 
-The bare prefix (`"/api"`) also counts. Module specifiers, type-only literals and regular expressions are not reported.
+The bare prefix (`"/api"`) also counts. Module specifiers, type-only literals (including the type of `x as …` and `x satisfies …`), literals in ambient declarations (`declare …`, which emit no code) and regular expressions are not reported.
 
 ## Why
 

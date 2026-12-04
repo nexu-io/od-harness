@@ -1,7 +1,7 @@
 // Every od/* rule against its cases under ESLint's RuleTester with typescript-eslint's parser.
 // This pins the expected diagnostics; test/oxlint-conformance.test.ts checks Oxlint matches them.
 import tsParser from "@od-harness/ts-eslint-parser";
-import { RuleTester, type Rule } from "eslint";
+import { RuleTester } from "eslint";
 import { describe, it } from "vitest";
 import plugin from "../src/plugin/index.ts";
 import { normalizeValid } from "./rules/case-helpers.ts";
@@ -21,7 +21,7 @@ const ruleTester = new RuleTester({
 for (const [name, cases] of Object.entries(ruleCases)) {
   const rule = plugin.rules[name];
   if (!rule) throw new Error(`no rule od/${name}`);
-  ruleTester.run(`od/${name}`, rule as unknown as Rule.RuleModule, {
+  ruleTester.run(`od/${name}`, rule, {
     valid: cases.valid.map(normalizeValid),
     invalid: cases.invalid.map((c) => ({ ...normalizeValid(c), errors: c.errors })),
   });

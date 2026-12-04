@@ -1,0 +1,8 @@
+# zizmor configuration (workflow-lint.yml). Each ignore names one finding that is known and left
+# to a later change; remove the entry in that change.
+rules:
+  self-repository:
+    ignore:
+      # ci.yml calls gates.yml as ./.github/workflows/gates.yml. Whether to switch to the `$/`
+      # form is decided in the next change to ci.yml.
+      - ci.yml:20

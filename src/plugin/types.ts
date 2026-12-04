@@ -14,9 +14,17 @@ export interface Comment {
   loc: { start: { line: number; column: number }; end: { line: number; column: number } };
 }
 
+/** A scope definition: `type` is "Variable", "Parameter", "FunctionName", "ImportBinding", … */
+export interface Definition {
+  type: string;
+  /** The identifier the definition binds. */
+  name: Node;
+  node: Node;
+}
+
 export interface Variable {
   name: string;
-  defs: readonly { type: string; node: Node }[];
+  defs: readonly Definition[];
 }
 
 interface Scope {

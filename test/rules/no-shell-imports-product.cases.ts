@@ -19,6 +19,12 @@ export const cases: RuleCases = {
     { code: "import { b } from './B';", filename: "studio/src/motion/game/A.tsx", options },
     { code: "import { g } from '../studio/src/motion/game/x';", filename: "gateway/x.ts", options },
     { code: "import { G } from './game/GameStudio';", filename: shellFile },
+    {
+      code: "import { b } from './B?raw';",
+      filename: "studio/src/motion/game/A.tsx",
+      options: [{ shell: ["./studio/src/"], product: ["./studio/src/motion/game/"] }],
+    },
+    { code: "import { x } from '../utils/x?url';", filename: shellFile, options },
     { code: "import { G } from '@/motion/game/GameStudio';", filename: shellFile, options },
     {
       code: "import { g } from '@motion/game/x';",
@@ -79,6 +85,45 @@ export const cases: RuleCases = {
       "import { G } from '~/game/GameStudio';",
       [["import", M, { target: "studio/src/motion/game/GameStudio" }]],
       { filename: shellFile, options: [{ ...options[0], aliases: { "~": "studio/src/motion/" } }] },
+    ),
+    // An alias key with a trailing slash and a target without one is joined as path segments.
+    invalid(
+      "import { G } from '@/motion/game/GameStudio';",
+      [["import", M, { target: "studio/src/motion/game/GameStudio" }]],
+      { filename: shellFile, options: [{ ...options[0], aliases: { "@/": "studio/src" } }] },
+    ),
+    invalid(
+      "import { G } from '#app/motion/game/GameStudio';",
+      [["import", M, { target: "studio/src/motion/game/GameStudio" }]],
+      { filename: shellFile, options: [{ ...options[0], aliases: { "#app": "./studio/src/" } }] },
+    ),
+    // Bundler queries (`?raw`, `?url`) name the same module.
+    invalid(
+      "import shader from './game/shader.glsl?raw';",
+      [["import", M, { target: "studio/src/motion/game/shader.glsl" }]],
+      {
+        filename: shellFile,
+        options: [{ shell: ["studio/src/"], product: ["studio/src/motion/game/**/*.glsl"] }],
+      },
+    ),
+    invalid(
+      "import entry from './game?url';",
+      [["import", M, { target: "studio/src/motion/game" }]],
+      { filename: shellFile, options },
+    ),
+    invalid(
+      "import logo from '@/motion/game/logo.svg?url';",
+      [["import", M, { target: "studio/src/motion/game/logo.svg" }]],
+      { filename: shellFile, options: [{ ...options[0], aliases: { "@/": "studio/src/" } }] },
+    ),
+    // Patterns written with `./` are repo-relative like the rest.
+    invalid(
+      "import { G } from './game/GameStudio';",
+      [["import", M, { target: "studio/src/motion/game/GameStudio" }]],
+      {
+        filename: shellFile,
+        options: [{ shell: ["./studio/src/"], product: ["./studio/src/motion/game/"] }],
+      },
     ),
   ],
 };

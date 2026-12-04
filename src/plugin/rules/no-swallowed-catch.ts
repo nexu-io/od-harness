@@ -1,6 +1,7 @@
-// od/no-swallowed-catch: errors that disappear without a trace: an empty `catch {}` block, or
-// `.catch(() => null | undefined | false | {} | [])`. Cleanup calls (close, cancel, rm, …) may
-// fail silently, and `// fail-open: <reason>` marks a deliberate, explained exception.
+// od/no-swallowed-catch: errors that disappear without a trace: an empty `catch {}` block, or a
+// rejection handler that only produces a constant (`.catch(() => null)`, `.then(ok, () => false)`).
+// Cleanup calls (close, cancel, rm, …) may fail silently, and `// fail-open: <reason>` marks a
+// deliberate, explained exception.
 import type { TSESTree } from "@typescript-eslint/types";
 import { docsUrl, message } from "../meta.ts";
 import type { Comment, Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
@@ -32,16 +33,46 @@ interface Options {
   cleanupCallees?: string[];
 }
 
-/** `null`, `undefined`, `void 0`, `false`, `{}` or `[]`. */
-function isEmptyValue(input: Node | null | undefined): boolean {
+/**
+ * A value that carries nothing about the error: no value, a literal (`null`, `false`, `0`, `""`),
+ * `undefined`, `void …`, a template without expressions, `{}` or `[]`.
+ */
+function isConstant(input: Node | null | undefined): boolean {
   const node = unwrap(input);
   if (!node) return true;
-  if (node.type === "Literal") return node.value === null || node.value === false;
-  if (node.type === "Identifier") return node.name === "undefined";
-  if (node.type === "UnaryExpression") return node.operator === "void";
-  if (node.type === "ObjectExpression") return node.properties.length === 0;
-  if (node.type === "ArrayExpression") return node.elements.length === 0;
-  return false;
+  switch (node.type) {
+    case "Literal":
+      return !("regex" in node && node.regex);
+    case "Identifier":
+      return node.name === "undefined";
+    case "UnaryExpression":
+      return node.operator === "void" || (node.operator === "-" && isConstant(node.argument));
+    case "TemplateLiteral":
+      return node.expressions.length === 0;
+    case "ObjectExpression":
+      return node.properties.length === 0;
+    case "ArrayExpression":
+      return node.elements.length === 0;
+    default:
+      return false;
+  }
+}
+
+/** Statements without effect: `;` and empty blocks. */
+function isInert(statement: Node): boolean {
+  if (statement.type === "EmptyStatement") return true;
+  return statement.type === "BlockStatement" && statement.body.every(isInert);
+}
+
+/** What a block does once inert statements are dropped: nothing, or only `return <constant>`. */
+function swallows(block: TSESTree.BlockStatement): "empty" | "constant" | null {
+  const statements = block.body.filter((s) => !isInert(s));
+  if (statements.length === 0) return "empty";
+  const only = statements[0];
+  if (statements.length === 1 && only?.type === "ReturnStatement" && isConstant(only.argument)) {
+    return "constant";
+  }
+  return null;
 }
 
 function isSwallowingHandler(input: Node | undefined): boolean {
@@ -49,11 +80,22 @@ function isSwallowingHandler(input: Node | undefined): boolean {
   if (!fn || (fn.type !== "ArrowFunctionExpression" && fn.type !== "FunctionExpression")) {
     return false;
   }
-  if (fn.body.type !== "BlockStatement") return isEmptyValue(fn.body);
-  const statements = fn.body.body;
-  if (statements.length === 0) return true;
-  const only = statements[0];
-  return statements.length === 1 && only?.type === "ReturnStatement" && isEmptyValue(only.argument);
+  if (fn.body.type !== "BlockStatement") return isConstant(fn.body);
+  return swallows(fn.body) !== null;
+}
+
+/** The rejection handler of `.catch(handler)` or `.then(onFulfilled, handler)`. */
+function rejectionHandler(node: TSESTree.CallExpression): [Node, string] | null {
+  const callee = unwrap(node.callee);
+  if (!callee || callee.type !== "MemberExpression") return null;
+  const method = propertyName(callee);
+  if (method === "catch" && node.arguments[0]) {
+    return [node.arguments[0], "this .catch() handler"];
+  }
+  if (method === "then" && node.arguments[1]) {
+    return [node.arguments[1], "this .then() rejection handler"];
+  }
+  return null;
 }
 
 export const noSwallowedCatch: RuleModule = {
@@ -112,7 +154,7 @@ export const noSwallowedCatch: RuleModule = {
 
     return {
       CatchClause(node: TSESTree.CatchClause) {
-        if (node.body.body.length > 0) return;
+        if (swallows(node.body) !== "empty") return;
         const tryStatement = node.parent;
         if (
           tryStatement?.type === "TryStatement" &&
@@ -127,18 +169,14 @@ export const noSwallowedCatch: RuleModule = {
         context.report({ node, messageId: "swallowed", data: { what: "this empty catch block" } });
       },
       CallExpression(node: TSESTree.CallExpression) {
-        const callee = unwrap(node.callee);
-        if (!callee || callee.type !== "MemberExpression" || propertyName(callee) !== "catch")
-          return;
-        const handler = node.arguments[0];
-        if (!handler || !isSwallowingHandler(handler)) return;
+        const found = rejectionHandler(node);
+        if (!found) return;
+        const [handler, what] = found;
+        if (!isSwallowingHandler(handler)) return;
+        const callee = unwrap(node.callee) as TSESTree.MemberExpression;
         if (isCleanupCall(callee.object)) return;
         if (hasFailOpen(handler, callee.property.loc.start.line)) return;
-        context.report({
-          node: handler,
-          messageId: "swallowed",
-          data: { what: "this .catch() handler" },
-        });
+        context.report({ node: handler, messageId: "swallowed", data: { what } });
       },
     };
   },

@@ -4,7 +4,17 @@ Preset: `base`
 
 ## What it reports
 
-`process.env` (and `process["env"]`) where `process` is the global. A local or imported `process` is not reported.
+Reading `process.env` from the process object, in any of these forms:
+
+```ts
+process.env.PORT; // also process["env"]
+globalThis.process.env.PORT; // also window.process, self.process, global.process
+import { env } from "node:process"; // also "process", `env as e`, and `export { env } from`
+import process from "node:process"; // then process.env; also `import * as p from "process"`
+const { env } = process; // also `{ env: e }` and `({ env } = process)`
+```
+
+A local `process` (a parameter or variable) and a `process` imported from another module are not reported, nor are other members of `process` (`process.argv`).
 
 ## Why
 

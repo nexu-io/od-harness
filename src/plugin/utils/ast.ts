@@ -1,4 +1,5 @@
-import type { Node, RuleContext, Variable } from "../types.ts";
+import type { TSESTree } from "@typescript-eslint/types";
+import type { Definition, Node, RuleContext, Variable } from "../types.ts";
 
 const WRAPPERS = new Set([
   "TSAsExpression",
@@ -56,6 +57,46 @@ export function findVariable(context: RuleContext, node: Node, name: string): Va
     if (variable) return variable;
     scope = scope.upper;
   }
+  return null;
+}
+
+/**
+ * The definition an identifier reference resolves to, following scopes. Undefined for a global
+ * and for names that are not references (`a.x`, `{ x: 1 }`).
+ */
+export function definitionOf(context: RuleContext, node: Node): Definition | undefined {
+  if (node.type !== "Identifier") return undefined;
+  const parent = node.parent;
+  if (parent?.type === "MemberExpression" && parent.property === node && !parent.computed) {
+    return undefined;
+  }
+  if (parent?.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand) {
+    return undefined;
+  }
+  return findVariable(context, node, node.name)?.defs[0];
+}
+
+/** `const x = <init>`: a declarator that binds one identifier (not a destructuring pattern). */
+export function isSimpleDeclarator(node: Node): node is TSESTree.VariableDeclarator {
+  return node.type === "VariableDeclarator" && node.id.type === "Identifier";
+}
+
+/**
+ * The function a call invokes when it is a same-file function declaration or a variable bound
+ * to a function expression (`function f() {}`, `const f = () => {}`).
+ */
+export function calledFunction(
+  context: RuleContext,
+  call: TSESTree.CallExpression,
+): TSESTree.FunctionLike | null {
+  const callee = unwrap(call.callee);
+  if (callee?.type !== "Identifier") return null;
+  const def = findVariable(context, callee, callee.name)?.defs[0];
+  if (!def) return null;
+  if (def.type === "FunctionName" && def.node.type === "FunctionDeclaration") return def.node;
+  if (!isSimpleDeclarator(def.node)) return null;
+  const init = unwrap(def.node.init);
+  if (init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression") return init;
   return null;
 }
 
@@ -127,17 +168,49 @@ const TYPE_CONTAINERS = new Set([
   "TSTypeAliasDeclaration",
   "TSPropertySignature",
   "TSIndexSignature",
+  // Members of a type literal, which `as` and `satisfies` hold without a TSTypeAnnotation.
+  "TSTypeLiteral",
+  "TSMethodSignature",
+  "TSCallSignatureDeclaration",
+  "TSConstructSignatureDeclaration",
+  "TSTypePredicate",
+  "TSTypeReference",
 ]);
 
-/** True for nodes that only exist in type positions (`type X = "a"`, `typeof x`). */
+/** Expressions whose `typeAnnotation` child is a type: `x as T`, `x satisfies T`, `<T>x`. */
+const TYPE_OPERATORS = new Set(["TSAsExpression", "TSSatisfiesExpression", "TSTypeAssertion"]);
+
+/** An ambient declaration (`declare const`, `declare class`, `declare module`, `declare global`). */
+function isAmbient(node: Node): boolean {
+  return (node as { declare?: unknown }).declare === true;
+}
+
+/**
+ * True for nodes that only exist in type positions (`type X = "a"`, `typeof x`, the type of
+ * `x as { a: "b" }`) or in ambient declarations, which emit no code (`declare const x = "a"`).
+ */
 export function isInTypePosition(node: Node): boolean {
+  let child: Node = node;
   let current: Node | undefined = node.parent;
+  let statement = false;
   while (current) {
     const type = current.type;
-    if (TYPE_CONTAINERS.has(type) || (type.startsWith("TS") && type.endsWith("Type"))) return true;
-    if (type === "Program" || type.endsWith("Statement") || type.endsWith("Declaration")) {
-      return false;
+    if (isAmbient(current)) return true;
+    if (!statement) {
+      if (TYPE_CONTAINERS.has(type) || (type.startsWith("TS") && type.endsWith("Type"))) {
+        return true;
+      }
+      if (
+        TYPE_OPERATORS.has(type) &&
+        (current as { typeAnnotation?: Node }).typeAnnotation === child
+      ) {
+        return true;
+      }
+      // Past the enclosing statement only an ambient ancestor (`declare module`) still counts.
+      statement = type.endsWith("Statement") || type.endsWith("Declaration");
     }
+    if (type === "Program") return false;
+    child = current;
     current = current.parent;
   }
   return false;

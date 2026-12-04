@@ -12,7 +12,7 @@ throw new Error("请求失败");
 return <span>中文</span>;
 ```
 
-Comments, module specifiers and type-only literals are not reported. CJK punctuation alone (`，。`) is not reported.
+Comments, module specifiers and type-only literals (including the type of `x as { "标题"(): void }` and `satisfies`) are not reported, nor are literals in ambient declarations (`declare const`, `declare class`, `declare module`, `declare global`), which emit no code. CJK punctuation alone (`，。`) is not reported.
 
 ## Why
 

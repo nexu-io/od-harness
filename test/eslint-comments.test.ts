@@ -1,16 +1,61 @@
-// The eslint-comments wrapper keeps the upstream rules and only moves negative report columns.
-// test/presets.test.ts checks the effect under Oxlint for every rule-less directive form.
+// The eslint-comments wrapper keeps the upstream rules, clamps negative report columns, blocks
+// guard-tampering / JS-vs-Rust directive mismatches, and turns malformed rule names into diagnostics.
+// test/presets.test.ts checks the effect under Oxlint for every directive form and bypass vector.
 import upstream from "@eslint-community/eslint-plugin-eslint-comments";
 import { describe, expect, it } from "vitest";
-import plugin, { clampLoc, wrapRule } from "../src/eslint-comments/index.ts";
+import plugin, { clampLoc, parseRustDirective, wrapRule } from "../src/eslint-comments/index.ts";
 
 describe("eslint-comments wrapper", () => {
   it("exposes every upstream rule under the plugin name eslint-comments", () => {
     expect(plugin.meta.name).toBe("eslint-comments");
     expect(Object.keys(plugin.rules).sort()).toEqual(Object.keys(upstream.rules).sort());
     for (const [name, rule] of Object.entries(plugin.rules)) {
-      expect(rule.meta, name).toBe((upstream.rules[name] as { meta?: unknown }).meta);
+      const upstreamMeta = upstream.rules[name]?.meta;
+      if (name === "no-restricted-disable") {
+        expect(rule.meta, name).toMatchObject(upstreamMeta ?? {});
+        expect(rule.meta?.messages).toHaveProperty("invalidRuleName");
+        expect(rule.meta?.messages).toHaveProperty("emptyRuleName");
+      } else {
+        expect(rule.meta, name).toBe(upstreamMeta);
+      }
     }
+  });
+
+  it("parses directives following Oxlint Rust rules (Unicode whitespace, -- and ' - ' cutoffs)", () => {
+    expect(parseRustDirective(" oxlint-disable-next-line\u0085od/no-raw-storage")).toEqual({
+      prefix: "oxlint",
+      kind: "disable-next-line",
+      ruleList: "od/no-raw-storage",
+      names: ["od/no-raw-storage"],
+    });
+    expect(parseRustDirective("\u0085eslint-disable rules-of-hooks--reason")).toEqual({
+      prefix: "eslint",
+      kind: "disable",
+      ruleList: "rules-of-hooks",
+      names: ["rules-of-hooks"],
+    });
+    expect(parseRustDirective(" oxlint-disable-next-line a, b - description here")).toEqual({
+      prefix: "oxlint",
+      kind: "disable-next-line",
+      ruleList: "a, b",
+      names: ["a", "b"],
+    });
+    expect(parseRustDirective(" oxlint-disable-next-line - just a description")).toEqual({
+      prefix: "oxlint",
+      kind: "disable-next-line",
+      ruleList: "",
+      names: [],
+    });
+    expect(parseRustDirective(" oxlint-disable-next-line od/no-raw-storage,")).toEqual({
+      prefix: "oxlint",
+      kind: "disable-next-line",
+      ruleList: "od/no-raw-storage,",
+      names: ["od/no-raw-storage"],
+    });
+    // U+FEFF is not Rust char::is_whitespace, nor are JSDoc / triple-slash comments directives.
+    expect(parseRustDirective(" oxlint-disable-next-line\uFEFFod/no-raw-storage")).toBeNull();
+    expect(parseRustDirective("* oxlint-disable-next-line od/no-raw-storage ")).toBeNull();
+    expect(parseRustDirective("/ oxlint-disable-next-line od/no-raw-storage")).toBeNull();
   });
 
   it("turns a negative start column into a zero-width location at column 0", () => {
