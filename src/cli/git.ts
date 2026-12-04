@@ -1,7 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { childEnv } from "./child-env.ts";
 
 export class UsageError extends Error {
   override name = "UsageError";
+}
+
+/** A check could not run (a tool failed or printed no report): exit code 2, without usage text. */
+export class EnvironmentError extends Error {
+  override name = "EnvironmentError";
 }
 
 function git(cwd: string, args: string[]): string {
@@ -50,4 +59,159 @@ export function listFilesAt(cwd: string, commit: string): Set<string> {
   return new Set(
     git(cwd, ["ls-tree", "-r", "--name-only", "-z", commit]).split("\0").filter(Boolean),
   );
+}
+
+/**
+ * Files git sees as renamed between `commit` and the working tree (tracked and staged files;
+ * untracked files are not compared), as new path → old path relative to `cwd`.
+ */
+export function renamesSince(cwd: string, commit: string): Map<string, string> {
+  const fields = git(cwd, [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--name-status",
+    "-z",
+    "--find-renames",
+    "--relative",
+    commit,
+    "--",
+  ]).split("\0");
+  const renames = new Map<string, string>();
+  for (let i = 0; i < fields.length;) {
+    const status = fields[i++] ?? "";
+    if (status === "") break;
+    if (status.startsWith("R") || status.startsWith("C")) {
+      const from = fields[i++] ?? "";
+      const to = fields[i++] ?? "";
+      if (status.startsWith("R")) renames.set(to, from);
+    } else {
+      i++;
+    }
+  }
+  return renames;
+}
+
+export interface Checkout {
+  /** The directory that corresponds to `cwd` in the checked-out commit. */
+  dir: string;
+  /** The repository root of the checkout. */
+  root: string;
+  /** The repository root of the working tree. */
+  top: string;
+  cleanup(): void;
+}
+
+/**
+ * Check `commit` out into a temporary directory without touching the repository: a temporary
+ * index file is filled from the commit and written out with `checkout-index`. No hooks run and
+ * Git LFS objects stay pointers.
+ */
+export function checkoutCommit(cwd: string, commit: string): Checkout {
+  const top = git(cwd, ["rev-parse", "--show-toplevel"]).trim();
+  const prefix = git(cwd, ["rev-parse", "--show-prefix"]).trim();
+  const temp = mkdtempSync(path.join(tmpdir(), "od-harness-base-"));
+  const root = path.join(temp, "tree");
+  const env = childEnv({ GIT_INDEX_FILE: path.join(temp, "index"), GIT_LFS_SKIP_SMUDGE: "1" });
+  const cleanup = (): void => rmSync(temp, { recursive: true, force: true });
+  try {
+    execFileSync("git", ["read-tree", commit], { cwd: top, env, stdio: "pipe" });
+    execFileSync("git", ["checkout-index", "--all", "--force", `--prefix=${root}/`], {
+      cwd: top,
+      env,
+      stdio: "pipe",
+    });
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+  return { dir: path.join(root, prefix), root, top, cleanup };
+}
+
+/** Directories (repository-relative, "" for the root) that hold a tracked package.json. */
+export function packageDirs(top: string): string[] {
+  return git(top, ["ls-files", "-z", "--", ":(glob)**/package.json"])
+    .split("\0")
+    .filter(Boolean)
+    .map((file) => path.posix.dirname(file))
+    .map((dir) => (dir === "." ? "" : dir));
+}
+
+/**
+ * Lines matching the extended regular expression `pattern`, per file under `cwd` (tracked files
+ * and untracked ones that are not ignored), limited to `pathspecs`; at `commit` when given, else
+ * in the working tree.
+ */
+export function grepCount(
+  cwd: string,
+  pattern: string,
+  pathspecs: string[],
+  commit?: string,
+): Map<string, number> {
+  const args = ["grep", "-I", "-c", "-z", "--extended-regexp", "-e", pattern];
+  const result = spawnSync(
+    "git",
+    [...args, ...(commit === undefined ? ["--untracked"] : [commit]), "--", ...pathspecs],
+    { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+  );
+  // Exit 1: no match.
+  if (result.status !== 0 && result.status !== 1) {
+    throw new EnvironmentError(`git grep failed: ${result.stderr.trim()}`);
+  }
+  const counts = new Map<string, number>();
+  for (const line of result.stdout.split("\n")) {
+    const [file, count] = line.split("\0");
+    if (!file || count === undefined) continue;
+    const name =
+      commit !== undefined && file.startsWith(`${commit}:`) ? file.slice(commit.length + 1) : file;
+    counts.set(name, Number(count));
+  }
+  return counts;
+}
+
+/** A C-quoted path from git's diff header ("a\"b") as plain text; other paths unchanged. */
+function unquote(file: string): string {
+  if (!file.startsWith('"') || !file.endsWith('"')) return file;
+  return file.slice(1, -1).replace(/\\(["\\])/g, "$1");
+}
+
+/**
+ * Lines that the working tree adds or changes relative to `commit`, per file relative to `cwd`
+ * (1-based, inclusive ranges). Renames are followed, so a moved file only counts its edited
+ * lines; untracked files count whole.
+ */
+export function changedLines(cwd: string, commit: string): Map<string, [number, number][]> {
+  const diff = git(cwd, [
+    "-c",
+    "core.quotePath=false",
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--no-prefix",
+    "--unified=0",
+    "--find-renames",
+    "--relative",
+    commit,
+    "--",
+  ]);
+  const changed = new Map<string, [number, number][]>();
+  let current: [number, number][] | null = null;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) {
+      const file = unquote(line.slice(4));
+      current = file === "/dev/null" ? null : [];
+      if (current) changed.set(file, current);
+    } else if (line.startsWith("@@ ") && current) {
+      const match = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      const start = Number(match?.[1] ?? 0);
+      const count = match?.[2] === undefined ? 1 : Number(match[2]);
+      if (count > 0) current.push([start, start + count - 1]);
+    }
+  }
+  const untracked = git(cwd, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  for (const file of untracked.split("\0").filter(Boolean)) {
+    changed.set(file, [[1, Number.MAX_SAFE_INTEGER]]);
+  }
+  return changed;
 }

@@ -8,6 +8,8 @@ export interface TempRepo {
   dir: string;
   write(file: string, content: string): void;
   remove(file: string): void;
+  /** `git mv`, creating the parent directory of the destination first. */
+  move(from: string, to: string): void;
   commit(message?: string): string;
   cleanup(): void;
 }
@@ -32,6 +34,10 @@ export function createRepo(): TempRepo {
     },
     remove(file) {
       rmSync(path.join(dir, file));
+    },
+    move(from, to) {
+      mkdirSync(path.dirname(path.join(dir, to)), { recursive: true });
+      git("mv", from, to);
     },
     commit(message = "commit") {
       git("add", "-A");

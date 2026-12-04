@@ -1,0 +1,126 @@
+// od-harness clones runs the jscpd binary od-harness depends on, in throwaway repositories.
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { JSCPD_SETTINGS, runClones } from "../../src/cli/clones.ts";
+import { createRepo, type TempRepo } from "./repo.ts";
+
+let repo: TempRepo;
+beforeEach(() => {
+  repo = createRepo();
+});
+afterEach(() => repo.cleanup());
+
+/** A function of 16 lines and well over 80 tokens; `name` only changes its first line. */
+const block = (name: string): string => `export function ${name}(input: number[]): number {
+  let total = 0;
+  for (const value of input) {
+    if (value > 10) {
+      total += value * 2;
+    } else if (value < 0) {
+      total -= Math.abs(value) + 1;
+    } else {
+      total += value;
+    }
+  }
+  const scaled = total * 3 + input.length;
+  const shifted = scaled - Math.floor(scaled / 7);
+  const clamped = Math.min(Math.max(shifted, -1000), 1000);
+  return clamped > 100 ? clamped - 100 : clamped;
+}
+`;
+
+function setup(): string {
+  repo.write("src/a.ts", `export const a = 1;\n${block("first")}`);
+  repo.write("src/b.ts", `export const b = 2;\n${block("second")}`);
+  repo.write("src/other.ts", "export const other = 3;\n");
+  return repo.commit("base");
+}
+
+describe("od-harness clones", () => {
+  it("tolerates the clones the base has", () => {
+    const base = setup();
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result).toMatchObject({ ok: true, errors: [] });
+    expect(result.summary).toMatch(/^2 files, 1 clones, 0 new against /);
+  });
+
+  it("fails on a clone this change adds, with what, fix and exemption", () => {
+    const base = setup();
+    repo.write("src/c.ts", `export const c = 4;\n${block("third")}`);
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      /^A new duplicated fragment \(at least 12 lines and 80 tokens; the 1 clones .* already has are tolerated\):$/,
+    );
+    expect(result.errors[1]).toMatch(
+      /^ {2}src\/(a|b)\.ts:2-\d+ duplicates src\/c\.ts:2-\d+ \(\d+ lines\)$/,
+    );
+    expect(result.errors[2]).toMatch(/Fix: extract the shared code into one function or module/);
+    expect(result.errors[2]).toMatch(
+      /Exemption: .*"clones": \{"ignore": \[\.\.\.\]\} in \.harness\/config\.json/,
+    );
+    expect(result.errors.at(-1)).toMatch(/docs\/clones\.md$/);
+  });
+
+  it("does not count moved files: renaming a file with three copies only re-pairs them", () => {
+    repo.write("src/c.ts", `export const c = 4;\n${block("third")}`);
+    const base = setup();
+    repo.move("src/a.ts", "src/zz/a.ts");
+    repo.commit("move");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result).toMatchObject({ ok: true, errors: [] });
+  });
+
+  it("counts a clone whose copy is edited in this change", () => {
+    const base = setup();
+    repo.write(
+      "src/b.ts",
+      `export const b = 2;\n${block("second").replace("let total = 0;", "let total = 0; // start")}`,
+    );
+    expect(runClones({ cwd: repo.dir, base }).ok).toBe(false);
+  });
+
+  it("leaves out tests by default and the globs in clones.ignore", () => {
+    const base = setup();
+    repo.write("src/c.test.ts", `export const c = 4;\n${block("third")}`);
+    repo.write("test/helpers.ts", `export const h = 4;\n${block("fourth")}`);
+    expect(runClones({ cwd: repo.dir, base }).ok).toBe(true);
+    repo.write("src/templates/game.ts", `export const g = 5;\n${block("fifth")}`);
+    expect(runClones({ cwd: repo.dir, base }).ok).toBe(false);
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({ clones: { ignore: ["src/templates/**"] } }),
+    );
+    expect(runClones({ cwd: repo.dir, base }).ok).toBe(true);
+    repo.write("src/generated/api.ts", `export const g = 6;\n${block("sixth")}`);
+    repo.write("src/fixtures/data.ts", `export const d = 7;\n${block("seventh")}`);
+    expect(runClones({ cwd: repo.dir, base }).ok).toBe(true);
+    expect(JSCPD_SETTINGS.ignore).toContain("**/fixtures/**");
+  });
+
+  it("fails when the change adds jscpd:ignore comments", () => {
+    const base = setup();
+    repo.write(
+      "src/c.ts",
+      `// jscpd:ignore-start\nexport const c = 4;\n${block("third")}// jscpd:ignore-end\n`,
+    );
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      /^This change adds jscpd:ignore-start comments: src\/c\.ts \(1\)\./,
+    );
+  });
+
+  it("stops with a usage error when the base commit is missing (shallow clone)", () => {
+    setup();
+    expect(() =>
+      runClones({ cwd: repo.dir, base: "0123456789abcdef0123456789abcdef01234567" }),
+    ).toThrow(/cannot resolve base ref .*fetch-depth: 0/);
+    expect(() => runClones({ cwd: repo.dir, base: "" })).toThrow(/missing --base/);
+  });
+
+  it("stops with an environment error when nothing is scanned", () => {
+    repo.write("src/tiny.ts", "export const tiny = 1;\n");
+    const base = repo.commit("base");
+    expect(() => runClones({ cwd: repo.dir, base })).toThrow(/jscpd scanned no file/);
+  });
+});

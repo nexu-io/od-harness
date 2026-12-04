@@ -1,0 +1,49 @@
+// .harness/config.json: owner-reviewed settings shared by the od-harness commands.
+//
+//   { "size": { "ignore": ["studio/src/generated/**"] },
+//     "clones": { "ignore": ["**/templates/**"] } }
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { UsageError } from "./git.ts";
+
+export const HARNESS_CONFIG = ".harness/config.json";
+
+export interface HarnessConfig {
+  /** Path patterns `od-harness size` does not count (see compilePathPatterns). */
+  sizeIgnore: string[];
+  /** Globs `od-harness clones` adds to its default jscpd ignore list. */
+  clonesIgnore: string[];
+}
+
+const EXAMPLE = `{"size": {"ignore": ["path/pattern/**"]}, "clones": {"ignore": ["**/generated/**"]}}`;
+
+function patterns(config: Record<string, unknown>, section: string): string[] {
+  const value = config[section];
+  if (value === undefined) return [];
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new UsageError(`${HARNESS_CONFIG}: "${section}" must be an object, as in ${EXAMPLE}`);
+  }
+  const ignore = (value as { ignore?: unknown }).ignore ?? [];
+  if (!Array.isArray(ignore) || !ignore.every((p) => typeof p === "string")) {
+    throw new UsageError(`${HARNESS_CONFIG}: ${section}.ignore must be an array of path patterns`);
+  }
+  return ignore as string[];
+}
+
+export function readHarnessConfig(cwd: string): HarnessConfig {
+  const file = path.join(cwd, HARNESS_CONFIG);
+  if (!existsSync(file)) return { sizeIgnore: [], clonesIgnore: [] };
+  let config: unknown;
+  try {
+    config = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new UsageError(
+      `${HARNESS_CONFIG} is not valid JSON (${String(error)}). Expected ${EXAMPLE}.`,
+    );
+  }
+  if (typeof config !== "object" || config === null || Array.isArray(config)) {
+    throw new UsageError(`${HARNESS_CONFIG} must be a JSON object, for example ${EXAMPLE}.`);
+  }
+  const record = config as Record<string, unknown>;
+  return { sizeIgnore: patterns(record, "size"), clonesIgnore: patterns(record, "clones") };
+}

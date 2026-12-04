@@ -4,12 +4,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
+import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
 import { UsageError, listFiles } from "./git.ts";
 
 const SOURCE_LIMIT = 800;
 const LARGE_LIMIT = 1500;
 export const SIZE_BASELINE = ".harness/size-baseline.json";
-const HARNESS_CONFIG = ".harness/config.json";
 const SIZE_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/size.md";
 
 const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|css)$/;
@@ -69,29 +69,6 @@ function formatSizeBaseline(baseline: SizeBaseline): string {
   return `${JSON.stringify({ files }, null, 2)}\n`;
 }
 
-function readIgnore(cwd: string): (file: string) => boolean {
-  const configPath = path.join(cwd, HARNESS_CONFIG);
-  if (!existsSync(configPath)) return () => false;
-  let config: { size?: { ignore?: unknown } } | null;
-  try {
-    config = JSON.parse(readFileSync(configPath, "utf8")) as typeof config;
-  } catch (error) {
-    throw new UsageError(
-      `${HARNESS_CONFIG} is not valid JSON (${String(error)}). Expected {"size": {"ignore": ["path/pattern/**"]}}.`,
-    );
-  }
-  if (typeof config !== "object" || config === null || Array.isArray(config)) {
-    throw new UsageError(
-      `${HARNESS_CONFIG} must be a JSON object, for example {"size": {"ignore": []}}.`,
-    );
-  }
-  const ignore = config.size?.ignore ?? [];
-  if (!Array.isArray(ignore) || !ignore.every((p) => typeof p === "string")) {
-    throw new UsageError(`${HARNESS_CONFIG}: size.ignore must be an array of path patterns`);
-  }
-  return compilePathPatterns(ignore);
-}
-
 export function runSize(options: SizeOptions): SizeResult {
   const { cwd } = options;
   const baselinePath = path.join(cwd, SIZE_BASELINE);
@@ -105,7 +82,7 @@ export function runSize(options: SizeOptions): SizeResult {
     ? readSizeBaseline(readFileSync(baselinePath, "utf8"), SIZE_BASELINE)
     : { files: {} };
 
-  const ignored = readIgnore(cwd);
+  const ignored = compilePathPatterns(readHarnessConfig(cwd).sizeIgnore);
   const sizes = new Map<string, number>();
   for (const file of listFiles(cwd)) {
     if (!SOURCE_EXT.test(file) || ignored(file)) continue;

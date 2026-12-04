@@ -1,0 +1,53 @@
+# od-harness unused
+
+No new unused files, exports or dependencies. `od-harness unused --base <ref>` runs [knip](https://knip.dev) on the working tree and on the base commit (in CI: `"$HARNESS_BASE_REF"`, the PR base) and fails on findings the base does not have. Existing findings are tolerated; there is no baseline file.
+
+```text
+od-harness unused --base <ref>
+```
+
+Exit codes: 0 nothing new, 1 new findings, 2 usage or environment error (an unknown ref, no `package.json`, knip failed or printed no report).
+
+## What counts
+
+| knip issue type                                               | Reported as       |
+| ------------------------------------------------------------- | ----------------- |
+| `files`                                                       | unused file       |
+| `exports`                                                     | unused export     |
+| `dependencies`, `devDependencies`, `optionalPeerDependencies` | unused dependency |
+
+Unused types, enum members, unlisted or unresolved imports and duplicate exports are not checked. These are the issue types of the maintainability report openmotion and opengame ran before, plus unused `devDependencies`, which knip reports in a field of its own.
+
+A finding is identified by its type, its file (relative to the directory od-harness runs in) and its name; line numbers do not matter. A finding is new when the working tree has it more often than the base. Before comparing, every base finding of a file that git sees as renamed (`git diff --find-renames <base>`) moves to the new path, so moving a file or a directory keeps its findings. Locally, stage a move (`git mv` or `git add`) so that git sees it.
+
+New findings are also those a change causes elsewhere: deleting the last import of an export makes that export a new unused export.
+
+## Configuration
+
+knip runs with the repository's own configuration (`knip.json`, `knip.jsonc`, `.knip.json`, `.knip.jsonc`, `knip.ts`, `knip.js`, `knip.config.ts`, `knip.config.js` or `package.json#knip`) in the directory od-harness runs in; without one, knip's defaults apply.
+
+Both sides run with the working tree's configuration: od-harness copies the configuration files into the base checkout (and the `knip` field of `package.json`), so only code changes count. The change that adds the knip configuration (for example the adoption change) does not turn every existing finding into a new one, and a configuration change neither creates nor hides findings by itself. A `knip.ts` that imports other local files is copied alone.
+
+The knip configuration is where exemptions live, so it belongs to the platform owner in CODEOWNERS.
+
+## How the base is analysed
+
+The base commit is written to a temporary directory with a temporary git index (`git read-tree` and `git checkout-index`; the repository and its index are not touched, no hooks run, Git LFS objects stay pointers). Every directory that holds a tracked `package.json` and has `node_modules` in the working tree gets a link to it, so knip resolves packages and loads plugin configurations (Vite, Vitest, …) at the base with the dependencies CI installed for the head. knip needs those dependencies: without `node_modules`, it cannot load such configuration files and fails (exit 2). In `gates.yml` the install step comes first.
+
+## How to fix a failure
+
+The report lists the new findings per type, with a fix and the exemption for each:
+
+- **Unused file**: import it where it is needed, or delete it. A file that runs on its own (a script, a worker, a configuration) is an entry point: add it to `entry` in the knip configuration (owner review).
+- **Unused export**: delete the export, or the code, if nothing needs it, or import it where it is meant to be used. Do not export code for later. An export used where knip cannot see it goes into the knip configuration (`entry`, `ignore`, `ignoreExportsUsedInFile`), reviewed by the owner. The JSDoc tags `@public`, `@beta` and `@alias` also hide an export from knip; they are for published APIs only, and reviewers reject them elsewhere.
+- **Unused dependency**: remove it from `package.json` and the lockfile, or import it. A dependency used where knip cannot see it goes into `ignoreDependencies` (owner review).
+
+## Why knip is a dependency of od-harness
+
+knip and jscpd are `dependencies` of `@opendesignai/harness`, pinned exactly, not peer dependencies like Oxlint:
+
+- only od-harness runs them, never the repository's own scripts, so nothing in the repository has to agree with their version;
+- the comparison runs both sides with the same binary, and the three repositories get the same results from the same harness version;
+- an upgrade of either tool is a harness release, tested here, instead of a change in every repository.
+
+A repository that also runs knip itself can keep its own copy at any version; od-harness uses its own.

@@ -1,8 +1,10 @@
 // od-harness CLI. Exit codes: 0 pass, 1 a check failed, 2 usage or environment error.
 import { parseArgs } from "node:util";
-import { UsageError } from "./git.ts";
+import { runClones } from "./clones.ts";
+import { EnvironmentError, UsageError } from "./git.ts";
 import { runRatchet } from "./ratchet.ts";
 import { runSize } from "./size.ts";
+import { runUnused } from "./unused.ts";
 
 const HELP = `Usage: od-harness <command> [options]
 
@@ -16,6 +18,9 @@ Commands:
                              lists deleted files, or appears outside the adoption change.
                              --suppressions <path>  default: oxlint-suppressions.json
                              --lint-config <path>   default: .oxlintrc.json
+  clones --base <ref>        Fail on duplicated code (jscpd) that <ref> does not have.
+  unused --base <ref>        Fail on unused files, exports and dependencies (knip) that <ref>
+                             does not have.
 
 Run from the repository root.`;
 
@@ -36,45 +41,66 @@ function print(command: string, outcome: Outcome, summary: string): number {
   return 1;
 }
 
+function baseOption(rest: string[]): string {
+  const { values } = parseArgs({ args: rest, options: { base: { type: "string" } }, strict: true });
+  return values.base ?? "";
+}
+
+function run(command: string | undefined, rest: string[], cwd: string): number {
+  if (command === "size") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { update: { type: "boolean" }, init: { type: "boolean" } },
+      strict: true,
+    });
+    if (values.update && values.init) throw new UsageError("use either --update or --init");
+    const result = runSize({ cwd, update: values.update ?? false, init: values.init ?? false });
+    return print("size", result, `${result.checked} files checked`);
+  }
+  if (command === "ratchet") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        base: { type: "string" },
+        suppressions: { type: "string" },
+        "lint-config": { type: "string" },
+      },
+      strict: true,
+    });
+    const options: Parameters<typeof runRatchet>[0] = { cwd, base: values.base ?? "" };
+    if (values.suppressions) options.suppressions = values.suppressions;
+    if (values["lint-config"]) options.lintConfig = values["lint-config"];
+    return print("ratchet", runRatchet(options), "");
+  }
+  if (command === "clones") {
+    const result = runClones({ cwd, base: baseOption(rest) });
+    return print("clones", result, result.summary);
+  }
+  if (command === "unused") {
+    const result = runUnused({ cwd, base: baseOption(rest) });
+    return print("unused", result, result.summary);
+  }
+  if (command === undefined || command === "help" || command === "--help" || command === "-h") {
+    console.log(HELP);
+    return command === undefined ? 2 : 0;
+  }
+  throw new UsageError(`unknown command "${command}"`);
+}
+
 export function main(argv: string[], cwd: string = process.cwd()): number {
   const [command, ...rest] = argv;
   try {
-    if (command === "size") {
-      const { values } = parseArgs({
-        args: rest,
-        options: { update: { type: "boolean" }, init: { type: "boolean" } },
-        strict: true,
-      });
-      if (values.update && values.init) throw new UsageError("use either --update or --init");
-      const result = runSize({ cwd, update: values.update ?? false, init: values.init ?? false });
-      return print("size", result, `${result.checked} files checked`);
-    }
-    if (command === "ratchet") {
-      const { values } = parseArgs({
-        args: rest,
-        options: {
-          base: { type: "string" },
-          suppressions: { type: "string" },
-          "lint-config": { type: "string" },
-        },
-        strict: true,
-      });
-      const options: Parameters<typeof runRatchet>[0] = { cwd, base: values.base ?? "" };
-      if (values.suppressions) options.suppressions = values.suppressions;
-      if (values["lint-config"]) options.lintConfig = values["lint-config"];
-      return print("ratchet", runRatchet(options), "");
-    }
-    if (command === undefined || command === "help" || command === "--help" || command === "-h") {
-      console.log(HELP);
-      return command === undefined ? 2 : 0;
-    }
-    throw new UsageError(`unknown command "${command}"`);
+    return run(command, rest, cwd);
   } catch (error) {
     if (
       error instanceof UsageError ||
       (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")
     ) {
       console.error(`od-harness: ${(error as Error).message}\n\n${HELP}`);
+      return 2;
+    }
+    if (error instanceof EnvironmentError) {
+      console.error(`od-harness ${command}: ${error.message}`);
       return 2;
     }
     console.error(`od-harness: ${(error as Error).stack ?? String(error)}`);

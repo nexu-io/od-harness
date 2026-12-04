@@ -1,0 +1,201 @@
+// od-harness clones --base <ref>: duplicated code (jscpd). Clones that exist at the base are
+// tolerated; a clone this change adds fails. jscpd builds the comparison itself
+// (`--baseline-from-ref`: it scans the base commit with the same settings and identifies a clone by
+// the text of its two fragments, so a renamed file keeps its clones), so there is no baseline file.
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { runJscpd } from "jscpd";
+import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
+import { EnvironmentError, UsageError, changedLines, grepCount, resolveRef } from "./git.ts";
+
+const CLONES_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/clones.md";
+const INLINE_MARKER = "jscpd:ignore-start";
+
+/**
+ * jscpd settings. Formats and thresholds are those of the maintainability report openmotion and
+ * opengame ran before; the ignore list leaves out tests, fixtures, generated and built code.
+ * Repositories add globs through `clones.ignore` in .harness/config.json.
+ */
+export const JSCPD_SETTINGS: {
+  format: string[];
+  mode: string;
+  minLines: number;
+  minTokens: number;
+  ignore: string[];
+} = {
+  format: ["javascript", "typescript", "jsx", "tsx"],
+  mode: "weak",
+  minLines: 12,
+  minTokens: 80,
+  ignore: [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/coverage/**",
+    "**/vendor/**",
+    "**/*.d.ts",
+    "**/*.min.js",
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**",
+    "**/fixtures/**",
+    "**/__mocks__/**",
+    "**/generated/**",
+    "**/__generated__/**",
+    "**/*.generated.*",
+  ],
+};
+
+export interface ClonesOptions {
+  cwd: string;
+  base: string;
+}
+
+export interface ClonesResult {
+  ok: boolean;
+  errors: string[];
+  notes: string[];
+  summary: string;
+}
+
+interface Fragment {
+  name: string;
+  start: number;
+  end: number;
+}
+
+interface Clone {
+  format: string;
+  lines: number;
+  isNew: boolean;
+  firstFile: Fragment;
+  secondFile: Fragment;
+}
+
+interface Report {
+  duplicates: Clone[];
+  statistics: { total: { clones: number; newClones: number; sources: number } };
+}
+
+function where(fragment: Fragment): string {
+  return `${fragment.name}:${fragment.start}-${fragment.end}`;
+}
+
+function readReport(file: string, failure: string): Report {
+  if (!existsSync(file)) throw new EnvironmentError(`jscpd wrote no report. ${failure}`);
+  try {
+    const report = JSON.parse(readFileSync(file, "utf8")) as Report;
+    if (!Array.isArray(report.duplicates) || typeof report.statistics?.total !== "object") {
+      throw new TypeError("unexpected shape");
+    }
+    return report;
+  } catch (error) {
+    throw new EnvironmentError(`jscpd wrote an unreadable report (${String(error)}). ${failure}`);
+  }
+}
+
+/**
+ * Files whose count of INLINE_MARKER comments grew, when the total grew, among the files
+ * jscpd scans (the formats above, minus the ignore globs).
+ */
+function newMarkers(cwd: string, commit: string, ignore: string[]): string[] {
+  const pattern = `(//|/\\*|^[[:space:]]*\\*).*${INLINE_MARKER}`;
+  const pathspecs = [
+    ...["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"].map((ext) => `:(glob)**/*.${ext}`),
+    ...ignore.map((glob) => `:(exclude,glob)${glob}`),
+  ];
+  const head = grepCount(cwd, pattern, pathspecs);
+  const base = grepCount(cwd, pattern, pathspecs, commit);
+  const sum = (counts: Map<string, number>): number =>
+    [...counts.values()].reduce((total, n) => total + n, 0);
+  if (sum(head) <= sum(base)) return [];
+  return [...head]
+    .filter(([file, count]) => count > (base.get(file) ?? 0))
+    .map(([file, count]) => `${file} (${count})`);
+}
+
+export function runClones(options: ClonesOptions): ClonesResult {
+  const { cwd } = options;
+  if (!options.base) throw new UsageError("missing --base <ref>");
+  const commit = resolveRef(cwd, options.base);
+  const at = `${options.base} (${commit.slice(0, 10)})`;
+  const ignore = [...JSCPD_SETTINGS.ignore, ...readHarnessConfig(cwd).clonesIgnore];
+  const temp = mkdtempSync(path.join(tmpdir(), "od-harness-clones-"));
+  let report: Report;
+  try {
+    const config = path.join(temp, "jscpd.json");
+    writeFileSync(config, JSON.stringify({ ...JSCPD_SETTINGS, ignore }));
+    const output = path.join(temp, "report");
+    const result = runJscpd(
+      [
+        "--config",
+        config,
+        "--baseline-from-ref",
+        commit,
+        "--fail-on-new-clones",
+        "0",
+        "--reporters",
+        "json,silent",
+        "--output",
+        output,
+        "--no-colors",
+        ".",
+      ],
+      { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+    );
+    if (result.error) throw result.error;
+    const failure = `jscpd exited with ${result.status ?? result.signal}: ${`${result.stderr}${result.stdout}`.trim().slice(-2000)}`;
+    report = readReport(path.join(output, "jscpd-report.json"), failure);
+    // Exit 1 with no new clone in the report means jscpd failed (bad config, git error).
+    if (result.status !== 0 && !report.duplicates.some((clone) => clone.isNew)) {
+      throw new EnvironmentError(failure);
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+
+  const { total } = report.statistics;
+  if (total.sources === 0) {
+    throw new EnvironmentError(
+      `jscpd scanned no file in ${cwd}: the ignore globs (od-harness defaults plus clones.ignore in ${HARNESS_CONFIG}) leave nothing, or no JavaScript or TypeScript file is large enough. Fix the globs, or turn the clones gate off for a repository without such code.`,
+    );
+  }
+  // jscpd pairs the copies of a fragment in scan order, so moving a file with three or more copies
+  // can pair them differently and make jscpd call an old clone new. A clone this change adds
+  // touches lines it adds or edits; one that only re-pairs untouched code is not new.
+  const changed = changedLines(cwd, commit);
+  const touched = (fragment: Fragment): boolean =>
+    (changed.get(fragment.name) ?? []).some(
+      ([start, end]) => start <= fragment.end && end >= fragment.start,
+    );
+  const reported = report.duplicates.filter((clone) => clone.isNew);
+  const added = reported.filter((clone) => touched(clone.firstFile) || touched(clone.secondFile));
+  const repaired = reported.length - added.length;
+  const summary = `${total.sources} files, ${total.clones} clones, ${added.length} new against ${at}${repaired > 0 ? `; ${repaired} re-paired in unchanged code, not counted` : ""}`;
+  const errors: string[] = [];
+  if (added.length > 0) {
+    errors.push(
+      `${added.length === 1 ? "A new duplicated fragment" : `${added.length} new duplicated fragments`} (at least ${JSCPD_SETTINGS.minLines} lines and ${JSCPD_SETTINGS.minTokens} tokens; the ${total.clones - added.length} clones ${at} already has are tolerated):`,
+      ...added
+        .slice(0, 50)
+        .map(
+          (clone) =>
+            `  ${where(clone.firstFile)} duplicates ${where(clone.secondFile)} (${clone.lines} lines)`,
+        ),
+      ...(added.length > 50 ? [`  … and ${added.length - 50} more`] : []),
+      `This change copies code instead of reusing it. Fix: extract the shared code into one function or module and call it from both places (look for an existing implementation first), then run \`od-harness clones --base ${options.base}\` again. Editing code that was already duplicated also makes its clone new, because jscpd identifies a clone by its text: deduplicate it in this change. Exemption: generated or vendored code and fixtures are excluded through "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews; never with jscpd:ignore comments.`,
+    );
+  }
+  const markers = newMarkers(cwd, commit, ignore);
+  if (markers.length > 0) {
+    errors.push(
+      `This change adds ${INLINE_MARKER} comments: ${markers.slice(0, 10).join(", ")}. They hide duplicated code from the gate without review. Fix: remove them and deduplicate the code. Exemption: exclude generated or vendored files through "clones": {"ignore": [...]} in ${HARNESS_CONFIG} (owner review).`,
+    );
+  }
+  if (errors.length > 0) errors.push(`See ${CLONES_DOCS}`);
+  return { ok: errors.length === 0, errors, notes: [], summary };
+}

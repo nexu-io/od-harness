@@ -1,0 +1,56 @@
+# od-harness clones
+
+No new duplicated code. `od-harness clones --base <ref>` runs [jscpd](https://github.com/kucherenko/jscpd) on the working tree and on the base commit (in CI: `"$HARNESS_BASE_REF"`, the PR base) and fails when this change adds a clone. Clones the base already has are tolerated; there is no baseline file to maintain.
+
+```text
+od-harness clones --base <ref>
+```
+
+Exit codes: 0 no new clone, 1 a new clone (or a new inline exemption, below), 2 usage or environment error (an unknown ref, jscpd failed, nothing was scanned).
+
+## What counts
+
+jscpd 5.4.3 (a dependency of od-harness, pinned) runs with these settings, the ones of the maintainability report openmotion and opengame ran before:
+
+| Setting | Value                                                                                                                |
+| ------- | -------------------------------------------------------------------------------------------------------------------- |
+| formats | `javascript`, `typescript`, `jsx`, `tsx`                                                                             |
+| mode    | `weak` (comments are not compared)                                                                                   |
+| size    | at least 12 lines and 80 tokens                                                                                      |
+| ignored | `node_modules`, `dist`, `build`, `coverage`, `vendor`; `*.d.ts`, `*.min.js`                                          |
+| ignored | tests: `*.test.*`, `*.spec.*`, `__tests__/`, `test/`, `tests/`; fixtures: `fixtures/`, `__fixtures__/`, `__mocks__/` |
+| ignored | generated code: `generated/`, `__generated__/`, `*.generated.*`                                                      |
+| git     | files git ignores are not scanned                                                                                    |
+
+A repository adds its own globs in `.harness/config.json` (owner review), for example vendored templates:
+
+```json
+{ "clones": { "ignore": ["**/template-library/**", "**/templates/**"] } }
+```
+
+Globs are relative to the directory od-harness runs in. A `.jscpd.json` in the repository is not read; the settings above and `clones.ignore` are the only configuration.
+
+## How "new" is decided
+
+1. jscpd's own comparison (`--baseline-from-ref <base> --fail-on-new-clones 0`): it checks the base commit out in a temporary git worktree, scans it with the same settings and fingerprints every clone by the text of its two fragments. A clone whose fingerprint the base does not have, or has fewer times, is new. Line shifts and renamed files keep a clone's fingerprint.
+2. od-harness then keeps only the new clones that touch lines this change adds or edits (from `git diff --find-renames <base>`; untracked files count whole). jscpd pairs the copies of a fragment in scan order, so when a file with three or more copies moves, jscpd can pair the copies differently and report an old clone as new. Such re-paired clones in unchanged code are not counted; the summary says how many there were.
+
+Consequences:
+
+- Copying a function into a new or existing file fails.
+- Editing code that is already duplicated, even a comment or whitespace inside the copied lines, gives the clone a new fingerprint: it counts as new. Deduplicate it in that change.
+- Moving or renaming files does not create clones.
+
+## How to fix a failure
+
+The report names both copies (`src/a.ts:10-30 duplicates src/b.ts:5-25 (21 lines)`).
+
+- **Fix**: extract the shared code into one function or module and call it from both places. Look for an existing implementation first (the capability index of the repository, if it has one).
+- **Exemption**: generated or vendored code and fixtures are excluded through `clones.ignore` in `.harness/config.json`, which the platform owner reviews (CODEOWNERS).
+- **Not an exemption**: `jscpd:ignore-start` / `jscpd:ignore-end` comments. jscpd honours them, so `od-harness clones` fails when a change adds such a comment to a scanned file, and names the files.
+
+## Requirements
+
+- The base commit must be in the clone: `gates.yml` checks out with `fetch-depth: 0`. A missing base is a usage error (exit 2), never a pass.
+- jscpd adds a temporary git worktree to the repository during the run and removes it afterwards.
+- jscpd ships prebuilt binaries for Linux, macOS and Windows (x64, arm64) as optional dependencies; npm and pnpm install the one for the platform.
