@@ -45,6 +45,20 @@ function parameterName(param: Node | undefined): Node | null {
   return null;
 }
 
+function isVariableDeclarator(node: Node): node is TSESTree.VariableDeclarator {
+  return node.type === "VariableDeclarator";
+}
+
+function isDestructuredFromErrorCall(node: Node, errRe: RegExp): boolean {
+  if (!isVariableDeclarator(node)) return false;
+  const init = unwrap(node.init);
+  if (init?.type !== "CallExpression") return false;
+  return init.arguments.some((argument) => {
+    const arg = unwrap(argument);
+    return arg?.type === "Identifier" && errRe.test(arg.name);
+  });
+}
+
 function isRegex(node: Node | undefined): boolean {
   const n = unwrap(node);
   return n?.type === "Literal" && "regex" in n && n.regex !== undefined;
@@ -88,8 +102,9 @@ export const noErrorMessageMatch: RuleModule = {
     const trackAliases = options.trackAliases !== false;
     // Aliases follow scopes. A variable holds message text when its declaration does
     // (`const lower = String(e).toLowerCase()`); a parameter when a same-file call passes message
-    // text to it (`isOutage(lower)`). Destructured fields and imports cannot be traced: they
-    // count when the file already uses their name for message text (`const { text } = fields(e)`).
+    // text to it (`isOutage(lower)`). A destructured field falls back to the file's alias names
+    // only when initialized from a call that receives an `errorPattern` identifier
+    // (`const { text } = fields(e)`); imports never fall back.
     /** Simple declarators whose value is message text. */
     const aliases = new Set<Node>();
     /** Their names. */
@@ -102,7 +117,9 @@ export const noErrorMessageMatch: RuleModule = {
       if (!def) return false;
       if (isSimpleDeclarator(def.node)) return aliases.has(def.node);
       if (def.type === "Parameter") return messageParams.has(def.name);
-      if (def.type === "Variable" || def.type === "ImportBinding") return aliasNames.has(node.name);
+      if (def.type === "Variable" && isDestructuredFromErrorCall(def.node, errRe)) {
+        return aliasNames.has(node.name);
+      }
       return false;
     }
 

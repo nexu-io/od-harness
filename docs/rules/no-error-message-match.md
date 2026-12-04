@@ -25,7 +25,7 @@ An expression holds error message text when it is:
 - unless `trackAliases` is `false`, an alias in the same file:
   - a variable initialised from any of the above, in any order (`const lower = text.toLowerCase()` may come before `const text = err.message`);
   - a parameter of a same-file function that some call passes message text to (`isOutage(lower)` makes `lower` in `function isOutage(lower: string)` message text);
-  - a destructured field or an import with the name of such a variable (`const { text } = errorFields(e)` when the file has `const text = err.message`), since where its value comes from cannot be followed.
+  - a destructured field with the name of such a variable **only** when it is destructured from a call that receives an `errorPattern` identifier (`const { text } = errorFields(e)` when the file has `const text = err.message`); destructuring from unrelated objects (`const { text } = labels`) and imported bindings never fall back by name.
 
   Aliases follow scopes: a variable declared with something else (`const lower = name.toLowerCase()` in another function) is not message text because another variable of that name is, and neither is a parameter that no call passes message text to.
 
@@ -58,4 +58,4 @@ Adapters for third-party errors that expose nothing but text belong in one modul
 
 ## Limits
 
-A plain `message` or `text` identifier is not treated as error text unless it is assigned from one (chat messages are common). Alias tracking is per file and by name.
+A plain `message` or `text` identifier is not treated as error text unless it is assigned from one (chat messages are common). Alias tracking is per file and follows scopes, falling back by name only for fields destructured from a call passed an `errorPattern` identifier.

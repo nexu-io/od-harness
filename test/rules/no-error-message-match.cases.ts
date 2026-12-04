@@ -25,6 +25,9 @@ export const cases: RuleCases = {
     "if (guard.message !== '') {}",
     "if (err.message === ``) {}",
     "if ('' === msg.trim()) {}",
+    // Destructuring from a non-error object or importing a same-named binding must not fall back.
+    "export function a(err: Error) {\n  const text = err.message;\n  return text;\n}\nexport function b(labels: { text: string }) {\n  const { text } = labels;\n  return text === 'Save';\n}",
+    "import { text } from './labels';\nexport function a(err: Error) {\n  const text = err.message;\n  return text;\n}\nexport const hit = text === 'Save';",
   ],
   invalid: [
     invalid("if (msg.includes('timed out')) {}", [["msg.includes", M]]),
