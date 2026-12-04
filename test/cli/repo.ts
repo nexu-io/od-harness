@@ -12,6 +12,8 @@ export interface TempRepo {
   move(from: string, to: string): void;
   /** `git add -A` for these paths (stages new, changed and deleted files). */
   stage(...paths: string[]): void;
+  /** Any git command in the repository; returns its trimmed output. */
+  git(...args: string[]): string;
   commit(message?: string): string;
   cleanup(): void;
 }
@@ -44,6 +46,7 @@ export function createRepo(): TempRepo {
     stage(...paths) {
       git("add", "-A", "--", ...paths);
     },
+    git,
     commit(message = "commit") {
       git("add", "-A");
       git("commit", "-q", "--allow-empty", "-m", message);

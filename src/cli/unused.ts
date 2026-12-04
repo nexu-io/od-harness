@@ -3,7 +3,8 @@
 // configuration; a finding fails only when the base does not have it. A file that git sees as
 // renamed keeps the findings it had under its old path. This is the incremental logic of the
 // maintainability report openmotion and opengame ran before, made blocking. JSDoc tags that hide
-// an export from knip fail when this change adds them or puts an export under one.
+// an export from knip fail when this change adds them or puts an export under one, and so do
+// tracked files it adds or edits that .gitignore keeps away from knip.
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
@@ -26,7 +27,7 @@ import {
   renamesSince,
   resolveRef,
 } from "./git.ts";
-import { hidingTags } from "./hiding.ts";
+import { changedIgnoredFiles, hidingTags, scriptPathspecs } from "./hiding.ts";
 
 const UNUSED_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/unused.md";
 const DEPENDENCY_KEYS = ["dependencies", "devDependencies", "optionalPeerDependencies"] as const;
@@ -275,10 +276,18 @@ export function runUnused(options: UnusedOptions): UnusedResult {
       GUIDANCE[type].fix,
     );
   }
-  const tagged = hidingTags(cwd, changedLines(cwd, commit));
+  const changed = changedLines(cwd, commit);
+  const tagged = hidingTags(cwd, changed);
   if (tagged.length > 0) {
     errors.push(
       `This change adds JSDoc tags that hide exports from knip, or exports under such a tag: ${tagged.slice(0, 10).join(", ")}${tagged.length > 10 ? ", …" : ""}. knip never reports an export tagged @public, @beta or @alias, so the tag takes it out of this gate without review. Fix: remove the tag; delete the export if nothing imports it, or import it where it is used. Exemption: an export used where knip cannot see it goes into the knip configuration ("entry", "ignore", "ignoreExportsUsedInFile"), which the owner reviews.`,
+    );
+  }
+  // knip skips files that .gitignore excludes, also tracked ones.
+  const ignored = changedIgnoredFiles(cwd, changed, scriptPathspecs());
+  if (ignored.length > 0) {
+    errors.push(
+      `This change adds or edits tracked files that .gitignore excludes: ${ignored.slice(0, 10).join(", ")}${ignored.length > 10 ? ", …" : ""}. knip does not analyse ignored files, so the gate cannot see whether they or their exports are used. Fix: remove the .gitignore rule that matches them, or add a "!path" exception after it, so knip analyses them. Exemption: a file knip must not analyse goes into "ignore" (or, if it runs on its own, "entry") in the knip configuration, which the owner reviews.`,
     );
   }
   if (errors.length > 0) {

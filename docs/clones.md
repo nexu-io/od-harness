@@ -6,7 +6,7 @@ No new duplicated code. `od-harness clones --base <ref>` runs [jscpd](https://gi
 od-harness clones --base <ref>
 ```
 
-Exit codes: 0 no new clone, 1 a new clone (or a new inline exemption, below), 2 usage or environment error (an unknown ref, jscpd failed, nothing was scanned).
+Exit codes: 0 no new clone, 1 a new clone (or code hidden from jscpd, below), 2 usage or environment error (an unknown ref, jscpd failed, nothing was scanned).
 
 ## What counts
 
@@ -20,7 +20,7 @@ jscpd 5.4.3 (a dependency of od-harness, pinned) runs with these settings, the o
 | ignored | `node_modules`, `dist`, `build`, `coverage`, `vendor`; `*.d.ts`, `*.min.js`                                          |
 | ignored | tests: `*.test.*`, `*.spec.*`, `__tests__/`, `test/`, `tests/`; fixtures: `fixtures/`, `__fixtures__/`, `__mocks__/` |
 | ignored | generated code: `generated/`, `__generated__/`, `*.generated.*`                                                      |
-| git     | files git ignores are not scanned                                                                                    |
+| git     | files that `.gitignore` or an `.ignore` file excludes are not scanned (jscpd reads both), also tracked ones          |
 
 A repository adds its own globs in `.harness/config.json` (owner review), for example vendored templates:
 
@@ -47,7 +47,8 @@ The report names both copies (`src/a.ts:10-30 duplicates src/b.ts:5-25 (21 lines
 
 - **Fix**: extract the shared code into one function or module and call it from both places. Look for an existing implementation first (the capability index of the repository, if it has one).
 - **Exemption**: generated or vendored code and fixtures are excluded through `clones.ignore` in `.harness/config.json`, which the platform owner reviews (CODEOWNERS).
-- **Not an exemption**: `jscpd:ignore-start` / `jscpd:ignore-end` comments. jscpd honours them, so `od-harness clones` fails when a change adds such a comment to a scanned file, and names the files.
+- **Not an exemption**: `jscpd:ignore-start` / `jscpd:ignore-end` comments. jscpd honours them, so `od-harness clones` fails when a line the change adds or edits in a scanned file holds such a comment (also one moved from elsewhere), and names the files. Comments the change does not touch are left alone.
+- **Not an exemption either**: ignore rules. jscpd skips files that `.gitignore` or an `.ignore` file excludes, even tracked ones (`git add -f`), so `od-harness clones` fails when the change adds or edits such a file among those it would scan (`git ls-files --cached --ignored`, with `--exclude-standard` and with `--exclude-per-directory=.ignore`). Fix: remove the rule, or add a `!path` exception after it; generated or vendored code goes into `clones.ignore`, and a file listed there is not reported.
 
 ## Requirements
 

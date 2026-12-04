@@ -31,6 +31,10 @@ knip never reports an export whose JSDoc comment has `@public`, `@beta` or `@ali
 
 Tagged exports the change does not touch are left alone. Other tags do not hide an export in od-harness's run (knip 6.50.0: `@internal` outside production mode, `@knipignore`, `@lintignore`); a `tags` entry in the knip configuration that excludes a tag is an exemption like any other, reviewed by the owner.
 
+### Files that .gitignore excludes
+
+knip does not analyse files that `.gitignore` excludes, also tracked ones (`git add -f`), so a file the change adds or edits there would escape the gate. `od-harness unused` fails when the change adds or edits a tracked JavaScript or TypeScript file that ignore rules exclude (`git ls-files --cached --ignored --exclude-standard`, which also reads `.git/info/exclude` and `core.excludesFile` locally). Fix: remove the rule, or add a `!path` exception after it, so knip analyses the file; a file knip must not analyse goes into `ignore` (or `entry`) in the knip configuration, which the owner reviews.
+
 ## Configuration
 
 knip runs with the repository's own configuration (`knip.json`, `knip.jsonc`, `.knip.json`, `.knip.jsonc`, `knip.ts`, `knip.js`, `knip.config.ts`, `knip.config.js` or `package.json#knip`) in the directory od-harness runs in; without one, knip's defaults apply.
@@ -50,6 +54,7 @@ The report lists the new findings per type, with a fix and the exemption for eac
 - **Unused file**: import it where it is needed, or delete it. A file that runs on its own (a script, a worker, a configuration) is an entry point: add it to `entry` in the knip configuration (owner review).
 - **Unused export**: delete the export, or the code, if nothing needs it, or import it where it is meant to be used. Do not export code for later. An export used where knip cannot see it goes into the knip configuration (`entry`, `ignore`, `ignoreExportsUsedInFile`), reviewed by the owner.
 - **Tag that hides an export** (`@public`, `@beta`, `@alias`): remove the tag, then treat the export as above. These tags are not an exemption; the knip configuration is.
+- **Tracked file that `.gitignore` excludes**: remove the rule or add a `!path` exception; exempt the file in the knip configuration if knip must not analyse it.
 - **Unused dependency**: remove it from `package.json` and the lockfile, or import it. A dependency used where knip cannot see it goes into `ignoreDependencies` (owner review).
 
 ## Why knip is a dependency of od-harness

@@ -1,12 +1,22 @@
 // Ways a change can hide new code from `clones` and `unused` without owner review, found in the
-// files and lines it adds or edits (`changedLines`): JSDoc tags knip never reports.
+// files and lines it adds or edits (`changedLines`): inline markers the tool honours, JSDoc tags
+// knip never reports, and tracked files that ignore rules keep away from the tools.
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { ignoredTrackedFiles, listFiles } from "./git.ts";
 
-type ChangedLines = Map<string, [number, number][]>;
+export type ChangedLines = Map<string, [number, number][]>;
 
 /** The extensions of the JavaScript and TypeScript files jscpd and knip analyse here. */
 const SCRIPT_EXTENSIONS: string[] = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
+
+/** Pathspecs for the script files, minus `ignore` globs (relative to the working directory). */
+export function scriptPathspecs(ignore: string[] = []): string[] {
+  return [
+    ...SCRIPT_EXTENSIONS.map((ext) => `:(glob)**/*.${ext}`),
+    ...ignore.map((glob) => `:(exclude,glob)${glob}`),
+  ];
+}
 
 const touches = (ranges: [number, number][] | undefined, start: number, end: number): boolean =>
   (ranges ?? []).some(([from, to]) => from <= end && to >= start);
@@ -17,6 +27,45 @@ function read(cwd: string, file: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Added or edited lines that match `pattern`, in the files `pathspecs` selects, as
+ * "file (count)" per file.
+ */
+export function addedLinesMatching(
+  cwd: string,
+  changed: ChangedLines,
+  pattern: RegExp,
+  pathspecs: string[],
+): string[] {
+  const found: string[] = [];
+  for (const file of listFiles(cwd, pathspecs)) {
+    const ranges = changed.get(file);
+    if (!ranges || ranges.length === 0) continue;
+    const lines = read(cwd, file)?.split("\n") ?? [];
+    const hits = lines.filter((text, i) => touches(ranges, i + 1, i + 1) && pattern.test(text));
+    if (hits.length > 0) found.push(`${file} (${hits.length})`);
+  }
+  return found;
+}
+
+/**
+ * Tracked files this change adds or edits that ignore rules exclude, among those `pathspecs`
+ * selects: jscpd and knip skip them. `perDirectory` adds another ignore file name (jscpd also
+ * reads `.ignore`).
+ */
+export function changedIgnoredFiles(
+  cwd: string,
+  changed: ChangedLines,
+  pathspecs: string[],
+  perDirectory: string[] = [],
+): string[] {
+  const ignored = new Set([
+    ...ignoredTrackedFiles(cwd, pathspecs),
+    ...perDirectory.flatMap((name) => ignoredTrackedFiles(cwd, pathspecs, name)),
+  ]);
+  return [...ignored].filter((file) => (changed.get(file) ?? []).length > 0).sort();
 }
 
 /** The JSDoc tags with which knip never reports an export (knip's `isAlwaysIgnored`). */

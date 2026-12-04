@@ -17,9 +17,37 @@ function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
 }
 
-/** Tracked files plus untracked files that are not ignored, repo-relative with forward slashes. */
-export function listFiles(cwd: string): string[] {
-  return git(cwd, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+/**
+ * Tracked files plus untracked files that are not ignored, relative to `cwd` with forward
+ * slashes, limited to `pathspecs` when given.
+ */
+export function listFiles(cwd: string, pathspecs: string[] = []): string[] {
+  return git(cwd, [
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "--",
+    ...pathspecs,
+  ])
+    .split("\0")
+    .filter(Boolean);
+}
+
+/**
+ * Tracked files that ignore rules exclude, relative to `cwd`, limited to `pathspecs`: the rules
+ * of .gitignore files, .git/info/exclude and core.excludesFile, or with `perDirectory` only those
+ * of the files with that name in each directory (for example `.ignore`).
+ */
+export function ignoredTrackedFiles(
+  cwd: string,
+  pathspecs: string[],
+  perDirectory?: string,
+): string[] {
+  const exclude =
+    perDirectory === undefined ? "--exclude-standard" : `--exclude-per-directory=${perDirectory}`;
+  return git(cwd, ["ls-files", "-z", "--cached", "--ignored", exclude, "--", ...pathspecs])
     .split("\0")
     .filter(Boolean);
 }
@@ -175,38 +203,6 @@ export function packageDirs(top: string): string[] {
     .filter(Boolean)
     .map((file) => path.posix.dirname(file))
     .map((dir) => (dir === "." ? "" : dir));
-}
-
-/**
- * Lines matching the extended regular expression `pattern`, per file under `cwd` (tracked files
- * and untracked ones that are not ignored), limited to `pathspecs`; at `commit` when given, else
- * in the working tree.
- */
-export function grepCount(
-  cwd: string,
-  pattern: string,
-  pathspecs: string[],
-  commit?: string,
-): Map<string, number> {
-  const args = ["grep", "-I", "-c", "-z", "--extended-regexp", "-e", pattern];
-  const result = spawnSync(
-    "git",
-    [...args, ...(commit === undefined ? ["--untracked"] : [commit]), "--", ...pathspecs],
-    { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
-  );
-  // Exit 1: no match.
-  if (result.status !== 0 && result.status !== 1) {
-    throw new EnvironmentError(`git grep failed: ${result.stderr.trim()}`);
-  }
-  const counts = new Map<string, number>();
-  for (const line of result.stdout.split("\n")) {
-    const [file, count] = line.split("\0");
-    if (!file || count === undefined) continue;
-    const name =
-      commit !== undefined && file.startsWith(`${commit}:`) ? file.slice(commit.length + 1) : file;
-    counts.set(name, Number(count));
-  }
-  return counts;
 }
 
 const C_ESCAPES: Record<string, number> = {

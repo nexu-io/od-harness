@@ -113,6 +113,20 @@ describe("od-harness unused", () => {
     expect(errors).not.toMatch(/left-pad/);
   });
 
+  it("fails on a tracked file that .gitignore excludes", () => {
+    const base = setup();
+    repo.write(".gitignore", "src/hidden.ts\n");
+    repo.write("src/hidden.ts", "export const hidden = 1;\n");
+    repo.stage(".gitignore");
+    repo.git("add", "-f", "src/hidden.ts");
+    repo.commit("hide an unused file");
+    const result = runUnused({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      /^This change adds or edits tracked files that \.gitignore excludes: src\/hidden\.ts\. knip does not analyse ignored files.* Fix: remove the \.gitignore rule .* Exemption: .*knip configuration, which the owner reviews\.$/,
+    );
+  });
+
   it("keeps the findings of files git sees as renamed", () => {
     const base = setup();
     repo.move("src/lib/a.ts", "src/core/a.ts");

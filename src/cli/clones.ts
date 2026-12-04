@@ -2,12 +2,15 @@
 // tolerated; a clone this change adds fails. jscpd builds the comparison itself
 // (`--baseline-from-ref`: it scans the base commit with the same settings and identifies a clone by
 // the text of its two fragments, so a renamed file keeps its clones), so there is no baseline file.
+// A change also fails when it hides code from jscpd without review: jscpd:ignore markers on the
+// lines it adds or edits, or files it adds or edits that ignore rules exclude.
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runJscpd } from "jscpd";
 import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
-import { EnvironmentError, UsageError, changedLines, grepCount, resolveRef } from "./git.ts";
+import { EnvironmentError, UsageError, changedLines, resolveRef } from "./git.ts";
+import { addedLinesMatching, changedIgnoredFiles, scriptPathspecs } from "./hiding.ts";
 
 const CLONES_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/clones.md";
 const INLINE_MARKER = "jscpd:ignore-start";
@@ -98,25 +101,8 @@ function readReport(file: string, failure: string): Report {
   }
 }
 
-/**
- * Files whose count of INLINE_MARKER comments grew, when the total grew, among the files
- * jscpd scans (the formats above, minus the ignore globs).
- */
-function newMarkers(cwd: string, commit: string, ignore: string[]): string[] {
-  const pattern = `(//|/\\*|^[[:space:]]*\\*).*${INLINE_MARKER}`;
-  const pathspecs = [
-    ...["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"].map((ext) => `:(glob)**/*.${ext}`),
-    ...ignore.map((glob) => `:(exclude,glob)${glob}`),
-  ];
-  const head = grepCount(cwd, pattern, pathspecs);
-  const base = grepCount(cwd, pattern, pathspecs, commit);
-  const sum = (counts: Map<string, number>): number =>
-    [...counts.values()].reduce((total, n) => total + n, 0);
-  if (sum(head) <= sum(base)) return [];
-  return [...head]
-    .filter(([file, count]) => count > (base.get(file) ?? 0))
-    .map(([file, count]) => `${file} (${count})`);
-}
+/** A jscpd:ignore-start marker in a comment. */
+const MARKER_LINE = new RegExp(`(//|/\\*|^\\s*\\*).*${INLINE_MARKER}`);
 
 export function runClones(options: ClonesOptions): ClonesResult {
   const { cwd } = options;
@@ -190,10 +176,20 @@ export function runClones(options: ClonesOptions): ClonesResult {
       `This change copies code instead of reusing it. Fix: extract the shared code into one function or module and call it from both places (look for an existing implementation first), then run \`od-harness clones --base ${options.base}\` again. Editing code that was already duplicated also makes its clone new, because jscpd identifies a clone by its text: deduplicate it in this change. Exemption: generated or vendored code and fixtures are excluded through "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews; never with jscpd:ignore comments.`,
     );
   }
-  const markers = newMarkers(cwd, commit, ignore);
+  // Markers on the lines this change adds or edits (also markers moved from elsewhere), in the
+  // files jscpd scans.
+  const scanned = scriptPathspecs(ignore);
+  const markers = addedLinesMatching(cwd, changed, MARKER_LINE, scanned);
   if (markers.length > 0) {
     errors.push(
       `This change adds ${INLINE_MARKER} comments: ${markers.slice(0, 10).join(", ")}. They hide duplicated code from the gate without review. Fix: remove them and deduplicate the code. Exemption: exclude generated or vendored files through "clones": {"ignore": [...]} in ${HARNESS_CONFIG} (owner review).`,
+    );
+  }
+  // jscpd skips files that .gitignore or an .ignore file excludes, also tracked ones.
+  const hidden = changedIgnoredFiles(cwd, changed, scanned, [".ignore"]);
+  if (hidden.length > 0) {
+    errors.push(
+      `This change adds or edits tracked files that ignore rules exclude: ${hidden.slice(0, 10).join(", ")}${hidden.length > 10 ? ", …" : ""}. jscpd does not scan files that .gitignore or an .ignore file excludes, so the gate cannot see their clones. Fix: remove the rule that ignores them, or add a "!path" exception after it, so they are scanned. Exemption: generated or vendored code is excluded through "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews.`,
     );
   }
   if (errors.length > 0) errors.push(`See ${CLONES_DOCS}`);

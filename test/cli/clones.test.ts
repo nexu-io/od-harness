@@ -128,6 +128,65 @@ describe("od-harness clones", () => {
     );
   });
 
+  it("fails when the change moves existing jscpd:ignore comments around a new clone", () => {
+    repo.write("src/m.ts", "// jscpd:ignore-start\nexport const m = 1;\n// jscpd:ignore-end\n");
+    const base = setup();
+    repo.write("src/m.ts", "export const m = 1;\nexport const n = 2;\n");
+    repo.write(
+      "src/c.ts",
+      `// jscpd:ignore-start\nexport const c = 4;\n${block("third")}// jscpd:ignore-end\n`,
+    );
+    repo.commit("move the markers");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      /^This change adds jscpd:ignore-start comments: src\/c\.ts \(1\)\./,
+    );
+  });
+
+  it("leaves jscpd:ignore comments alone that the change does not touch", () => {
+    repo.write("src/m.ts", "// jscpd:ignore-start\nexport const m = 1;\n// jscpd:ignore-end\n");
+    const base = setup();
+    repo.write(
+      "src/m.ts",
+      "// jscpd:ignore-start\nexport const m = 1;\n// jscpd:ignore-end\nexport const n = 2;\n",
+    );
+    expect(runClones({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
+  });
+
+  it.each([
+    [".gitignore", "src/hidden.ts\n"],
+    ["src/.ignore", "hidden.ts\n"],
+  ])("fails on a tracked clone that %s excludes", (ignoreFile, rule) => {
+    const base = setup();
+    repo.write(ignoreFile, rule);
+    repo.write("src/hidden.ts", `export const h = 4;\n${block("third")}`);
+    repo.stage(ignoreFile);
+    repo.git("add", "-f", "src/hidden.ts");
+    repo.commit("hide a copy");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors).toContainEqual(
+      expect.stringMatching(
+        /^This change adds or edits tracked files that ignore rules exclude: src\/hidden\.ts\. jscpd does not scan .* Fix: remove the rule .* Exemption: .*"clones": \{"ignore"/,
+      ),
+    );
+  });
+
+  it("does not flag an ignored file that clones.ignore exempts", () => {
+    const base = setup();
+    repo.write(".gitignore", "src/templates/\n");
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({ clones: { ignore: ["src/templates/**"] } }),
+    );
+    repo.write("src/templates/game.ts", `export const g = 5;\n${block("fifth")}`);
+    repo.stage(".gitignore", ".harness/config.json");
+    repo.git("add", "-f", "src/templates/game.ts");
+    repo.commit("vendored template");
+    expect(runClones({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
+  });
+
   it("stops with a usage error when the base commit is missing (shallow clone)", () => {
     setup();
     expect(() =>
