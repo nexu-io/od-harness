@@ -71,4 +71,4 @@ knip and jscpd are `dependencies` of `@opendesignai/harness`, pinned exactly, no
 
 A repository that also runs knip itself can keep its own copy at any version; od-harness uses its own.
 
-oxc-parser is a dependency for the same reason, pinned to the version knip depends on (a test checks that they match): `clones` and `unused` read comments with it, so the JSDoc tags `unused` finds are the ones knip reads.
+oxc-parser is a dependency for the same reason, pinned to the version knip depends on (a test checks that they match): `unused` reads comments with it, so the JSDoc tags `unused` finds are the ones knip reads.

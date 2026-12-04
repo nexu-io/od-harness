@@ -10,7 +10,8 @@ catalog:
   tsdown: 0.23.8
   knip: 6.50.0
   jscpd: 5.4.3
-  # The version knip depends on (^0.160.0): clones and unused read comments with the parser knip uses.
+  # The version knip depends on (^0.160.0): unused reads comments with the parser knip uses. Upgrade
+  # it together with knip, to the version the new knip depends on (test/cli/unused.test.ts checks).
   oxc-parser: 0.160.0
   "@types/node": 26.6.11
   eslint: 10.16.0

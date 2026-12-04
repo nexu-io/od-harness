@@ -1,7 +1,8 @@
 // Ways a change can hide new code from `clones` and `unused` without owner review, found in the
 // files and lines it adds or edits (`changedLines`): inline markers the tool honours, JSDoc tags
-// knip never reports, and tracked files that ignore rules keep away from the tools. Markers and
-// tags count only in comments, as the parser knip uses reads them (`scriptComments`).
+// knip never reports, and tracked files that ignore rules keep away from the tools. Markers count
+// anywhere in a line's text, as jscpd reads them; tags only in comments, as the parser knip uses
+// reads them (`scriptComments`).
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { type Comment, parseSync } from "oxc-parser";
@@ -32,15 +33,34 @@ function read(cwd: string, file: string): string | null {
 }
 
 /**
+ * Added or edited lines that match `pattern`, in the files `pathspecs` selects, as
+ * "file (count)" per file. The whole text of a line counts: a comment, a string or code.
+ */
+export function addedLinesMatching(
+  cwd: string,
+  changed: ChangedLines,
+  pattern: RegExp,
+  pathspecs: string[],
+): string[] {
+  const found: string[] = [];
+  for (const file of listFiles(cwd, pathspecs)) {
+    const ranges = changed.get(file);
+    if (!ranges || ranges.length === 0) continue;
+    const lines = read(cwd, file)?.split("\n") ?? [];
+    const hits = lines.filter((text, i) => touches(ranges, i + 1, i + 1) && pattern.test(text));
+    if (hits.length > 0) found.push(`${file} (${hits.length})`);
+  }
+  return found;
+}
+
+/**
  * The comments of a JavaScript or TypeScript file as oxc-parser reads them, the parser and version
  * knip reads JSDoc tags with (`sourceType: "unambiguous"` and the language from the file name, as
  * knip parses): text in a string, a template literal, a regular expression or JSX text is not a
- * comment. `clean` is false when the parser reports a syntax error; comments after the error may
- * then be missing.
+ * comment. Like knip, this takes the comments the parser reports even after a syntax error.
  */
-function scriptComments(file: string, text: string): { comments: Comment[]; clean: boolean } {
-  const { comments, errors } = parseSync(file, text, { sourceType: "unambiguous" });
-  return { comments, clean: errors.length === 0 };
+function scriptComments(file: string, text: string): Comment[] {
+  return parseSync(file, text, { sourceType: "unambiguous" }).comments;
 }
 
 /** The offset at which each line of `text` starts (lines split at "\n", 0-based). */
@@ -60,52 +80,6 @@ function lineAt(starts: number[], offset: number): number {
     else high = mid - 1;
   }
   return low;
-}
-
-/**
- * The lines (1-based) of `file` on which a comment holds `marker`. A file the parser cannot read
- * without a syntax error is scanned line by line with `fallback` instead, which may also match text
- * in strings: such a file is checked no less than before.
- */
-function commentLinesWith(file: string, text: string, marker: string, fallback: RegExp): number[] {
-  const { comments, clean } = scriptComments(file, text);
-  if (!clean) {
-    return text.split("\n").flatMap((line, i) => (fallback.test(line) ? [i + 1] : []));
-  }
-  const starts = lineStarts(text);
-  const lines = new Set<number>();
-  for (const { start, end } of comments) {
-    const body = text.slice(start, end);
-    for (let at = body.indexOf(marker); at !== -1; at = body.indexOf(marker, at + 1)) {
-      lines.add(lineAt(starts, start + at) + 1);
-    }
-  }
-  return [...lines].sort((a, b) => a - b);
-}
-
-/**
- * Added or edited lines on which a comment holds `marker` (`commentLinesWith`), in the files
- * `pathspecs` selects, as "file (count)" per file.
- */
-export function addedCommentsWith(
-  cwd: string,
-  changed: ChangedLines,
-  marker: string,
-  fallback: RegExp,
-  pathspecs: string[],
-): string[] {
-  const found: string[] = [];
-  for (const file of listFiles(cwd, pathspecs)) {
-    const ranges = changed.get(file);
-    if (!ranges || ranges.length === 0) continue;
-    const text = read(cwd, file);
-    if (text === null) continue;
-    const hits = commentLinesWith(file, text, marker, fallback).filter((line) =>
-      touches(ranges, line, line),
-    );
-    if (hits.length > 0) found.push(`${file} (${hits.length})`);
-  }
-  return found;
 }
 
 /**
@@ -158,7 +132,7 @@ export function taggedDeclarations(text: string, file = "source.ts"): TaggedDecl
   const lines = text.split("\n");
   const starts = lineStarts(text);
   const found: TaggedDeclaration[] = [];
-  for (const comment of scriptComments(file, text).comments) {
+  for (const comment of scriptComments(file, text)) {
     if (comment.type !== "Block" || !text.startsWith("/**", comment.start)) continue;
     const i = lineAt(starts, comment.start);
     // The closing "*/": its line, and its column in that line.

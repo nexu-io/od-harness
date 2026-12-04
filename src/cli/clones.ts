@@ -2,18 +2,21 @@
 // tolerated; a clone this change adds fails. jscpd builds the comparison itself
 // (`--baseline-from-ref`: it scans the base commit with the same settings and identifies a clone by
 // the text of its two fragments, so a renamed file keeps its clones), so there is no baseline file.
-// A change also fails when it hides code from jscpd without review: jscpd:ignore markers on the
-// lines it adds or edits, or files it adds or edits that ignore rules exclude.
+// A change also fails when it hides code from jscpd without review: jscpd:ignore markers anywhere
+// in the text of the lines it adds or edits, or files it adds or edits that ignore rules exclude.
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runJscpd } from "jscpd";
 import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
 import { EnvironmentError, UsageError, changedLines, resolveRef } from "./git.ts";
-import { addedCommentsWith, changedIgnoredFiles, scriptPathspecs } from "./hiding.ts";
+import { addedLinesMatching, changedIgnoredFiles, scriptPathspecs } from "./hiding.ts";
 
 const CLONES_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/clones.md";
-const INLINE_MARKER = "jscpd:ignore-start";
+// The markers jscpd honours, built from parts: the gate reads the raw text of every line this
+// change adds, so a literal marker here would fail it like any other.
+const START_MARKER = ["jscpd", "ignore-start"].join(":");
+const END_MARKER = ["jscpd", "ignore-end"].join(":");
 
 /**
  * jscpd settings: formats and thresholds of the maintainability report openmotion and opengame ran
@@ -82,10 +85,10 @@ function readReport(file: string, failure: string): Report {
 }
 
 /**
- * A line that looks like a comment holding the start marker (INLINE_MARKER): the check for a file
- * the parser cannot read without a syntax error (`commentLinesWith`). Elsewhere only comments count.
+ * A line that holds either marker. jscpd finds them in the raw text of a file, in a comment, a
+ * string, a template literal, a regular expression, JSX text or code alike, so every place counts.
  */
-const MARKER_LINE = new RegExp(`(//|/\\*|^\\s*\\*).*${INLINE_MARKER}`);
+const MARKER = new RegExp(`${START_MARKER}|${END_MARKER}`);
 
 export function runClones(options: ClonesOptions): ClonesResult {
   const { cwd } = options;
@@ -156,16 +159,16 @@ export function runClones(options: ClonesOptions): ClonesResult {
             `  ${where(clone.firstFile)} duplicates ${where(clone.secondFile)} (${clone.lines} lines)`,
         ),
       ...(added.length > 50 ? [`  … and ${added.length - 50} more`] : []),
-      `This change copies code instead of reusing it. Fix: extract the shared code into one function or module and call it from both places (look for an existing implementation first), then run \`od-harness clones --base ${options.base}\` again. Editing code that was already duplicated also makes its clone new, because jscpd identifies a clone by its text: deduplicate it in this change. Exemption: code the gate does not check (tests, fixtures, generated or vendored code) is listed in "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews; od-harness ignores nothing else. Never use jscpd:ignore comments.`,
+      `This change copies code instead of reusing it. Fix: extract the shared code into one function or module and call it from both places (look for an existing implementation first), then run \`od-harness clones --base ${options.base}\` again. Editing code that was already duplicated also makes its clone new, because jscpd identifies a clone by its text: deduplicate it in this change. Exemption: code the gate does not check (tests, fixtures, generated or vendored code) is listed in "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews; od-harness ignores nothing else. Never use jscpd:ignore markers.`,
     );
   }
-  // Markers in comments on the lines this change adds or edits (also markers moved from
-  // elsewhere), in the files jscpd scans. A marker in a string is text, not a marker.
+  // Markers on the lines this change adds or edits (also markers moved from elsewhere), in the
+  // files jscpd scans.
   const scanned = scriptPathspecs(ignore);
-  const markers = addedCommentsWith(cwd, changed, INLINE_MARKER, MARKER_LINE, scanned);
+  const markers = addedLinesMatching(cwd, changed, MARKER, scanned);
   if (markers.length > 0) {
     errors.push(
-      `This change adds ${INLINE_MARKER} comments: ${markers.slice(0, 10).join(", ")}. They hide duplicated code from the gate without review. Fix: remove them and deduplicate the code. Exemption: exclude generated or vendored files through "clones": {"ignore": [...]} in ${HARNESS_CONFIG} (owner review).`,
+      `This change adds jscpd:ignore markers (${START_MARKER} or ${END_MARKER}): ${markers.slice(0, 10).join(", ")}. jscpd honours the marker text anywhere in a file, in a comment, a string or code, so it hides duplicated code from the gate without review. Fix: remove the marker text and deduplicate the code. Exemption: exclude generated or vendored files through "clones": {"ignore": [...]} in ${HARNESS_CONFIG} (owner review).`,
     );
   }
   // jscpd skips files that .gitignore or an .ignore file excludes, also tracked ones.

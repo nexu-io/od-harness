@@ -175,7 +175,7 @@ describe("od-harness clones", () => {
     expect(Object.keys(JSCPD_SETTINGS).sort()).toEqual(["format", "minLines", "minTokens", "mode"]);
   });
 
-  it("fails when the change adds jscpd:ignore comments", () => {
+  it("fails when the change adds jscpd:ignore markers in comments", () => {
     const base = setup();
     repo.write(
       "src/c.ts",
@@ -183,12 +183,14 @@ describe("od-harness clones", () => {
     );
     const result = runClones({ cwd: repo.dir, base });
     expect(result.ok).toBe(false);
+    // jscpd honours the markers, so the copy itself is not reported: only the markers fail.
     expect(result.errors[0]).toMatch(
-      /^This change adds jscpd:ignore-start comments: src\/c\.ts \(1\)\./,
+      /^This change adds jscpd:ignore markers \(jscpd:ignore-start or jscpd:ignore-end\): src\/c\.ts \(2\)\. jscpd honours the marker text anywhere in a file, in a comment, a string or code, .* Fix: remove the marker text and deduplicate the code\. Exemption: .*"clones": \{"ignore"/,
     );
+    expect(result.errors.join("\n")).not.toMatch(/duplicated fragment/);
   });
 
-  it("fails when the change moves existing jscpd:ignore comments around a new clone", () => {
+  it("fails when the change moves existing jscpd:ignore markers around a new clone", () => {
     repo.write("src/m.ts", "// jscpd:ignore-start\nexport const m = 1;\n// jscpd:ignore-end\n");
     const base = setup();
     repo.write("src/m.ts", "export const m = 1;\nexport const n = 2;\n");
@@ -200,33 +202,78 @@ describe("od-harness clones", () => {
     const result = runClones({ cwd: repo.dir, base });
     expect(result.ok).toBe(false);
     expect(result.errors[0]).toMatch(
-      /^This change adds jscpd:ignore-start comments: src\/c\.ts \(1\)\./,
+      /^This change adds jscpd:ignore markers .*: src\/c\.ts \(2\)\./,
     );
   });
 
-  it("does not take a marker in a string for a comment", () => {
+  it("fails on a marker in a string, a template literal or JSX: jscpd honours it there too", () => {
     const base = setup();
     repo.write(
       "src/m.ts",
       'export const start = "// jscpd:ignore-start";\nexport const end = `/* jscpd:ignore-start */`;\n',
     );
-    // Read by its file name: as TypeScript, the JSX would be a syntax error.
     repo.write("src/view.tsx", 'export const view = <p>{"// jscpd:ignore-start"}</p>;\n');
-    expect(runClones({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      /^This change adds jscpd:ignore markers .*: src\/m\.ts \(2\), src\/view\.tsx \(1\)\./,
+    );
   });
 
-  it("checks every line of a file the parser cannot read", () => {
+  it.each([
+    [
+      "a string",
+      'export const s0 = "jscpd:ignore-start";',
+      'export const s1 = "jscpd:ignore-end";',
+    ],
+    [
+      "a regular expression",
+      "export const r0 = /jscpd:ignore-start/;",
+      "export const r1 = /jscpd:ignore-end/;",
+    ],
+    ["a labelled statement", "jscpd:ignore-start;", "jscpd:ignore-end;"],
+  ])("fails on markers without comment syntax around a new clone, in %s", (_, start, end) => {
     const base = setup();
-    // A syntax error: the parser may then miss comments, so a line that looks like one counts.
+    repo.write(
+      "src/c.ts",
+      `const ignore = 1, start = 2, end = 3;\n${start}\n${block("third")}${end}\n`,
+    );
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    // jscpd hides the copy: the markers are what fails.
+    expect(result.errors.join("\n")).not.toMatch(/duplicated fragment/);
+    expect(result.errors[0]).toMatch(
+      /^This change adds jscpd:ignore markers .*: src\/c\.ts \(2\)\./,
+    );
+  });
+
+  it("fails when the change only adds the end marker after an unpaired start in the base", () => {
+    repo.write("src/c.ts", "// jscpd:ignore-start\nexport const c = 4;\n");
+    const base = setup();
+    repo.write(
+      "src/c.ts",
+      `// jscpd:ignore-start\nexport const c = 4;\n${block("third")}// jscpd:ignore-end\n`,
+    );
+    repo.commit("close the old marker around a copy");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors.join("\n")).not.toMatch(/duplicated fragment/);
+    expect(result.errors[0]).toMatch(
+      /^This change adds jscpd:ignore markers .*: src\/c\.ts \(1\)\./,
+    );
+  });
+
+  it("checks a file with a syntax error by its text as well", () => {
+    const base = setup();
     repo.write("src/m.ts", "export const m = ;\n// jscpd:ignore-start\nexport const n = 2;\n");
     const result = runClones({ cwd: repo.dir, base });
     expect(result.ok).toBe(false);
     expect(result.errors[0]).toMatch(
-      /^This change adds jscpd:ignore-start comments: src\/m\.ts \(1\)\./,
+      /^This change adds jscpd:ignore markers .*: src\/m\.ts \(1\)\./,
     );
   });
 
-  it("leaves jscpd:ignore comments alone that the change does not touch", () => {
+  it("leaves jscpd:ignore markers alone that the change does not touch", () => {
     repo.write("src/m.ts", "// jscpd:ignore-start\nexport const m = 1;\n// jscpd:ignore-end\n");
     const base = setup();
     repo.write(
