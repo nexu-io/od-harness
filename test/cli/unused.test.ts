@@ -1,5 +1,5 @@
 // od-harness unused runs the knip version od-harness depends on, in throwaway repositories.
-import { existsSync } from "node:fs";
+import { cpSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { taggedDeclarations } from "../../src/cli/hiding.ts";
@@ -181,6 +181,114 @@ describe("od-harness unused", () => {
     const result = runUnused({ cwd: repo.dir, base });
     expect(result).toMatchObject({ ok: true, errors: [] });
     expect(result.summary).toMatch(/^2 findings, 0 new/);
+  });
+
+  describe("a change that removes a package a configuration file of the base imports", () => {
+    // U8 of the review: knip loads vite.config.ts at the base, which imports fake-plugin; the
+    // change drops the plugin, so the working tree's node_modules no longer has it.
+    const pkg = (name: string, extra = ""): void =>
+      repo.write(
+        `node_modules/${name}/package.json`,
+        `{"name":"${name}","version":"1.0.0","type":"module","main":"index.js"${extra}}`,
+      );
+    function setupPlugin(): string {
+      repo.write(".gitignore", "node_modules/\n");
+      pkg("vite");
+      repo.write("node_modules/vite/index.js", "export const defineConfig = (c) => c;\n");
+      pkg("fake-plugin");
+      repo.write("node_modules/fake-plugin/index.js", 'export default () => ({ name: "fake" });\n');
+      repo.write(
+        "package.json",
+        JSON.stringify({
+          name: "app",
+          private: true,
+          type: "module",
+          main: "src/index.ts",
+          devDependencies: { vite: "1.0.0", "fake-plugin": "1.0.0" },
+        }),
+      );
+      repo.write(
+        "vite.config.ts",
+        'import { defineConfig } from "vite";\nimport fake from "fake-plugin";\nexport default defineConfig({ plugins: [fake()] });\n',
+      );
+      repo.write("src/index.ts", "console.log(1);\n");
+      const base = repo.commit("base");
+      repo.write(
+        "package.json",
+        JSON.stringify({
+          name: "app",
+          private: true,
+          type: "module",
+          main: "src/index.ts",
+          devDependencies: { vite: "1.0.0" },
+        }),
+      );
+      repo.write(
+        "vite.config.ts",
+        'import { defineConfig } from "vite";\nexport default defineConfig({});\n',
+      );
+      rmSync(path.join(repo.dir, "node_modules/fake-plugin"), { recursive: true });
+      repo.commit("drop the plugin");
+      return base;
+    }
+
+    it("installs the base's own dependencies and analyses it again", () => {
+      const base = setupPlugin();
+      const calls: string[] = [];
+      const result = runUnused({
+        cwd: repo.dir,
+        base,
+        installBaseDependencies: (dir) => {
+          calls.push(dir);
+          // What `npm ci` in the checkout would install: the base's packages, plugin included.
+          for (const name of ["vite", "fake-plugin"]) {
+            cpSync(path.join(repo.dir, "node_modules/vite"), path.join(dir, "node_modules", name), {
+              recursive: true,
+            });
+          }
+          writeFileSync(
+            path.join(dir, "node_modules/fake-plugin/index.js"),
+            "export default () => ({});\n",
+          );
+          return "stub install";
+        },
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatch(/od-harness-base-/);
+      expect(result).toMatchObject({ ok: true, errors: [] });
+      expect(result.notes.join("\n")).toMatch(
+        /knip cannot load the tool configuration of .* with this change's dependencies; installed its own dependencies \(`stub install`\) and analysed it again\./,
+      );
+      // The install went into the checkout, not through a link into this node_modules.
+      expect(existsSync(path.join(repo.dir, "node_modules/fake-plugin"))).toBe(false);
+      expect(existsSync(path.join(repo.dir, "node_modules/vite/index.js"))).toBe(true);
+    });
+
+    it("says what failed when the base still cannot be analysed", () => {
+      const base = setupPlugin();
+      let calls = 0;
+      const run = (): unknown =>
+        runUnused({
+          cwd: repo.dir,
+          base,
+          installBaseDependencies: () => {
+            calls++;
+            return "stub install";
+          },
+        });
+      expect(run).toThrow(
+        /knip cannot load the tool configuration of .* with this change's dependencies \(knip said: .*fake-plugin.*\), nor with its own dependencies \(`stub install` in its checkout\)/s,
+      );
+      expect(run).not.toThrow(/install the dependencies first/);
+      expect(calls).toBe(2);
+    });
+
+    it("says so when the base has no lockfile to install from", () => {
+      const base = setupPlugin();
+      expect(() => runUnused({ cwd: repo.dir, base })).toThrow(
+        /with this change's dependencies \(knip said: .*\), and the dependencies of .* could not be installed in its checkout: it has no package-lock\.json or pnpm-lock\.yaml/s,
+      );
+    });
   });
 
   it("stops with an environment error when knip fails", () => {

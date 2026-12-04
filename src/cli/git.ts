@@ -1,8 +1,4 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { childEnv } from "./child-env.ts";
 
 export class UsageError extends Error {
   override name = "UsageError";
@@ -158,51 +154,6 @@ export function pairsAsRename(cwd: string, commit: string, from: string, to: str
     if (status.startsWith("R") && source === from && target === to) return true;
   }
   return false;
-}
-
-export interface Checkout {
-  /** The directory that corresponds to `cwd` in the checked-out commit. */
-  dir: string;
-  /** The repository root of the checkout. */
-  root: string;
-  /** The repository root of the working tree. */
-  top: string;
-  cleanup(): void;
-}
-
-/**
- * Check `commit` out into a temporary directory without touching the repository: a temporary
- * index file is filled from the commit and written out with `checkout-index`. No hooks run and
- * Git LFS objects stay pointers.
- */
-export function checkoutCommit(cwd: string, commit: string): Checkout {
-  const top = git(cwd, ["rev-parse", "--show-toplevel"]).trim();
-  const prefix = git(cwd, ["rev-parse", "--show-prefix"]).trim();
-  const temp = mkdtempSync(path.join(tmpdir(), "od-harness-base-"));
-  const root = path.join(temp, "tree");
-  const env = childEnv({ GIT_INDEX_FILE: path.join(temp, "index"), GIT_LFS_SKIP_SMUDGE: "1" });
-  const cleanup = (): void => rmSync(temp, { recursive: true, force: true });
-  try {
-    execFileSync("git", ["read-tree", commit], { cwd: top, env, stdio: "pipe" });
-    execFileSync("git", ["checkout-index", "--all", "--force", `--prefix=${root}/`], {
-      cwd: top,
-      env,
-      stdio: "pipe",
-    });
-  } catch (error) {
-    cleanup();
-    throw error;
-  }
-  return { dir: path.join(root, prefix), root, top, cleanup };
-}
-
-/** Directories (repository-relative, "" for the root) that hold a tracked package.json. */
-export function packageDirs(top: string): string[] {
-  return git(top, ["ls-files", "-z", "--", ":(glob)**/package.json"])
-    .split("\0")
-    .filter(Boolean)
-    .map((file) => path.posix.dirname(file))
-    .map((dir) => (dir === "." ? "" : dir));
 }
 
 const C_ESCAPES: Record<string, number> = {

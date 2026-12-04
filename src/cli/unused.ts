@@ -6,27 +6,18 @@
 // an export from knip fail when this change adds them or puts an export under one, and so do
 // tracked files it adds or edits that .gitignore keeps away from knip.
 import { spawnSync } from "node:child_process";
-import {
-  copyFileSync,
-  existsSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import {
   type Checkout,
-  EnvironmentError,
-  UsageError,
-  changedLines,
+  type InstallDependencies,
   checkoutCommit,
-  packageDirs,
-  renamesSince,
-  resolveRef,
-} from "./git.ts";
+  installFromLockfile,
+  linkNodeModules,
+  unlinkNodeModules,
+} from "./checkout.ts";
+import { EnvironmentError, UsageError, changedLines, renamesSince, resolveRef } from "./git.ts";
 import { changedIgnoredFiles, hidingTags, scriptPathspecs } from "./hiding.ts";
 
 const UNUSED_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/unused.md";
@@ -59,6 +50,8 @@ export interface Finding {
 export interface UnusedOptions {
   cwd: string;
   base: string;
+  /** Installs the base's own dependencies when knip fails on it; tests replace it. */
+  installBaseDependencies?: InstallDependencies;
 }
 
 export interface UnusedResult {
@@ -93,6 +86,18 @@ function knipBin(): string {
   }
 }
 
+/** knip exited with an error: it could not load the project (its configuration, a plugin's file). */
+class KnipFailed extends Error {
+  override name = "KnipFailed";
+  exit: string;
+  output: string;
+  constructor(exit: string, output: string) {
+    super(`knip exited with ${exit}: ${output}`);
+    this.exit = exit;
+    this.output = output;
+  }
+}
+
 function runKnip(dir: string, label: string): Finding[] {
   const result = spawnSync(
     process.execPath,
@@ -114,11 +119,7 @@ function runKnip(dir: string, label: string): Finding[] {
   );
   if (result.error) throw result.error;
   const output = (result.stderr.trim() || result.stdout.trim()).slice(-2000);
-  if (result.status !== 0) {
-    throw new EnvironmentError(
-      `knip failed on ${label} (exit ${result.status ?? result.signal}). It loads the repository's tool configurations (vite.config.ts, …), so install the dependencies first. knip said: ${output}`,
-    );
-  }
+  if (result.status !== 0) throw new KnipFailed(String(result.status ?? result.signal), output);
   let rows: KnipRow[];
   try {
     rows = (JSON.parse(result.stdout) as { issues: KnipRow[] }).issues;
@@ -152,20 +153,6 @@ function runKnip(dir: string, label: string): Finding[] {
 
 function line(item: KnipItem): { line?: number } {
   return item.line === undefined ? {} : { line: item.line };
-}
-
-/**
- * The base checkout resolves packages through the working tree's node_modules (CI installs only
- * the head): every directory with a package.json gets a link to its installed node_modules.
- */
-function linkNodeModules(checkout: Checkout): void {
-  for (const dir of packageDirs(checkout.top)) {
-    const installed = path.join(checkout.top, dir, "node_modules");
-    const target = path.join(checkout.root, dir, "node_modules");
-    if (!existsSync(installed) || !statSync(installed).isDirectory()) continue;
-    if (!existsSync(path.dirname(target)) || existsSync(target)) continue;
-    symlinkSync(installed, target, "junction");
-  }
 }
 
 /**
@@ -238,6 +225,48 @@ function describe(finding: Finding): string {
   return `${at} ${finding.field ?? "dependencies"} ${finding.name}`;
 }
 
+/**
+ * knip on the base checkout. It first runs with the working tree's node_modules (what CI
+ * installed for this change). When that fails, typically because the change removed a package
+ * that a tool configuration of the base imports, the base's own dependencies are installed from
+ * its lockfile in the checkout, and knip runs once more.
+ */
+function analyseBase(
+  checkout: Checkout,
+  at: string,
+  install: InstallDependencies,
+  notes: string[],
+): Finding[] {
+  const links = linkNodeModules(checkout);
+  let first: KnipFailed;
+  try {
+    return runKnip(checkout.dir, at);
+  } catch (error) {
+    if (!(error instanceof KnipFailed)) throw error;
+    first = error;
+  }
+  // Never install into the links: they point at the working tree's node_modules.
+  unlinkNodeModules(links);
+  const cannot = `knip cannot load the tool configuration of ${at} with this change's dependencies`;
+  let ran: string;
+  try {
+    ran = install(checkout.dir, checkout.root);
+  } catch (error) {
+    throw new EnvironmentError(
+      `${cannot} (knip said: ${first.output}), and the dependencies of ${at} could not be installed in its checkout: ${(error as Error).message}. Fix: if the change removed a package that a configuration file of ${at} imports, check that ${at} has a committed lockfile and that its dependencies install; otherwise fix the configuration knip names. See ${UNUSED_DOCS}`,
+    );
+  }
+  notes.push(`${cannot}; installed its own dependencies (\`${ran}\`) and analysed it again.`);
+  try {
+    return runKnip(checkout.dir, at);
+  } catch (error) {
+    if (!(error instanceof KnipFailed)) throw error;
+    throw new EnvironmentError(
+      `${cannot} (knip said: ${first.output}), nor with its own dependencies (\`${ran}\` in its checkout): knip said: ${error.output}. This change's knip configuration is applied to ${at} too, so a configuration ${at} cannot satisfy fails there. Fix: make the configuration change in a change of its own and merge it first, or fix the file knip names. See ${UNUSED_DOCS}`,
+    );
+  }
+}
+
 export function runUnused(options: UnusedOptions): UnusedResult {
   const { cwd } = options;
   if (!options.base) throw new UsageError("missing --base <ref>");
@@ -249,14 +278,26 @@ export function runUnused(options: UnusedOptions): UnusedResult {
     );
   }
   const notes: string[] = [];
-  const head = runKnip(cwd, "the working tree");
+  let head: Finding[];
+  try {
+    head = runKnip(cwd, "the working tree");
+  } catch (error) {
+    if (!(error instanceof KnipFailed)) throw error;
+    throw new EnvironmentError(
+      `knip failed on the working tree (exit ${error.exit}). It loads the repository's tool configurations (vite.config.ts, …), so install the dependencies first. knip said: ${error.output}`,
+    );
+  }
   let base: Finding[] = [];
   const checkout = checkoutCommit(cwd, commit);
   try {
     if (existsSync(path.join(checkout.dir, "package.json"))) {
-      linkNodeModules(checkout);
       applyWorkingConfig(cwd, checkout.dir);
-      base = runKnip(checkout.dir, at);
+      base = analyseBase(
+        checkout,
+        at,
+        options.installBaseDependencies ?? installFromLockfile,
+        notes,
+      );
     } else {
       notes.push(`${at} has no package.json here; every finding counts as new.`);
     }
