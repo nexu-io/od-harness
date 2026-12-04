@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { taggedDeclarations } from "../../src/cli/hiding.ts";
 import { type Finding, addedFindings, followRenames, runUnused } from "../../src/cli/unused.ts";
 import { createRepo, type TempRepo } from "./repo.ts";
 
@@ -57,6 +58,35 @@ describe("od-harness unused", () => {
       ),
       expect.stringMatching(/the 3 that .* already has are tolerated.*docs\/unused\.md$/),
     ]);
+    // JSDoc tags are no exemption: they hide an export without review.
+    expect(result.errors.join("\n")).not.toMatch(/@public|@beta|@alias/);
+  });
+
+  it.each(["@public", "@beta", "@alias"])(
+    "fails on a new export tagged %s, which knip does not report",
+    (tag) => {
+      const base = setup();
+      repo.write(
+        "src/lib/a.ts",
+        `export const used = 1;\nexport const stale = 2;\n/** ${tag} */\nexport const brandNew = 3;\n`,
+      );
+      repo.commit("tagged export");
+      const result = runUnused({ cwd: repo.dir, base });
+      expect(result.ok).toBe(false);
+      expect(result.errors[0]).toBe(
+        `This change adds JSDoc tags that hide exports from knip, or exports under such a tag: src/lib/a.ts:3 (${tag}). knip never reports an export tagged @public, @beta or @alias, so the tag takes it out of this gate without review. Fix: remove the tag; delete the export if nothing imports it, or import it where it is used. Exemption: an export used where knip cannot see it goes into the knip configuration ("entry", "ignore", "ignoreExportsUsedInFile"), which the owner reviews.`,
+      );
+    },
+  );
+
+  it("fails on a new export placed under an existing tag, and leaves untouched tags alone", () => {
+    repo.write("src/api.ts", "/**\n * Published.\n * @public\n */\nexport const api = 1;\n");
+    const base = setup();
+    repo.write("src/lib/a.ts", "export const used = 1;\nexport const stale = 2;\nconst x = 1;\n");
+    expect(runUnused({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
+    repo.write("src/api.ts", "/**\n * Published.\n * @public\n */\nexport const brandNew = 1;\n");
+    const errors = runUnused({ cwd: repo.dir, base }).errors.join("\n");
+    expect(errors).toMatch(/or exports under such a tag: src\/api\.ts:1 \(@public\)\./);
   });
 
   it("fails on a new unused file and a new unused dependency", () => {
@@ -150,6 +180,35 @@ describe("od-harness unused", () => {
     expect(() => runUnused({ cwd: repo.dir, base: "no-such-ref" })).toThrow(
       /cannot resolve base ref/,
     );
+  });
+});
+
+describe("taggedDeclarations", () => {
+  it("spans the comment and the declaration it documents", () => {
+    const text = [
+      "/** @public */ export const sameLine = 1;", // 1
+      "/**", // 2
+      " * Docs.", // 3
+      " * @beta", // 4
+      " */", // 5
+      "", // 6
+      "// a line comment", // 7
+      "export function later() {}", // 8
+      "/** @alias */", // 9
+      "export {", // 10
+      "  a,", // 11
+      "  b,", // 12
+      "};", // 13
+      "/** @internal */", // 14
+      "export const notHiding = 1;", // 15
+      "/** see the @publicApi docs */", // 16
+      "export const alsoNot = 1;", // 17
+    ].join("\n");
+    expect(taggedDeclarations(text)).toEqual([
+      { tag: "@public", start: 1, end: 1 },
+      { tag: "@beta", start: 2, end: 8 },
+      { tag: "@alias", start: 9, end: 13 },
+    ]);
   });
 });
 

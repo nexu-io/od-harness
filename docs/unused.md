@@ -6,7 +6,7 @@ No new unused files, exports or dependencies. `od-harness unused --base <ref>` r
 od-harness unused --base <ref>
 ```
 
-Exit codes: 0 nothing new, 1 new findings, 2 usage or environment error (an unknown ref, no `package.json`, knip failed or printed no report).
+Exit codes: 0 nothing new, 1 new findings (or a new tag that hides an export, below), 2 usage or environment error (an unknown ref, no `package.json`, knip failed or printed no report).
 
 ## What counts
 
@@ -21,6 +21,15 @@ Unused types, enum members, unlisted or unresolved imports and duplicate exports
 A finding is identified by its type, its file (relative to the directory od-harness runs in) and its name; line numbers do not matter. A finding is new when the working tree has it more often than the base. Before comparing, every base finding of a file that git sees as renamed (`git diff --find-renames <base>`) moves to the new path, so moving a file or a directory keeps its findings. Locally, stage a move (`git mv` or `git add`) so that git sees it.
 
 New findings are also those a change causes elsewhere: deleting the last import of an export makes that export a new unused export.
+
+### Tags that hide exports
+
+knip never reports an export whose JSDoc comment has `@public`, `@beta` or `@alias` (knip's `isAlwaysIgnored`; no option turns it off). Such a tag would take a new export out of this gate without review, so `od-harness unused` fails when the change adds or edits, in a JavaScript or TypeScript file:
+
+- a JSDoc comment (`/** … */`) with one of these tags, or
+- the declaration such a comment documents: the next line that is not blank or a line comment, up to the closing brace of a multi-line `export { … }` list. This catches a new export put under an existing tag.
+
+Tagged exports the change does not touch are left alone. Other tags do not hide an export in od-harness's run (knip 6.50.0: `@internal` outside production mode, `@knipignore`, `@lintignore`); a `tags` entry in the knip configuration that excludes a tag is an exemption like any other, reviewed by the owner.
 
 ## Configuration
 
@@ -39,7 +48,8 @@ The base commit is written to a temporary directory with a temporary git index (
 The report lists the new findings per type, with a fix and the exemption for each:
 
 - **Unused file**: import it where it is needed, or delete it. A file that runs on its own (a script, a worker, a configuration) is an entry point: add it to `entry` in the knip configuration (owner review).
-- **Unused export**: delete the export, or the code, if nothing needs it, or import it where it is meant to be used. Do not export code for later. An export used where knip cannot see it goes into the knip configuration (`entry`, `ignore`, `ignoreExportsUsedInFile`), reviewed by the owner. The JSDoc tags `@public`, `@beta` and `@alias` also hide an export from knip; they are for published APIs only, and reviewers reject them elsewhere.
+- **Unused export**: delete the export, or the code, if nothing needs it, or import it where it is meant to be used. Do not export code for later. An export used where knip cannot see it goes into the knip configuration (`entry`, `ignore`, `ignoreExportsUsedInFile`), reviewed by the owner.
+- **Tag that hides an export** (`@public`, `@beta`, `@alias`): remove the tag, then treat the export as above. These tags are not an exemption; the knip configuration is.
 - **Unused dependency**: remove it from `package.json` and the lockfile, or import it. A dependency used where knip cannot see it goes into `ignoreDependencies` (owner review).
 
 ## Why knip is a dependency of od-harness
