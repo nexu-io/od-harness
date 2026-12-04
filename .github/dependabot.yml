@@ -1,0 +1,15 @@
+# Keeps the commit SHAs that workflows pin GitHub Actions to (version in the trailing comment)
+# current. Only GitHub Actions: npm dependencies are pinned exactly through the pnpm catalog and
+# upgraded by hand (Oxlint in a change of its own, see AGENTS.md).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # A release has to be a week old before it is proposed.
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
