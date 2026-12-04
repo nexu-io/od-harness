@@ -4,12 +4,23 @@
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
 import type { TSESTree } from "@typescript-eslint/types";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
-import { compileRegExp, someNode, unwrap } from "../utils/ast.ts";
+import {
+  compileRegExp,
+  definitionOf,
+  findVariable,
+  propertyName,
+  someNode,
+  staticString,
+  unwrap,
+} from "../utils/ast.ts";
 
 const RULE = "no-locale-branch";
 const DEFAULT_ALIAS_PATTERN = "^is(Zh|Chinese|Cn|CN|En|English)$";
 const PREDICATE_METHODS = new Set(["startsWith", "endsWith", "includes"]);
 const EQ_OPS = new Set(["===", "!==", "==", "!="]);
+/** Names written as constants: `DEFAULT_LOCALE`, and enum-like objects such as `Locale.ZhCN`. */
+const CONSTANT_NAME = /^[A-Z][A-Z0-9_]*$/;
+const TYPE_NAME = /^[A-Z]/;
 
 interface Options {
   trackAliases?: boolean;
@@ -60,46 +71,97 @@ export const noLocaleBranch: RuleModule = {
       "aliasPattern",
     );
     const visitorKeys = context.sourceCode.visitorKeys;
-    const aliases = new Set<string>();
+    /** Declarators of variables that hold a locale test (`const zh = locale.startsWith("zh")`). */
+    const aliases = new Set<Node>();
     const candidates: [Node, Node[]][] = [];
+
+    /** A reference to a tracked alias in scope (a same-named variable elsewhere is not one). */
+    function isAlias(node: Node): boolean {
+      if (aliases.size === 0) return false;
+      const def = definitionOf(context, node);
+      return def !== undefined && aliases.has(def.node);
+    }
 
     function mentionsLocale(node: Node): boolean {
       return someNode(
         node,
         visitorKeys,
         (n) =>
-          n.type === "Identifier" &&
-          (n.name === "locale" || aliasRe.test(n.name) || aliases.has(n.name)),
+          n.type === "Identifier" && (n.name === "locale" || aliasRe.test(n.name) || isAlias(n)),
       );
     }
 
+    /**
+     * A fixed value to compare the locale with: a literal, a static template, a constant name
+     * (`DEFAULT_LOCALE`, `Locale.ZhCN`) or a same-file `const` bound to a string.
+     */
+    function isFixed(input: Node): boolean {
+      const node = unwrap(input);
+      if (!node) return false;
+      if (node.type === "Literal" || staticString(node) !== null) return true;
+      if (node.type === "MemberExpression") {
+        const object = unwrap(node.object);
+        return (
+          object?.type === "Identifier" &&
+          TYPE_NAME.test(object.name) &&
+          propertyName(node) !== null
+        );
+      }
+      if (node.type !== "Identifier") return false;
+      if (CONSTANT_NAME.test(node.name)) return true;
+      const def = findVariable(context, node, node.name)?.defs[0];
+      if (def?.node.type !== "VariableDeclarator") return false;
+      const declaration = def.node.parent;
+      return (
+        declaration?.type === "VariableDeclaration" &&
+        declaration.kind === "const" &&
+        staticString(def.node.init) !== null
+      );
+    }
+
+    /**
+     * `locale === "zh-CN"` picks a language; `next === locale` and `value !== locale` only ask
+     * whether two values are the same locale, whatever it is, so they do not count.
+     */
+    function comparesWithFixed(node: TSESTree.BinaryExpression): boolean {
+      const left = node.left as Node;
+      const leftMentions = mentionsLocale(left);
+      const rightMentions = mentionsLocale(node.right);
+      if (leftMentions === rightMentions) return false;
+      return isFixed(leftMentions ? node.right : left);
+    }
+
     // `!`, `&&`, `||`, parentheses and TS wrappers are looked through. A bare mention such as
-    // `/re/.test(locale)` does not count: only comparisons and startsWith/endsWith/includes.
+    // `/re/.test(locale)` does not count: only comparisons with a fixed value and
+    // startsWith/endsWith/includes.
     function isLocaleTest(input: Node | null | undefined): boolean {
       const node = unwrap(input);
       if (!node) return false;
-      if (node.type === "Identifier") return aliasRe.test(node.name) || aliases.has(node.name);
+      if (node.type === "Identifier") {
+        return aliasRe.test(node.name) || isAlias(node);
+      }
       if (node.type === "UnaryExpression" && node.operator === "!") {
         return isLocaleTest(node.argument);
       }
       if (node.type === "LogicalExpression") {
         return isLocaleTest(node.left) || isLocaleTest(node.right);
       }
+      if (node.type === "BinaryExpression") {
+        return EQ_OPS.has(node.operator) && comparesWithFixed(node);
+      }
       const shaped =
-        (node.type === "BinaryExpression" && EQ_OPS.has(node.operator)) ||
-        (node.type === "CallExpression" &&
-          node.callee.type === "MemberExpression" &&
-          !node.callee.computed &&
-          node.callee.property.type === "Identifier" &&
-          PREDICATE_METHODS.has(node.callee.property.name));
+        node.type === "CallExpression" &&
+        node.callee.type === "MemberExpression" &&
+        !node.callee.computed &&
+        node.callee.property.type === "Identifier" &&
+        PREDICATE_METHODS.has(node.callee.property.name);
       return shaped && mentionsLocale(node);
     }
 
+    const declarators: TSESTree.VariableDeclarator[] = [];
     return {
       VariableDeclarator(node: TSESTree.VariableDeclarator) {
-        if (trackAliases && node.id.type === "Identifier" && isLocaleTest(node.init)) {
-          aliases.add(node.id.name);
-        }
+        if (trackAliases && node.id.type === "Identifier" && node.init) declarators.push(node);
       },
       ConditionalExpression(node: TSESTree.ConditionalExpression) {
         candidates.push([node, [node.consequent, node.alternate]]);
@@ -109,7 +171,16 @@ export const noLocaleBranch: RuleModule = {
         if (node.alternate) branches.push(node.alternate);
         candidates.push([node, branches]);
       },
+      // Aliases may build on each other in any order: collect them until nothing changes.
       "Program:exit"() {
+        for (let grew = true; grew;) {
+          grew = false;
+          for (const node of declarators) {
+            if (aliases.has(node) || !isLocaleTest(node.init)) continue;
+            aliases.add(node);
+            grew = true;
+          }
+        }
         for (const [node, branches] of candidates) {
           const test = (node as { test: Node }).test;
           if (!isLocaleTest(test)) continue;

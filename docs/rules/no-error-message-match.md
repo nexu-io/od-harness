@@ -20,10 +20,16 @@ An expression holds error message text when it is:
 - a `.message` member (`err.message`, `error?.message`);
 - an identifier matching `identifierPattern` (default, case-insensitive: `msg`, `errMsg`, `errorMessage`, `errText`, `errorText`, …);
 - `String(e)` where `e` matches `errorPattern` (default `e`, `err`, `error`, `ex`, `exc`, `exception`, `cause`);
+- a call to a function named like a message getter (`getErrorMessage(e)`, `archiveErrorMessage(error)`, `errorText(err)`);
 - `toLowerCase()` / `trim()` / similar on any of the above, `x ?? ""`, or a conditional with such a branch;
-- a same-file variable initialised from any of the above (unless `trackAliases` is `false`).
+- unless `trackAliases` is `false`, an alias in the same file:
+  - a variable initialised from any of the above, in any order (`const lower = text.toLowerCase()` may come before `const text = err.message`);
+  - a parameter of a same-file function that some call passes message text to (`isOutage(lower)` makes `lower` in `function isOutage(lower: string)` message text);
+  - a destructured field or an import with the name of such a variable (`const { text } = errorFields(e)` when the file has `const text = err.message`), since where its value comes from cannot be followed.
 
-Reported: `includes` / `startsWith` / `endsWith` / `indexOf` / `match` / `search` with a string or regex literal, `regex.test(message)`, and equality with a string literal.
+  Aliases follow scopes: a variable declared with something else (`const lower = name.toLowerCase()` in another function) is not message text because another variable of that name is, and neither is a parameter that no call passes message text to.
+
+Reported: `includes` / `startsWith` / `endsWith` / `indexOf` / `match` / `search` with a string or regex literal, `regex.test(message)`, and equality with a non-empty string literal. Equality with `""` (`guard.message !== ""`) checks whether there is a message, not its wording, and is not reported.
 
 ## Why
 

@@ -14,6 +14,13 @@ export const cases: RuleCases = {
       options: [{ trackAliases: false }],
     },
     { code: "const a = isZh ? 'a' : 'b';", options: [{ aliasPattern: "^useZh$" }] },
+    // Aliases follow scopes: a same-named variable elsewhere is not a locale test.
+    "function a() {\n  const zh = locale.startsWith('zh');\n  return zh;\n}\nfunction b(zh: boolean) {\n  return zh ? 'A' : 'B';\n}",
+    "const zh = locale.startsWith('zh');\nconst c = cfg.zh === 'x' ? 'A' : 'B';",
+    // Sameness checks do not pick a language (od-platform B2a, the openmotion language picker).
+    "const r = next === locale ? hostOk(next) : hostErr('INVALID_PARAMS', `unsupported locale ${locale}`);",
+    "if (value !== locale) track('settings', 'language_change');",
+    "const s = locale === settings.locale ? 'same' : 'changed';",
   ],
   invalid: [
     invalid("const a = isZh ? '标题' : 'Title';", [["isZh", M]]),
@@ -29,6 +36,17 @@ export const cases: RuleCases = {
     invalid("const h = isGame && isZh ? 'g' : 'G';", [["isGame", M]]),
     invalid("const s = isZh ? <span>中文</span> : <span>English</span>;", [["isZh", M]]),
     invalid("const x = (locale as string) === 'zh' ? 'a' : 'b';", [["(locale", M]]),
+    invalid("const zh = locale.startsWith('zh');\nfunction f() {\n  return zh ? 'A' : 'B';\n}", [
+      ["zh ?", M],
+    ]),
+    invalid(
+      "function f() {\n  const zh = !en;\n  return zh ? 'A' : 'B';\n}\nconst en = locale.startsWith('en');",
+      [["zh ?", M]],
+    ),
+    invalid("const a = locale === DEFAULT_LOCALE ? 'Title' : 'Titel';", [["locale ===", M]]),
+    invalid("const b = locale !== Locale.ZhCN ? 'a' : 'b';", [["locale !==", M]]),
+    invalid("const zhTag = 'zh-CN';\nconst c = zhTag === locale ? 'a' : 'b';", [["zhTag ===", M]]),
+    invalid("const d = isZh === true ? 'a' : 'b';", [["isZh ===", M]]),
     invalid("const a = useZh ? 'a' : 'b';", [["useZh", M]], {
       options: [{ aliasPattern: "^useZh$" }],
     }),

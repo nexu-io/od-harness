@@ -3,7 +3,16 @@
 import type { TSESTree } from "@typescript-eslint/types";
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
-import { calleeName, compileRegExp, propertyName, staticString, unwrap } from "../utils/ast.ts";
+import {
+  calledFunction,
+  calleeName,
+  compileRegExp,
+  definitionOf,
+  isSimpleDeclarator,
+  propertyName,
+  staticString,
+  unwrap,
+} from "../utils/ast.ts";
 
 const RULE = "no-error-message-match";
 const DEFAULT_IDENTIFIERS = "^(?:msg|err(?:or)?_?(?:msg|message|text))$";
@@ -20,11 +29,20 @@ const TRANSFORMS = new Set([
   "normalize",
 ]);
 const EQ_OPS = new Set(["===", "!==", "==", "!="]);
+/** Functions that return message text by name: `getErrorMessage(e)`, `archiveErrorMessage(err)`. */
+const MESSAGE_GETTER = /err(?:or)?_?(?:msg|message|text)$/i;
 
 interface Options {
   identifierPattern?: string;
   errorPattern?: string;
   trackAliases?: boolean;
+}
+
+/** The identifier a parameter binds: `x` or `x = default`. */
+function parameterName(param: Node | undefined): Node | null {
+  if (param?.type === "Identifier") return param;
+  if (param?.type === "AssignmentPattern" && param.left.type === "Identifier") return param.left;
+  return null;
 }
 
 function isRegex(node: Node | undefined): boolean {
@@ -68,7 +86,25 @@ export const noErrorMessageMatch: RuleModule = {
     );
     const errRe = compileRegExp(options.errorPattern ?? DEFAULT_ERROR_NAMES, "", "errorPattern");
     const trackAliases = options.trackAliases !== false;
-    const aliases = new Set<string>();
+    // Aliases follow scopes. A variable holds message text when its declaration does
+    // (`const lower = String(e).toLowerCase()`); a parameter when a same-file call passes message
+    // text to it (`isOutage(lower)`). Destructured fields and imports cannot be traced: they
+    // count when the file already uses their name for message text (`const { text } = fields(e)`).
+    /** Simple declarators whose value is message text. */
+    const aliases = new Set<Node>();
+    /** Their names. */
+    const aliasNames = new Set<string>();
+    /** Identifiers of parameters that receive message text. */
+    const messageParams = new Set<Node>();
+
+    function isAlias(node: TSESTree.Identifier): boolean {
+      const def = definitionOf(context, node);
+      if (!def) return false;
+      if (isSimpleDeclarator(def.node)) return aliases.has(def.node);
+      if (def.type === "Parameter") return messageParams.has(def.name);
+      if (def.type === "Variable" || def.type === "ImportBinding") return aliasNames.has(node.name);
+      return false;
+    }
 
     /** An expression holding error message text. */
     function isMessage(input: Node | null | undefined): boolean {
@@ -78,7 +114,7 @@ export const noErrorMessageMatch: RuleModule = {
         case "MemberExpression":
           return propertyName(node) === "message";
         case "Identifier":
-          return idRe.test(node.name) || aliases.has(node.name);
+          return idRe.test(node.name) || isAlias(node);
         case "CallExpression": {
           const callee = unwrap(node.callee);
           if (callee?.type === "MemberExpression" && TRANSFORMS.has(propertyName(callee) ?? "")) {
@@ -88,7 +124,7 @@ export const noErrorMessageMatch: RuleModule = {
             const arg = unwrap(node.arguments[0]);
             return (arg?.type === "Identifier" && errRe.test(arg.name)) || isMessage(arg);
           }
-          return false;
+          return callee !== null && MESSAGE_GETTER.test(calleeName(callee) ?? "");
         }
         case "LogicalExpression":
           return isMessage(node.left);
@@ -104,26 +140,58 @@ export const noErrorMessageMatch: RuleModule = {
     }
 
     const pending: Node[] = [];
+    const declarators: TSESTree.VariableDeclarator[] = [];
+    const calls: [TSESTree.CallExpression, TSESTree.FunctionLike][] = [];
+
+    /** One round of alias collection; true when it found a new alias or message parameter. */
+    function collect(): boolean {
+      let grew = false;
+      for (const node of declarators) {
+        if (aliases.has(node) || !isMessage(node.init)) continue;
+        aliases.add(node);
+        aliasNames.add((node.id as TSESTree.Identifier).name);
+        grew = true;
+      }
+      for (const [call, fn] of calls) {
+        call.arguments.forEach((arg, index) => {
+          const param = parameterName(fn.params[index]);
+          if (!param || messageParams.has(param) || !isMessage(arg)) return;
+          messageParams.add(param);
+          grew = true;
+        });
+      }
+      return grew;
+    }
     return {
       VariableDeclarator(node: TSESTree.VariableDeclarator) {
-        if (trackAliases && node.id.type === "Identifier" && isMessage(node.init)) {
-          aliases.add(node.id.name);
-        }
+        if (trackAliases && node.id.type === "Identifier" && node.init) declarators.push(node);
       },
       CallExpression(node: TSESTree.CallExpression) {
         pending.push(node);
+        if (!trackAliases || node.arguments.length === 0) return;
+        const fn = calledFunction(context, node);
+        if (fn) calls.push([node, fn]);
       },
       BinaryExpression(node: TSESTree.BinaryExpression) {
         if (EQ_OPS.has(node.operator)) pending.push(node);
       },
-      // Aliases may be declared after the function that uses them, so decide at the end.
+      // Aliases may be declared after the code that uses them, and build on each other in any
+      // order (`const lower = text.toLowerCase()` above `const text = err.message`): collect them
+      // until nothing changes, then decide.
       "Program:exit"() {
+        let grew = true;
+        while (grew) grew = collect();
         for (const node of pending) {
           if (node.type === "BinaryExpression") {
             const left = node.left as Node;
+            // Equality with "" asks whether there is a message, not what it says.
+            const wording = (other: Node): boolean => {
+              const text = staticString(other);
+              return text !== null && text !== "";
+            };
             if (
-              (isMessage(left) && staticString(node.right) !== null) ||
-              (isMessage(node.right) && staticString(left) !== null)
+              (isMessage(left) && wording(node.right)) ||
+              (isMessage(node.right) && wording(left))
             ) {
               report(node);
             }

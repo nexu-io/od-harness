@@ -1,4 +1,5 @@
-import type { Node, RuleContext, Variable } from "../types.ts";
+import type { TSESTree } from "@typescript-eslint/types";
+import type { Definition, Node, RuleContext, Variable } from "../types.ts";
 
 const WRAPPERS = new Set([
   "TSAsExpression",
@@ -56,6 +57,46 @@ export function findVariable(context: RuleContext, node: Node, name: string): Va
     if (variable) return variable;
     scope = scope.upper;
   }
+  return null;
+}
+
+/**
+ * The definition an identifier reference resolves to, following scopes. Undefined for a global
+ * and for names that are not references (`a.x`, `{ x: 1 }`).
+ */
+export function definitionOf(context: RuleContext, node: Node): Definition | undefined {
+  if (node.type !== "Identifier") return undefined;
+  const parent = node.parent;
+  if (parent?.type === "MemberExpression" && parent.property === node && !parent.computed) {
+    return undefined;
+  }
+  if (parent?.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand) {
+    return undefined;
+  }
+  return findVariable(context, node, node.name)?.defs[0];
+}
+
+/** `const x = <init>`: a declarator that binds one identifier (not a destructuring pattern). */
+export function isSimpleDeclarator(node: Node): node is TSESTree.VariableDeclarator {
+  return node.type === "VariableDeclarator" && node.id.type === "Identifier";
+}
+
+/**
+ * The function a call invokes when it is a same-file function declaration or a variable bound
+ * to a function expression (`function f() {}`, `const f = () => {}`).
+ */
+export function calledFunction(
+  context: RuleContext,
+  call: TSESTree.CallExpression,
+): TSESTree.FunctionLike | null {
+  const callee = unwrap(call.callee);
+  if (callee?.type !== "Identifier") return null;
+  const def = findVariable(context, callee, callee.name)?.defs[0];
+  if (!def) return null;
+  if (def.type === "FunctionName" && def.node.type === "FunctionDeclaration") return def.node;
+  if (!isSimpleDeclarator(def.node)) return null;
+  const init = unwrap(def.node.init);
+  if (init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression") return init;
   return null;
 }
 
