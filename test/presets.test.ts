@@ -244,6 +244,148 @@ const COMPILER_CODES = Object.keys(
   ).rules,
 ).map((id) => id.replace(/^react\/(.+)$/, "react($1)"));
 
+// The 8 bypasses found against a consumer that extends only presets/rules/base.json (B18, B19,
+// C05, D07-D10, E04), plus a glued `--` description on a native protected rule.
+const NEL = "\u0085";
+const HOOK_BODY =
+  'import { useState } from "react";\nexport function C({ on }: { on: boolean }) {\n  if (on) useState(0);\n  return null;\n}\n';
+interface SingleFileCase {
+  id: string;
+  file: string;
+  text: string;
+  targetLine: number;
+  targetCode: string;
+  expectMessage: RegExp;
+}
+const BASE_BYPASS_CASES: SingleFileCase[] = [
+  {
+    id: "B18",
+    file: "base-bypass/B18.ts",
+    text: `// oxlint-disable-next-line no-irregular-whitespace\n// oxlint-disable-next-line${NEL}od/no-raw-storage\nexport const a = localStorage.getItem("a");\n`,
+    targetLine: 3,
+    targetCode: "od(no-raw-storage)",
+    expectMessage: /U\+0085/,
+  },
+  {
+    id: "B19",
+    file: "base-bypass/B19.ts",
+    text: `/* eslint-disable no-irregular-whitespace */\n// eslint-disable-next-line${NEL}od/no-raw-storage\nexport const a = localStorage.getItem("a");\n`,
+    targetLine: 3,
+    targetCode: "od(no-raw-storage)",
+    expectMessage: /U\+0085/,
+  },
+  {
+    id: "C05",
+    file: "base-bypass/C05.ts",
+    text: 'export const a = localStorage.getItem("a"); /* oxlint-disable-line od/no-raw-storage\n*/\n',
+    targetLine: 1,
+    targetCode: "od(no-raw-storage)",
+    expectMessage: /multi-line/i,
+  },
+  {
+    id: "D07",
+    file: "base-bypass/D07.ts",
+    text: '/* oxlint-disable od/no-raw-storage, eslint-comments/no-restricted-disable */ /* oxlint-disable-line eslint-comments/no-restricted-disable */\nexport const a = localStorage.getItem("a");\n',
+    targetLine: 2,
+    targetCode: "od(no-raw-storage)",
+    expectMessage: /eslint-comments\/no-restricted-disable/,
+  },
+  {
+    id: "D08",
+    file: "base-bypass/D08.ts",
+    text: '/* eslint-disable od/no-raw-storage, eslint-comments/no-restricted-disable */ /* eslint-disable-line eslint-comments/no-restricted-disable */\nexport const a = localStorage.getItem("a");\n',
+    targetLine: 2,
+    targetCode: "od(no-raw-storage)",
+    expectMessage: /eslint-comments\/no-restricted-disable/,
+  },
+  {
+    id: "D09",
+    file: "base-bypass/D09.ts",
+    text: '/* oxlint-disable eslint-comments/no-restricted-disable, unicorn/no-abusive-eslint-disable */ /* oxlint-disable-line eslint-comments/no-restricted-disable */\n/* oxlint-disable */\nexport const a = localStorage.getItem("a");\nexport const b = fetch("/x");\n',
+    targetLine: 3,
+    targetCode: "od(no-raw-storage)",
+    expectMessage: /eslint-comments\/no-restricted-disable/,
+  },
+  {
+    id: "D10",
+    file: "base-bypass/D10.tsx",
+    text: `/* oxlint-disable rules-of-hooks, eslint-comments/no-restricted-disable */ /* oxlint-disable-line eslint-comments/no-restricted-disable */\n${HOOK_BODY}`,
+    targetLine: 4,
+    targetCode: "react-hooks(rules-of-hooks)",
+    expectMessage: /eslint-comments\/no-restricted-disable/,
+  },
+  {
+    id: "E04",
+    file: "base-bypass/E04.tsx",
+    text: 'export const X = () => (\n  <div>\n    {/* oxlint-disable od/no-raw-storage, eslint-comments/no-restricted-disable */}{/* oxlint-disable-line eslint-comments/no-restricted-disable */}\n    {localStorage.getItem("a")}\n  </div>\n);\n',
+    targetLine: 4,
+    targetCode: "od(no-raw-storage)",
+    expectMessage: /eslint-comments\/no-restricted-disable/,
+  },
+  {
+    id: "glued-desc",
+    file: "base-bypass/glued-desc.tsx",
+    text: 'import { useState } from "react";\nexport function C({ on }: { on: boolean }) {\n  // oxlint-disable-next-line rules-of-hooks--reason\n  if (on) useState(0);\n  return null;\n}\n',
+    targetLine: 4,
+    targetCode: "react-hooks(rules-of-hooks)",
+    expectMessage: /rules-of-hooks/,
+  },
+];
+
+// Malformed rule names (leading `/`, `./`, `../`, trailing comma) must report a clear diagnostic
+// instead of letting `ignore` throw a TypeError/RangeError and drop the file's od/* diagnostics.
+interface MalformedCase {
+  id: string;
+  file: string;
+  text: string;
+  expectMessage: RegExp;
+  extraCode?: string;
+}
+const MALFORMED_RULE_CASES: MalformedCase[] = [
+  {
+    id: "A23",
+    file: "base-malformed/A23.tsx",
+    text: 'import { useState } from "react";\nexport function C({ on }: { on: boolean }) {\n  // oxlint-disable-next-line /rules-of-hooks\n  if (on) useState(0);\n  return null;\n}\n',
+    expectMessage: /\/rules-of-hooks/,
+  },
+  {
+    id: "A24",
+    file: "base-malformed/A24.tsx",
+    text: 'import { useState } from "react";\nexport function C({ on }: { on: boolean }) {\n  // eslint-disable-next-line ./rules-of-hooks\n  if (on) useState(0);\n  return null;\n}\n',
+    expectMessage: /\.\/rules-of-hooks/,
+  },
+  {
+    id: "dotdot",
+    file: "base-malformed/dotdot.tsx",
+    text: 'import { useState } from "react";\nexport function C({ on }: { on: boolean }) {\n  // oxlint-disable-next-line ../rules-of-hooks\n  if (on) useState(0);\n  return null;\n}\n',
+    expectMessage: /\.\.\/rules-of-hooks/,
+  },
+  {
+    id: "A25",
+    file: "base-malformed/A25.ts",
+    text: '// oxlint-disable-next-line od/no-raw-storage,\nexport const a = localStorage.getItem("a");\n',
+    expectMessage: /comma|empty/i,
+  },
+  {
+    id: "F05",
+    file: "base-malformed/F05.ts",
+    text: '// eslint-disable-next-line ./x\nexport const z = 1;\nexport const a = localStorage.getItem("a");\n',
+    expectMessage: /\.\/x/,
+    extraCode: "od(no-raw-storage)",
+  },
+  {
+    id: "trailing-comma-allowed",
+    file: "base-malformed/trailing-comma-allowed.ts",
+    text: "// oxlint-disable-next-line no-console,\nexport const x = 1;\n",
+    expectMessage: /comma|empty/i,
+  },
+];
+
+const targetsGuard = (directive: string): boolean =>
+  /(?:^|[\s,])(?:eslint-comments\/[^\s,]+|(?:[^\s,/]+\/)*no-abusive-eslint-disable)(?:$|[\s,])/.test(
+    directive,
+  );
+
 interface Diagnostic {
   code?: string;
   message: string;
@@ -257,6 +399,8 @@ let diagnostics: Diagnostic[] = [];
 let exitCode = 0;
 let compilerCodes: string[] = [];
 let warnRun = { status: 0, codes: [] as string[] };
+const bypassRuns = new Map<string, { status: number; diagnostics: Diagnostic[] }>();
+const malformedRuns = new Map<string, { status: number; diagnostics: Diagnostic[] }>();
 const inFile = (file: string): string[] =>
   diagnostics
     .filter((d) => d.filename === file)
@@ -282,7 +426,22 @@ beforeAll(() => {
   for (const c of DISABLE_CASES) writeFileSync(path.join(dir, c.file), c.text);
   mkdirSync(path.join(dir, path.dirname(WARN_FILE)), { recursive: true });
   writeFileSync(path.join(dir, WARN_FILE), WARN_SOURCE);
+  for (const c of [...BASE_BYPASS_CASES, ...MALFORMED_RULE_CASES]) {
+    mkdirSync(path.dirname(path.join(dir, c.file)), { recursive: true });
+    writeFileSync(path.join(dir, c.file), c.text);
+  }
   const rel = (p: string): string => path.relative(dir, path.join(root, p));
+  // A consumer extending only the base preset (no platform-boundary or product presets).
+  writeFileSync(
+    path.join(dir, "base.oxlintrc.json"),
+    JSON.stringify({
+      extends: [rel("presets/rules/base.json")],
+      jsPlugins: [
+        { name: "od", specifier: path.join(root, "src/plugin/index.ts") },
+        { name: "eslint-comments", specifier: path.join(root, "src/eslint-comments/index.ts") },
+      ],
+    }),
+  );
   // The root config does not set options.reportUnusedDisableDirectives: the base rule set does.
   const config = (extra: string[]): string =>
     JSON.stringify({
@@ -335,6 +494,20 @@ beforeAll(() => {
       (d) => `${d.severity} ${d.code ?? d.message}`,
     ),
   };
+  for (const c of BASE_BYPASS_CASES) {
+    const res = lint(["-c", "base.oxlintrc.json", c.file]);
+    bypassRuns.set(c.id, {
+      status: res.status,
+      diagnostics: (JSON.parse(res.stdout) as { diagnostics: Diagnostic[] }).diagnostics,
+    });
+  }
+  for (const c of MALFORMED_RULE_CASES) {
+    const res = lint(["-c", "base.oxlintrc.json", c.file]);
+    malformedRuns.set(c.id, {
+      status: res.status,
+      diagnostics: (JSON.parse(res.stdout) as { diagnostics: Diagnostic[] }).diagnostics,
+    });
+  }
 }, 60_000);
 
 afterAll(() => {
@@ -377,8 +550,12 @@ describe("od/no-cjk-literal in tests and fixtures", () => {
 });
 
 describe("disable comments that name no rule", () => {
-  it("never crash a JS plugin (crashes surface as diagnostics without a rule code)", () => {
-    expect(diagnostics.filter((d) => ruleOf(d) === PARSE_OR_CONFIG_ERROR)).toEqual([]);
+  it("never crash a JS plugin (only directives that target a guard throw an unsuppressible error)", () => {
+    const guardFiles = new Set(
+      DISABLE_CASES.filter((c) => targetsGuard(c.directive)).map((c) => c.file),
+    );
+    const crashes = diagnostics.filter((d) => ruleOf(d) === PARSE_OR_CONFIG_ERROR);
+    expect(crashes.filter((d) => !guardFiles.has(d.filename ?? ""))).toEqual([]);
   });
 
   // Rejected twice: by the eslint-comments guard and by Oxlint's native no-abusive-eslint-disable,
@@ -422,11 +599,59 @@ describe("protected rules cannot be disabled inline under any name", () => {
   });
 
   it.each(DISABLE_CASES.map((c) => [c.directive, c.rule, c] as const))(
-    "%s (%s): the guard rejects the directive or the directive has no effect",
+    "%s (%s): guard-targeting directives fail with an unsuppressible error; others are rejected or ineffective",
     (_directive, _rule, c) => {
+      const fileDiags = diagnostics.filter((d) => d.filename === c.file);
+      if (targetsGuard(c.directive)) {
+        const unsuppressible = fileDiags.find((d) => ruleOf(d) === PARSE_OR_CONFIG_ERROR);
+        expect(unsuppressible?.message ?? "").toMatch(/od-harness:/);
+        return;
+      }
       const found = inFile(c.file);
       const rejected = found.includes(`${c.directiveLine} eslint-comments(no-restricted-disable)`);
       expect(rejected || found.includes(c.hidden), found.join(", ")).toBe(true);
+    },
+  );
+});
+
+describe("base-only preset blocks inline-disable bypasses", () => {
+  it.each(BASE_BYPASS_CASES.map((c) => [c.id, c] as const))(
+    "%s: exits non-zero and reports the violation or an unsuppressible guard error",
+    (_id, c) => {
+      const run = bypassRuns.get(c.id);
+      expect(run?.status).not.toBe(0);
+      const diags = run?.diagnostics ?? [];
+      const violation = diags.some(
+        (d) => d.code === c.targetCode && (d.labels?.[0]?.span.line ?? 0) === c.targetLine,
+      );
+      const unsuppressible = diags.find((d) => ruleOf(d) === PARSE_OR_CONFIG_ERROR);
+      const restricted = diags.find((d) => d.code === "eslint-comments(no-restricted-disable)");
+      expect(violation || unsuppressible !== undefined || restricted !== undefined).toBe(true);
+      if (unsuppressible) {
+        expect(unsuppressible.message).toMatch(c.expectMessage);
+        expect(unsuppressible.message).toMatch(/:\d+:/);
+        expect(unsuppressible.message).toMatch(/Remove|replace/i);
+      } else if (restricted) {
+        expect(restricted.message).toMatch(c.expectMessage);
+      }
+    },
+  );
+});
+
+describe("base-only preset reports malformed rule names without crashing", () => {
+  it.each(MALFORMED_RULE_CASES.map((c) => [c.id, c] as const))(
+    "%s: exits non-zero with a clear diagnostic and no JS plugin crash",
+    (_id, c) => {
+      const run = malformedRuns.get(c.id);
+      expect(run?.status).not.toBe(0);
+      const diags = run?.diagnostics ?? [];
+      expect(diags.filter((d) => ruleOf(d) === PARSE_OR_CONFIG_ERROR)).toEqual([]);
+      const restricted = diags.filter((d) => d.code === "eslint-comments(no-restricted-disable)");
+      expect(restricted.length).toBeGreaterThan(0);
+      expect(restricted.some((d) => c.expectMessage.test(d.message))).toBe(true);
+      if (c.extraCode) {
+        expect(diags.some((d) => d.code === c.extraCode)).toBe(true);
+      }
     },
   );
 });
