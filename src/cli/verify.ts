@@ -4,6 +4,7 @@ import path from "node:path";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
 import { instructionPathsChanged, runAgentsDocs } from "./agents/docs.ts";
 import { EnvironmentError, changedFiles, listFiles, resolveRef } from "./git.ts";
+import { lintScopeViolations } from "./lint-scope.ts";
 import {
   commandDocs,
   finding,
@@ -35,6 +36,7 @@ type Options = {
   cwd: string;
   cli: string;
   format: OutputFormat;
+  skipLintScope: boolean;
 } & ({ mode: "ci"; base: string } | { mode: "quick" | "default"; base: string | undefined });
 
 type Status = "passed" | "failed" | "error" | "skipped";
@@ -269,6 +271,17 @@ function checkRegistry(
   const quick = mode === "quick";
   const touches = (globs: string[]): boolean => changed.some(compilePathPatterns(globs));
   const tasks: Task[] = [];
+  if (!options.skipLintScope) {
+    tasks.push({
+      id: "lint-scope",
+      async run() {
+        return {
+          findings: lintScopeViolations(cwd).map((violation) => violation.finding),
+          notes: [],
+        };
+      },
+    });
+  }
   if (config.lint && (ci || present.length > 0)) {
     tasks.push({ id: "lint", run: () => lintChanged(cwd, base, present, ci) });
   }

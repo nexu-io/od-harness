@@ -129,23 +129,54 @@ it("checks every file in CI and agrees with the standalone gates on the same com
   repo.write("unchanged.ts", "debugger;\n");
   const base = repo.commit();
   expect(verify(["--quick", "--base", base, "--json"], 0).checks.map(({ id }) => id)).toEqual([
+    "lint-scope",
     "size",
     "ratchet",
   ]);
+  const lintScope = spawnSync(process.execPath, [cli, "lint-scope"], { cwd: repo.dir });
   const lint = spawnSync(oxlintBin, ["--deny-warnings"], { cwd: repo.dir });
   const size = spawnSync(process.execPath, [cli, "size"], { cwd: repo.dir });
   const ratchet = spawnSync(process.execPath, [cli, "ratchet", "--base", base], { cwd: repo.dir });
-  const statuses = [lint, size, ratchet].map(({ status }) => status);
-  expect(statuses).toEqual([1, 0, 0]);
+  const statuses = [lintScope, lint, size, ratchet].map(({ status }) => status);
+  expect(statuses).toEqual([0, 1, 0, 0]);
   expect(
     verify(["--ci", "--base", base, "--format=json"], 1).checks.map(({ id, status }) => [
       id,
       status,
     ]),
   ).toEqual([
+    ["lint-scope", "passed"],
     ["lint", "failed"],
     ["size", "passed"],
     ["ratchet", "passed"],
+  ]);
+});
+
+it("checks lint scope in every mode unless explicitly skipped", () => {
+  config({ lint: false, size: false, ratchet: false });
+  repo.write("nested/.oxlintrc.json", "{}");
+  const base = repo.commit();
+  expect(spawnSync(process.execPath, [cli, "lint-scope"], { cwd: repo.dir }).status).toBe(1);
+  for (const mode of [[], ["--quick"], ["--ci"]]) {
+    expect(verify([...mode, "--base", base, "--json"], 1).checks).toMatchObject([
+      {
+        id: "lint-scope",
+        status: "failed",
+        findings: [
+          {
+            file: "nested/.oxlintrc.json",
+            fix: expect.stringContaining("Remove this configuration"),
+          },
+        ],
+      },
+    ]);
+  }
+  expect(verify(["--quick", "--skip", "lint-scope", "--json"], 0).checks).toEqual([]);
+  expect(
+    verify(["--ci", "--base", base, "--skip", "lint-scope", "--json"], 1).checks,
+  ).toMatchObject([{ id: "setup", findings: [{ ruleId: "verify/no-checks" }] }]);
+  expect(verify(["--skip", "unknown", "--json"], 2).checks).toMatchObject([
+    { id: "setup", findings: [{ message: "--skip accepts lint-scope" }] },
   ]);
 });
 
@@ -167,7 +198,7 @@ it("uses a divergent base in CI and the shared ancestor locally", () => {
   expect(ratchet.status, ratchet.stderr || ratchet.stdout).toBe(1);
   const ci = verify(["--ci", "--base", base, "--json"], 1);
   expect(ci.base).toBe(base);
-  expect(ci.checks[0]).toMatchObject({
+  expect(ci.checks.find(({ id }) => id === "ratchet")).toMatchObject({
     id: "ratchet",
     status: "failed",
     findings: JSON.parse(ratchet.stdout).findings,
@@ -225,13 +256,20 @@ it("runs typecheck, related tests and extras when only a source file is deleted"
   const result = verify(["--base", base, "--json"], 1);
   expect(result.changedFiles).toEqual([]);
   expect(result.checks.map(({ id, status }) => [id, status])).toEqual([
+    ["lint-scope", "passed"],
     ["typecheck/app", "failed"],
     ["tests/app", "failed"],
     ["extra/source", "failed"],
   ]);
-  expect(result.checks[0]?.findings[0]?.message).toContain("ERR_MODULE_NOT_FOUND");
-  expect(result.checks[1]?.findings[0]?.message).toContain("Widget.test.mjs");
-  expect(result.checks[2]?.findings[0]?.message).toContain("ERR_MODULE_NOT_FOUND");
+  expect(result.checks.find(({ id }) => id === "typecheck/app")?.findings[0]?.message).toContain(
+    "ERR_MODULE_NOT_FOUND",
+  );
+  expect(result.checks.find(({ id }) => id === "tests/app")?.findings[0]?.message).toContain(
+    "Widget.test.mjs",
+  );
+  expect(result.checks.find(({ id }) => id === "extra/source")?.findings[0]?.message).toContain(
+    "ERR_MODULE_NOT_FOUND",
+  );
 });
 
 it("skips the test project when only a test file is deleted", () => {
@@ -244,7 +282,9 @@ it("skips the test project when only a test file is deleted", () => {
   repo.write("src/Widget.test.mjs", recordingTest("removed"));
   const base = repo.commit();
   repo.remove("src/Widget.test.mjs");
-  expect(verify(["--base", base, "--json"], 0).checks).toEqual([]);
+  expect(verify(["--base", base, "--json"], 0).checks).toMatchObject([
+    { id: "lint-scope", status: "passed" },
+  ]);
 });
 
 it("skips the test project when the deleted source has no surviving tests", () => {
@@ -313,12 +353,15 @@ it("filters changed tests by their project glob before selecting the project", (
   });
   const base = repo.commit();
   repo.write("tests/other/Widget.test.mjs", 'throw new Error("outside the glob");');
-  expect(verify(["--base", base, "--json"], 0).checks).toEqual([]);
+  expect(verify(["--base", base, "--json"], 0).checks).toMatchObject([
+    { id: "lint-scope", status: "passed" },
+  ]);
   repo.write(
     "tests/cloud/Widget.test.mjs",
     'import { test } from "node:test"; test("runs", () => {});',
   );
   expect(verify(["--base", base, "--json"], 0).checks).toMatchObject([
+    { id: "lint-scope", status: "passed" },
     { id: "tests/cloud", status: "passed" },
   ]);
 });
@@ -333,7 +376,7 @@ it("fails when a selected project has no matching test file", () => {
   const base = repo.commit();
   repo.write("src/Changed.ts", "export const value = 1;\n");
   const result = verify(["--base", base, "--json"], 1);
-  expect(result.checks[0]?.findings[0]).toMatchObject({
+  expect(result.checks.find(({ id }) => id === "tests/node")?.findings[0]).toMatchObject({
     ruleId: "tests/node",
     message: expect.stringContaining("No test files matched"),
   });
@@ -357,7 +400,9 @@ it("fails when Vitest selects zero files, even with passWithNoTests enabled", ()
   const base = repo.commit();
   repo.write("src/Widget.ts", "export const value = 2;\n");
   const result = verify(["--base", base, "--json"], 1);
-  expect(result.checks[0]?.findings[0]?.message).toBe("Vitest ran zero test files.");
+  expect(result.checks.find(({ id }) => id === "tests/vitest")?.findings[0]?.message).toBe(
+    "Vitest ran zero test files.",
+  );
 });
 
 it("runs Vitest installed beside the project config through Node", () => {
@@ -375,6 +420,7 @@ it("runs Vitest installed beside the project config through Node", () => {
   const base = repo.commit();
   repo.write("studio/src/Widget.test.ts", 'import { test } from "vitest"; test("runs", () => {});');
   expect(verify(["--base", base, "--json"], 0).checks).toMatchObject([
+    { id: "lint-scope", status: "passed" },
     { id: "tests/studio", status: "passed" },
   ]);
 });
@@ -389,11 +435,14 @@ it("applies extra path filters in quick and default mode", () => {
   const base = repo.commit();
   repo.write("src/Widget.ts", "export const value = 1;");
   for (const mode of [[], ["--quick"]]) {
-    expect(verify([...mode, "--base", base, "--json"], 0).checks).toEqual([]);
+    expect(verify([...mode, "--base", base, "--json"], 0).checks).toMatchObject([
+      { id: "lint-scope", status: "passed" },
+    ]);
   }
   repo.write("docs/guide.md", "Guide");
   for (const mode of [[], ["--quick"]]) {
     expect(verify([...mode, "--base", base, "--json"], 0).checks).toMatchObject([
+      { id: "lint-scope", status: "passed" },
       { id: "extra/docs", status: "passed" },
     ]);
   }
@@ -434,6 +483,7 @@ it("runs only applicable checks and schedules no more than three concurrently", 
   repo.write("reference.md", "reference\n");
   const result = verify(["--quick", "--base", base, "--json"], 0);
   expect(result.checks.map(({ id }) => id)).toEqual([
+    "lint-scope",
     "agents-docs",
     "prepare/1",
     "typecheck/a",
@@ -464,10 +514,13 @@ it("reports the agents docs findings in process when a linked file is deleted", 
   repo.write("docs/quick start.md", "Guide\n");
   const base = repo.commit();
   repo.write("unrelated.txt", "changed\n");
-  expect(verify(["--quick", "--base", base, "--json"], 0).checks).toEqual([]);
+  expect(verify(["--quick", "--base", base, "--json"], 0).checks).toMatchObject([
+    { id: "lint-scope", status: "passed" },
+  ]);
   repo.remove("docs/quick start.md");
   const result = verify(["--quick", "--base", base, "--json"], 1);
   expect(result.checks).toMatchObject([
+    { id: "lint-scope", status: "passed" },
     {
       id: "agents-docs",
       status: "failed",
@@ -482,7 +535,9 @@ it("reports the agents docs findings in process when a linked file is deleted", 
       ],
     },
   ]);
-  expect(result.checks[0]?.findings).toEqual(runAgentsDocs({ cwd: repo.dir }).findings);
+  expect(result.checks.find(({ id }) => id === "agents-docs")?.findings).toEqual(
+    runAgentsDocs({ cwd: repo.dir }).findings,
+  );
 });
 
 it("runs configured full test and extra commands in CI regardless of changed paths", () => {
@@ -503,9 +558,10 @@ it("runs configured full test and extra commands in CI regardless of changed pat
   repo.write("tests/Smoke.test.mjs", 'import { test } from "node:test"; test("smoke", () => {});');
   const base = repo.commit();
   const local = verify(["--base", base, "--json"], 0);
-  expect(local.checks).toEqual([]);
+  expect(local.checks).toMatchObject([{ id: "lint-scope", status: "passed" }]);
   const ci = verify(["--ci", "--base", base, "--json"], 0);
   expect(ci.checks.map(({ id, status }) => [id, status])).toEqual([
+    ["lint-scope", "passed"],
     ["tests/node", "passed"],
     ["extra/ci", "passed"],
   ]);

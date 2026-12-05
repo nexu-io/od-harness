@@ -175,6 +175,7 @@ function run(
         quick: { type: "boolean" },
         ci: { type: "boolean" },
         base: { type: "string" },
+        skip: { type: "string" },
         json: { type: "boolean" },
         format: formatOption,
         help: { type: "boolean" },
@@ -182,17 +183,21 @@ function run(
     });
     if (values.help) {
       console.log(
-        "Usage: od-harness verify [--quick | --ci --base <ref>] [--base <ref>] [--json | --format text|json]",
+        "Usage: od-harness verify [--quick | --ci --base <ref>] [--base <ref>] [--skip lint-scope] [--json | --format text|json]",
       );
       return 0;
     }
     requireWorkTree(cwd);
     if (values.quick && values.ci) throw new UsageError("use either --quick or --ci");
+    if (values.skip !== undefined && values.skip !== "lint-scope") {
+      throw new UsageError("--skip accepts lint-scope");
+    }
+    const skipLintScope = values.skip === "lint-scope";
     const base = values.base === undefined ? undefined : nonEmpty("--base", values.base);
     const format = outputFormat(values.format, values.json);
     if (values.ci) {
       if (base === undefined) throw new UsageError("verify --ci requires --base <ref>");
-      return runVerify({ cwd, cli, mode: "ci", base, format });
+      return runVerify({ cwd, cli, mode: "ci", base, format, skipLintScope });
     }
     return runVerify({
       cwd,
@@ -200,6 +205,7 @@ function run(
       mode: values.quick ? "quick" : "default",
       base,
       format,
+      skipLintScope,
     });
   }
   if (command === "size") {
@@ -354,6 +360,7 @@ function jsonRequested(args: string[], hasAlias: boolean): boolean {
     } else if (
       arg === "--base" ||
       arg === "--merge-base" ||
+      (hasAlias && arg === "--skip") ||
       arg === "--suppressions" ||
       arg === "--lint-config"
     ) {
