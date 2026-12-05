@@ -18,6 +18,7 @@
 # order. Every command runs even if an earlier one failed, so one CI round shows all failures; the
 # job fails if any command failed. Turning a gate off (`lint: false`, ...) or on is a change to the
 # caller's workflow, which the owner reviews.
+# Under the README version policy, the default-on lint-scope gate ships with a new tag and v1 stays on its current revision.
 #
 # Commands see HARNESS_BASE_REF: the PR base commit, the merge-queue base, or the previous commit
 # of a push (HEAD when none exists, e.g. a new branch or workflow_dispatch).
