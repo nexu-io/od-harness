@@ -25,6 +25,7 @@ const PUSH_LONG_OPTIONS: readonly string[] = [
   "--mirror",
   "--tags",
   "--follow-tags",
+  "--no-follow-tags",
   "--prune",
 ];
 const PUSH_LONG_VALUE_OPTIONS: readonly string[] = [
@@ -231,12 +232,15 @@ export function evaluateGitPush(
   subArgs: readonly ResolvedArg[],
   ctx: HookEvalContext,
   verdicts: RuleVerdict[],
+  cwd: string | null,
 ): void {
   let hasForceFlag = false;
   let hasDeleteFlag = false;
   let hasAllOrMirrorOrTags = false;
   let hasPrune = false;
+  let skipFollowTags = false;
   const positionals: ResolvedArg[] = [];
+  let optionRemote: ResolvedArg | undefined;
 
   let afterDashDash = false;
   for (let i = 0; i < subArgs.length; i++) {
@@ -261,12 +265,19 @@ export function evaluateGitPush(
         hasForceFlag = true;
       } else if (option === "--delete") {
         hasDeleteFlag = true;
+      } else if (option === "--no-follow-tags") {
+        skipFollowTags = true;
       } else if (option === "--prune") {
         hasPrune = true;
       } else if (option !== null) {
         hasAllOrMirrorOrTags = true;
-      } else if (!v.includes("=") && resolveLongOption(v, PUSH_LONG_VALUE_OPTIONS) !== null) {
-        i++;
+      } else {
+        const valueOption = resolveLongOption(v, PUSH_LONG_VALUE_OPTIONS);
+        const equals = v.indexOf("=");
+        if (valueOption === "--repo") {
+          optionRemote = equals === -1 ? subArgs[i + 1] : { ...a, value: v.slice(equals + 1) };
+        }
+        if (equals === -1 && valueOption !== null) i++;
       }
       continue;
     }
@@ -302,9 +313,57 @@ export function evaluateGitPush(
 
   // `git push` (0 positionals) or `git push <remote>` (1 positional) -> bare push
   const refspecArgs = positionals.slice(1);
+  const remote = positionals[0] ?? optionRemote;
+  const resolveTargets = (implicit: boolean): readonly PushTargetInfo[] | undefined => {
+    if (!ctx.resolvePushTargets) return ctx.resolvedPushTargets;
+    if (cwd === null || (remote && (!remote.isStatic || remote.value === null))) return undefined;
+    return ctx.resolvePushTargets(cwd, remote?.value ?? null, implicit);
+  };
+  if (
+    ctx.resolveFollowedTags &&
+    cwd !== null &&
+    (!remote || (remote.isStatic && remote.value !== null)) &&
+    !hasAllOrMirrorOrTags &&
+    !hasPrune &&
+    !hasDeleteFlag &&
+    !skipFollowTags
+  ) {
+    const sources: (string | null)[] = [];
+    for (let i = 0; i < refspecArgs.length; i++) {
+      const ref = refspecArgs[i];
+      if (!ref?.isStatic || ref.value === null) {
+        sources.push(null);
+      } else if (ref.value === "tag" && i + 1 < refspecArgs.length) {
+        const name = refspecArgs[++i];
+        sources.push(name?.isStatic && name.value !== null ? `refs/tags/${name.value}` : null);
+      } else {
+        sources.push(parseRefspec(ref.value).src);
+      }
+    }
+    const tags = ctx.resolveFollowedTags(
+      cwd,
+      remote?.value ?? null,
+      sources.length ? sources : null,
+    );
+    if (tags === null) {
+      verdicts.push(
+        makeVerdict(
+          "git-push-bare",
+          ctx,
+          "Git push could not verify which release tags would be followed.",
+        ),
+      );
+    } else {
+      for (const tag of tags) evaluatePushTarget(tag, ctx, verdicts);
+    }
+  }
   if (refspecArgs.length === 0) {
-    if (ctx.resolvedPushTargets && ctx.resolvedPushTargets.length > 0) {
-      for (const target of ctx.resolvedPushTargets) {
+    const targets =
+      ctx.resolvePushTargets && (hasAllOrMirrorOrTags || hasPrune)
+        ? undefined
+        : resolveTargets(true);
+    if (targets && targets.length > 0) {
+      for (const target of targets) {
         evaluatePushTarget(
           {
             ...target,
@@ -377,8 +436,9 @@ export function evaluateGitPush(
     }
     const isHeadRef = spec.dst === "HEAD" || spec.dst === "@";
     if (isHeadRef) {
-      if (ctx.resolvedPushTargets && ctx.resolvedPushTargets.length > 0) {
-        for (const target of ctx.resolvedPushTargets) {
+      const targets = resolveTargets(false);
+      if (targets && targets.length > 0) {
+        for (const target of targets) {
           evaluatePushTarget(
             {
               ...target,

@@ -115,12 +115,11 @@ check(
   "the tarball contains the licenses of the bundled packages",
   packed.includes("package/dist/THIRD-PARTY-LICENSES.md"),
 );
-// Declarations only for the package's export "."; the CLI and dist/eslint-comments.mjs are run, not
-// imported.
-const declarations = packed.filter((f) => /\.d\.[cm]?ts$/.test(f));
+const declarations = packed.filter((file) => /\.d\.[cm]?ts$/.test(file)).toSorted();
 check(
-  "the tarball ships declarations for the library entry only",
-  JSON.stringify(declarations) === JSON.stringify(["package/dist/plugin.d.mts"]),
+  "the tarball ships declarations for both public entry points",
+  JSON.stringify(declarations) ===
+    JSON.stringify(["package/dist/hook.d.mts", "package/dist/plugin.d.mts"]),
   declarations.join(", "),
 );
 check(
@@ -381,6 +380,35 @@ console.log(JSON.stringify([Object.keys(lib).toSorted(), Object.keys(comments)])
   rmSync(path.join(app, "studio/src/Clock.tsx"));
 
   must("git", ["init", "-q", "-b", "main"], app);
+  const hook = run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+      import { spawnSync } from "node:child_process";
+      import { hookCommand } from "@opendesignai/harness/hook";
+      const hook = hookCommand("codex", "pre-bash");
+      const result = spawnSync(hook.command, {
+        shell: true,
+        encoding: "utf8",
+        input: JSON.stringify({
+          cwd: process.cwd(),
+          tool_name: "Bash",
+          tool_input: { command: "git commit --no-verify" },
+        }),
+      });
+      if (result.status !== 0) throw new Error(result.stderr);
+      process.stdout.write(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision);
+    `,
+    ],
+    app,
+  );
+  check(
+    "the packed hook launcher denies a protected operation",
+    hook.status === 0 && hook.stdout === "deny",
+    hook.stderr.trim(),
+  );
   must("git", ["config", "user.email", "smoke@example.invalid"], app);
   must("git", ["config", "user.name", "smoke"], app);
   writeFileSync(path.join(app, ".gitignore"), "node_modules/\n");

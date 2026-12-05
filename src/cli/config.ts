@@ -2,8 +2,9 @@
 //
 //   { "size": { "ignore": ["studio/src/generated/**"] },
 //     "clones": { "ignore": ["**/templates/**"] } }
-import { existsSync, readFileSync } from "node:fs";
+import { constants, lstatSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import type { HookConfig } from "../hook/types.ts";
 import { EnvironmentError } from "./git.ts";
 
 export const HARNESS_CONFIG = ".harness/config.json";
@@ -15,6 +16,11 @@ export interface HarnessConfig {
   sizeIgnore: string[];
   /** Every glob `od-harness clones` leaves out: od-harness has no jscpd ignore list of its own. */
   clonesIgnore: string[];
+}
+
+export interface HarnessHooks extends HookConfig {
+  readonly stopCommand?: readonly [string, ...string[]];
+  readonly base?: string;
 }
 
 const EXAMPLE = `{"size": {"ignore": ["path/pattern/**"]}, "clones": {"ignore": ["**/generated/**"]}}`;
@@ -38,15 +44,23 @@ function patterns(config: Record<string, unknown>, section: string): string[] {
 
 export function readHarnessSettings(cwd: string): Record<string, unknown> {
   const file = path.join(cwd, HARNESS_CONFIG);
-  if (!existsSync(file)) return {};
-  const text = readFileSync(file, "utf8");
   let config: unknown;
   try {
-    config = JSON.parse(text);
+    if (!statSync(file).isFile())
+      throw new HarnessConfigError(`${HARNESS_CONFIG} must be a regular file`);
+    config = JSON.parse(
+      readFileSync(file, { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NONBLOCK }),
+    );
   } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code === "ENOENT" &&
+      !lstatSync(file, { throwIfNoEntry: false })
+    )
+      return {};
+    if (error instanceof HarnessConfigError) throw error;
     const reason = String(error).replace(/[\r\n]+/g, " ");
     throw new HarnessConfigError(
-      `${HARNESS_CONFIG} is not valid JSON (${reason}). Expected ${EXAMPLE}.`,
+      `${HARNESS_CONFIG} is not valid JSON or could not be read (${reason}). Expected ${EXAMPLE}.`,
     );
   }
   if (typeof config !== "object" || config === null || Array.isArray(config)) {
@@ -60,4 +74,57 @@ export function readHarnessSettings(cwd: string): Record<string, unknown> {
 export function readHarnessConfig(cwd: string): HarnessConfig {
   const record = readHarnessSettings(cwd);
   return { sizeIgnore: patterns(record, "size"), clonesIgnore: patterns(record, "clones") };
+}
+
+function strings(value: unknown, field: string): string[] {
+  if (
+    !Array.isArray(value) ||
+    !value.every((item) => typeof item === "string" && item.length > 0)
+  ) {
+    throw new HarnessConfigError(
+      `${HARNESS_CONFIG}: hooks.${field} must contain only non-empty strings`,
+    );
+  }
+  return value as string[];
+}
+
+export function readHarnessHooks(cwd: string): HarnessHooks {
+  const { hooks, verify } = readHarnessSettings(cwd);
+  const result: {
+    integrationBranches?: string[];
+    gateFiles?: string[];
+    denyFiles?: string[];
+    stopCommand?: [string, ...string[]];
+    base?: string;
+  } = {};
+  if (hooks !== undefined) {
+    if (typeof hooks !== "object" || hooks === null || Array.isArray(hooks)) {
+      throw new HarnessConfigError(`${HARNESS_CONFIG}: hooks must be an object`);
+    }
+    const fields = hooks as Record<string, unknown>;
+    for (const key of ["integrationBranches", "gateFiles", "denyFiles"] as const) {
+      if (fields[key] !== undefined) result[key] = strings(fields[key], key);
+    }
+    if (fields.stopCommand !== undefined) {
+      const command: unknown = fields.stopCommand;
+      if (
+        !Array.isArray(command) ||
+        !command[0] ||
+        !command.every((arg) => typeof arg === "string" && !arg.includes("\0"))
+      ) {
+        throw new HarnessConfigError(
+          `${HARNESS_CONFIG}: hooks.stopCommand must be a non-empty executable and a list of string arguments`,
+        );
+      }
+      result.stopCommand = command as [string, ...string[]];
+    }
+  }
+  const base = (verify as { base?: unknown } | null | undefined)?.base;
+  if (base !== undefined) {
+    if (typeof base !== "string" || base.trim() === "" || base.startsWith("-")) {
+      throw new HarnessConfigError(`${HARNESS_CONFIG}: verify.base must be a git ref`);
+    }
+    result.base = base;
+  }
+  return result;
 }

@@ -132,6 +132,14 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
   }
 
   evaluateWriteTargets(analysis.writeTargets, ctx, verdicts);
+  if (ctx.resolvePath) {
+    const aliases = analysis.writeTargets.flatMap((write) => {
+      if (write.kind === "inline-code" || write.target === null || write.cwdUnknown) return [];
+      const target = ctx.resolvePath?.(write.target, write.cwd);
+      return target && target !== write.target ? [{ ...write, target }] : [];
+    });
+    evaluateWriteTargets(aliases, ctx, verdicts);
+  }
 
   let logNotice: string | undefined;
   for (const seg of analysis.opaqueSegments) {
@@ -196,7 +204,13 @@ export function evaluateEditTool(
   const verdicts: RuleVerdict[] = [];
   const caseInsensitive = isCaseInsensitivePlatform(ctx.platform);
 
-  for (const target of targets) {
+  const aliases = ctx.resolvePath
+    ? targets.flatMap((target) => {
+        const path = ctx.resolvePath?.(target.path, ctx.cwd);
+        return path && path !== target.path ? [{ ...target, path }] : [];
+      })
+    : [];
+  for (const target of [...targets, ...aliases]) {
     const resolved = resolveRepoRelative(target.path, ctx.cwd, ctx.repoRoot, caseInsensitive);
     if (resolved.relPath === null) continue;
 

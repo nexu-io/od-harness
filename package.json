@@ -30,6 +30,10 @@
       "types": "./dist/plugin.d.mts",
       "default": "./dist/plugin.mjs"
     },
+    "./hook": {
+      "types": "./dist/hook.d.mts",
+      "default": "./dist/hook.mjs"
+    },
     "./presets/*": "./presets/*",
     "./package.json": "./package.json"
   },
@@ -54,7 +58,8 @@
   "dependencies": {
     "jscpd": "catalog:",
     "knip": "catalog:",
-    "oxc-parser": "catalog:"
+    "oxc-parser": "catalog:",
+    "yaml": "catalog:"
   },
   "devDependencies": {
     "@arethetypeswrong/core": "catalog:",
@@ -68,8 +73,7 @@
     "publint": "catalog:",
     "tsdown": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
-    "yaml": "catalog:"
+    "vitest": "catalog:"
   },
   "peerDependencies": {
     "oxlint": "catalog:"

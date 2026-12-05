@@ -1,0 +1,170 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import type { AgentKind } from "../types.ts";
+import type { FileStamp } from "./fingerprints.ts";
+import { missing, readOptional, type HookIO } from "./io.ts";
+
+interface Snapshot {
+  readonly root: string;
+  readonly worktree: string;
+  readonly files: Record<string, FileStamp>;
+}
+
+export interface RepositoryState {
+  readonly projectRoot: string;
+  dirty: boolean;
+  revision?: number;
+  notifiedDirectories: string[];
+  protectedChanges: Record<string, FileStamp | null>;
+  protectionBlocked: boolean;
+  checked?: { fingerprint: string; status: number; notice: string };
+}
+
+export interface SessionState {
+  version: 1;
+  repositories: Record<string, RepositoryState>;
+  pending: Record<string, Snapshot[]>;
+  stopProgress: Record<string, { blocks: number; round?: string }>;
+  pendingNotice?: string;
+  injectedNotice?: string;
+}
+
+export function repoState(state: SessionState, root: string, projectRoot: string): RepositoryState {
+  return (state.repositories[root] ??= {
+    projectRoot,
+    dirty: false,
+    notifiedDirectories: [],
+    protectedChanges: {},
+    protectionBlocked: false,
+  });
+}
+
+function stateFile(agent: AgentKind, session: string): string {
+  const dir = path.join(tmpdir(), "od-harness");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(dir);
+  if (
+    !stat.isDirectory() ||
+    (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))
+  ) {
+    throw new Error("Hook state directory must be owned by the current user and private");
+  }
+  const key = createHash("sha256").update(session).digest("hex");
+  return path.join(dir, `${agent}-${key}.json`);
+}
+
+function load(file: string): SessionState {
+  const text = readOptional(file);
+  if (text === undefined) return { version: 1, repositories: {}, pending: {}, stopProgress: {} };
+  let state: SessionState;
+  try {
+    state = JSON.parse(text) as SessionState;
+  } catch {
+    throw new Error("Hook session state is invalid JSON");
+  }
+  if (state?.version !== 1 || !state.repositories || !state.pending) {
+    throw new Error("Hook session state has an unsupported format");
+  }
+  state.stopProgress ??= {};
+  return state;
+}
+
+function staleLock(file: string, mtime: number): boolean {
+  const pid = Number(readOptional(file));
+  if (Number.isSafeInteger(pid) && pid > 0) {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ESRCH") return true;
+    }
+  }
+  return Date.now() - mtime > 5_000;
+}
+
+async function lockFile(file: string, io: HookIO): Promise<void> {
+  for (;;) {
+    const remaining = io.remaining();
+    try {
+      const fd = openSync(file, "wx", 0o600);
+      try {
+        writeFileSync(fd, String(process.pid));
+      } catch (error) {
+        unlinkSync(file);
+        throw error;
+      } finally {
+        closeSync(fd);
+      }
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    try {
+      const seen = lstatSync(file);
+      if (staleLock(file, seen.mtimeMs)) {
+        const current = lstatSync(file);
+        if (current.ino === seen.ino && current.mtimeMs === seen.mtimeMs) unlinkSync(file);
+        continue;
+      }
+    } catch (error) {
+      if (!missing(error)) throw error;
+    }
+    await delay(Math.min(remaining, 25));
+  }
+}
+
+export async function updateState<T>(
+  io: HookIO,
+  agent: AgentKind,
+  session: string,
+  update: (state: SessionState) => T,
+  onlyExisting = false,
+): Promise<T | undefined> {
+  const file = stateFile(agent, session);
+  if (onlyExisting) {
+    try {
+      lstatSync(file);
+    } catch (error) {
+      if (missing(error)) return undefined;
+      throw error;
+    }
+  }
+  const lock = `${file}.lock`;
+  await lockFile(lock, io);
+  try {
+    const state = load(file);
+    const before = JSON.stringify(state);
+    const result = update(state);
+    const next = JSON.stringify(state);
+    if (next !== before) {
+      io.remaining();
+      const temp = `${file}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(temp, next, { flag: "wx", mode: 0o600 });
+        renameSync(temp, file);
+      } catch (error) {
+        try {
+          unlinkSync(temp);
+        } catch (cleanup) {
+          if (!missing(cleanup)) throw cleanup;
+        }
+        throw error;
+      }
+    }
+    return result;
+  } finally {
+    unlinkSync(lock);
+  }
+}

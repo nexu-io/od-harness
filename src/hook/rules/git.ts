@@ -361,7 +361,7 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
       break;
 
     case "push":
-      evaluateGitPush(subArgs, ctx, verdicts);
+      evaluateGitPush(subArgs, ctx, verdicts, parsed.cwdUnknown ? null : parsed.effectiveCwd);
       break;
 
     case "tag": {
