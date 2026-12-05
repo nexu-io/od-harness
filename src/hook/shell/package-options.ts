@@ -25,7 +25,20 @@ const FILTER_FLAGS: Readonly<Record<string, readonly string[]>> = {
 };
 
 const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = {
-  npm: ["--loglevel", "--registry", "--userconfig", "--globalconfig", "--cache", "--script-shell"],
+  npm: [
+    "--loglevel",
+    "--registry",
+    "--userconfig",
+    "--globalconfig",
+    "--cache",
+    "--script-shell",
+    "--location",
+    "--omit",
+    "--include",
+    "--tag",
+    "--otp",
+    "--access",
+  ],
   pnpm: [
     "--reporter",
     "--loglevel",
@@ -38,6 +51,14 @@ const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = {
     "--changed-files-ignore-pattern",
     "--resume-from",
     "--workspace-concurrency",
+    "--state-dir",
+    "--registry",
+    "--env-file",
+    "--npmrc-auth-file",
+    "--workspace-packages",
+    "--https-proxy",
+    "--http-proxy",
+    "--no-proxy",
   ],
   yarn: ["--mode", "--config"],
   bun: ["--config", "-c", "--env-file"],

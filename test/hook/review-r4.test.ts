@@ -6,9 +6,9 @@
 // - `caliber: "I5"` (WN13, WN14) is allowed under the I5 decision: the protected name is not on the
 //   writing command itself.
 // - Cases in the three families the owner chose not to chase (docs/hooks.md, "Known limits") are listed
-//   with `it.todo` and are not asserted: constant propagation and argument binding (review I2), other
+//   as TODO tests: constant propagation and argument binding (review I2), other
 //   interpreters and pass-through channels (I3), and file-writing commands the hook does not model (I4).
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import {
   ALL_AGENTS,
   createCoreHookRegistry,
@@ -546,7 +546,9 @@ describe("independent review round 4, appendix A (126 cases)", () => {
   }
 
   for (const c of KNOWN_LIMIT_CASES) {
-    it.todo(`${c.id} [${LIMIT_LABELS[c.limit]}]: ${c.command}`);
+    it(`${c.id} [${LIMIT_LABELS[c.limit]}]: ${c.command}`, { todo: true }, () => {
+      assert.fail("Define the expected verdict before enabling this case");
+    });
   }
 
   it("renders every asserted case within each agent's output contract", async () => {

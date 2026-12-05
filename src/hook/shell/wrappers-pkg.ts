@@ -212,8 +212,8 @@ export function isImplicitPackageCommand(manager: string, command: string): bool
   );
 }
 
-function leadingPackageOptions(manager: string, rest: readonly ResolvedArg[]) {
-  let nextIndex = 0;
+function leadingPackageOptions(manager: string, rest: readonly ResolvedArg[], start = 0) {
+  let nextIndex = start;
   let cwdOverride: string | undefined;
   for (
     let option = readPackageOption(manager, rest, nextIndex);
@@ -314,16 +314,14 @@ export function consumePnpm(
   rest: readonly ResolvedArg[],
   sink: WrapperCollector,
 ): WrapperStep | null {
-  const { nextIndex: k, cwdOverride } = leadingPackageOptions("pnpm", rest);
+  const { nextIndex, cwdOverride } = leadingPackageOptions("pnpm", rest);
   const withCwd = cwdOverride ? { cwdOverride } : {};
+  let k = nextIndex;
   let sub = rest[k]?.value;
   if (sub === null || sub === undefined) return null;
   // `pnpm recursive exec ...` (also `pnpm m`, `pnpm multi`) runs the next command in every project.
   if (resolvePackageManagerCommand("pnpm", sub) === "recursive") {
-    k++;
-    while (k < rest.length && rest[k]?.value?.startsWith("-")) {
-      k += PNPM_GLOBAL_VALUE_FLAGS.has(rest[k]?.value ?? "") ? 2 : 1;
-    }
+    k = leadingPackageOptions("pnpm", rest, k + 1).nextIndex;
     sub = rest[k]?.value;
     if (sub === null || sub === undefined) return null;
   }

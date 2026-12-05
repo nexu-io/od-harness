@@ -1,5 +1,6 @@
 // Package manager rules (Plan 2.1.2 rows 9, 14, 19, 23): publishing, forwarded baseline flags,
 // dependency changes and the ways a package manager can remove the installed harness.
+import { readPackageOption } from "../shell/package-options.ts";
 import type { AnalyzedCommand, ResolvedArg } from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
 import { evaluateOpaqueKeywordFallback } from "./opaque.ts";
@@ -15,48 +16,6 @@ function argsMentionHarnessPackage(args: readonly ResolvedArg[]): boolean {
   });
 }
 
-/** Options before the subcommand that take the next argument as their value. */
-const GLOBAL_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
-  pnpm: new Set([
-    "-C",
-    "--dir",
-    "--filter",
-    "-F",
-    "--filter-prod",
-    "--config",
-    "--store-dir",
-    "--state-dir",
-    "--reporter",
-    "--loglevel",
-    "--registry",
-    "--env-file",
-    "--npmrc-auth-file",
-    "--workspace-packages",
-    "--https-proxy",
-    "--http-proxy",
-    "--no-proxy",
-  ]),
-  npm: new Set([
-    "--prefix",
-    "-C",
-    "-w",
-    "--workspace",
-    "--loglevel",
-    "--registry",
-    "--userconfig",
-    "--globalconfig",
-    "--cache",
-    "--location",
-    "--omit",
-    "--include",
-    "--tag",
-    "--otp",
-    "--access",
-  ]),
-  yarn: new Set(["--cwd", "--mode", "--config"]),
-  bun: new Set(["--cwd", "-c", "--config"]),
-};
-
 interface PackageManagerSubcommand {
   /** The subcommand word as written. */
   readonly sub: string;
@@ -69,25 +28,25 @@ function findPackageManagerSubcommand(
   pm: string,
   args: readonly ResolvedArg[],
 ): PackageManagerSubcommand | "dynamic" | null {
-  const valueFlags = GLOBAL_VALUE_FLAGS[pm] ?? new Set<string>();
   let found: PackageManagerSubcommand | null = null;
-  for (let i = 0; i < args.length; i++) {
-    const v = args[i]?.value;
+  for (let i = 0; i < args.length;) {
+    const subIdx = i;
+    const v = args[i++]?.value;
     if (v === null || v === undefined) return found ?? "dynamic";
     if (!v) continue;
     if (v === "--") return found;
-    if (valueFlags.has(v)) {
-      i++;
+    const option = readPackageOption(pm, args, subIdx);
+    if (option) {
+      i = option.nextIndex;
       continue;
     }
-    if (v.startsWith("-")) continue;
     const command = resolvePackageManagerCommand(pm, v) ?? v;
     // `pnpm recursive <command>` (also `pnpm m`, `pnpm multi`) runs <command> in every project.
     if (found === null && pm === "pnpm" && command === "recursive") {
-      found = { sub: v, command, subIdx: i };
+      found = { sub: v, command, subIdx };
       continue;
     }
-    return { sub: v, command, subIdx: i };
+    return { sub: v, command, subIdx };
   }
   return found;
 }

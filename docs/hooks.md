@@ -186,7 +186,7 @@ The owner decisions keep these strict readings; each errs toward denying:
 
 ## Known limits
 
-The hook stops the common ways of writing a dangerous command. Three families of commands are left to server-side controls instead (owner decision of 12-05 on review round 4): chasing them would mean modeling more languages and runtime state than a pre-execution check can carry. Commands in these families may be allowed by the hook. Their review cases are kept in `test/hook/review-r4.test.ts` as `it.todo` entries, labeled with the family.
+The hook stops the common ways of writing a dangerous command. Three families of commands are left to server-side controls instead (owner decision of 12-05 on review round 4): chasing them would mean modeling more languages and runtime state than a pre-execution check can carry. Commands in these families may be allowed by the hook. Their review cases are kept in `test/hook/review-r4.test.ts` as TODO tests, labeled with the family.
 
 What backstops them:
 

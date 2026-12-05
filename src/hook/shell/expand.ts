@@ -58,6 +58,21 @@ function stdinShellOf(cmd: CommandNode, state: ShellState): string | null {
   return null;
 }
 
+/** Text a simple command writes: its `echo`/`printf` output, here-docs, here-strings, piped echo. */
+function writtenContent(
+  node: SimpleCommandNode,
+  state: ShellState,
+  piped: string | null,
+): string | null {
+  const parts = [extractStaticEchoOrPrintf(node, state), piped];
+  for (const r of node.redirects) {
+    if (r.op === "<<" || r.op === "<<-") parts.push(r.heredocBody ?? null);
+    else if (r.op === "<<<") parts.push(resolveWordStaticOnly(r.target, state).value);
+  }
+  const known = parts.filter((p): p is string => p !== null);
+  return known.length > 0 ? known.join("\n") : null;
+}
+
 export function analyzeShellCommand(
   command: string,
   initialCwd: string,
@@ -367,21 +382,6 @@ export function analyzeShellCommand(
       walkCommand(cmd, state);
       pipedInput = null;
     }
-  }
-
-  /** Text a simple command writes: its `echo`/`printf` output, here-docs, here-strings, piped echo. */
-  function writtenContent(
-    node: SimpleCommandNode,
-    state: ShellState,
-    piped: string | null,
-  ): string | null {
-    const parts = [extractStaticEchoOrPrintf(node, state), piped];
-    for (const r of node.redirects) {
-      if (r.op === "<<" || r.op === "<<-") parts.push(r.heredocBody ?? null);
-      else if (r.op === "<<<") parts.push(resolveWordStaticOnly(r.target, state).value);
-    }
-    const known = parts.filter((p): p is string => p !== null);
-    return known.length > 0 ? known.join("\n") : null;
   }
 
   /** Attach `content` to the file writes `node` added from index `first` on. */
