@@ -25,6 +25,7 @@ const PUSH_LONG_OPTIONS: readonly string[] = [
   "--mirror",
   "--tags",
   "--follow-tags",
+  "--no-follow-tags",
   "--prune",
 ];
 const PUSH_LONG_VALUE_OPTIONS: readonly string[] = [
@@ -237,6 +238,7 @@ export function evaluateGitPush(
   let hasDeleteFlag = false;
   let hasAllOrMirrorOrTags = false;
   let hasPrune = false;
+  let skipFollowTags = false;
   const positionals: ResolvedArg[] = [];
   let optionRemote: ResolvedArg | undefined;
 
@@ -263,6 +265,8 @@ export function evaluateGitPush(
         hasForceFlag = true;
       } else if (option === "--delete") {
         hasDeleteFlag = true;
+      } else if (option === "--no-follow-tags") {
+        skipFollowTags = true;
       } else if (option === "--prune") {
         hasPrune = true;
       } else if (option !== null) {
@@ -315,6 +319,44 @@ export function evaluateGitPush(
     if (cwd === null || (remote && (!remote.isStatic || remote.value === null))) return undefined;
     return ctx.resolvePushTargets(cwd, remote?.value ?? null, implicit);
   };
+  if (
+    ctx.resolveFollowedTags &&
+    cwd !== null &&
+    (!remote || (remote.isStatic && remote.value !== null)) &&
+    !hasAllOrMirrorOrTags &&
+    !hasPrune &&
+    !hasDeleteFlag &&
+    !skipFollowTags
+  ) {
+    const sources: (string | null)[] = [];
+    for (let i = 0; i < refspecArgs.length; i++) {
+      const ref = refspecArgs[i];
+      if (!ref?.isStatic || ref.value === null) {
+        sources.push(null);
+      } else if (ref.value === "tag" && i + 1 < refspecArgs.length) {
+        const name = refspecArgs[++i];
+        sources.push(name?.isStatic && name.value !== null ? `refs/tags/${name.value}` : null);
+      } else {
+        sources.push(parseRefspec(ref.value).src);
+      }
+    }
+    const tags = ctx.resolveFollowedTags(
+      cwd,
+      remote?.value ?? null,
+      sources.length ? sources : null,
+    );
+    if (tags === null) {
+      verdicts.push(
+        makeVerdict(
+          "git-push-bare",
+          ctx,
+          "Git push could not verify which release tags would be followed.",
+        ),
+      );
+    } else {
+      for (const tag of tags) evaluatePushTarget(tag, ctx, verdicts);
+    }
+  }
   if (refspecArgs.length === 0) {
     const targets =
       ctx.resolvePushTargets && (hasAllOrMirrorOrTags || hasPrune)

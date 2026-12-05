@@ -1,4 +1,4 @@
-// The CLI reads process.env here under the env registry exemption in .oxlintrc.json.
+// This module is exempt from od/no-process-env because it bridges hook and subprocess environment variables.
 export function childEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   return { ...process.env, ...extra };
 }

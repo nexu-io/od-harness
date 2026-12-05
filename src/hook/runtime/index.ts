@@ -2,7 +2,7 @@ import {
   defineHook,
   dispatchHook,
   evaluatePreToolCall,
-  DEFAULT_DEADLINE_MS,
+  hookDeadlineMs,
   MAX_STDIN_BYTES,
   type HookRegistry,
 } from "../define.ts";
@@ -15,7 +15,7 @@ import {
   type RenderedHookOutput,
 } from "../types.ts";
 import { canonicalAlias, HookIO } from "./io.ts";
-import { pushTargets } from "./push.ts";
+import { followedTags, pushTargets } from "./push.ts";
 import { repositories, worktreePolicy } from "./repository.ts";
 import {
   advisory,
@@ -65,6 +65,7 @@ function registry(io: HookIO, processCwd: string): HookRegistry {
         let warning = notice;
         let ask: HookOutcome | undefined;
         const pushCache = new Map<string, ReturnType<typeof pushTargets>>();
+        const tagCache = new Map<string, ReturnType<typeof followedTags>>();
         for (const repo of repos) {
           const outcome = evaluatePreToolCall(normalized, {
             agent: normalized.agent,
@@ -73,6 +74,14 @@ function registry(io: HookIO, processCwd: string): HookRegistry {
             platform,
             config: repo.config,
             resolvePath: canonicalAlias,
+            resolveFollowedTags(directory, remote, sources) {
+              const key = JSON.stringify([directory, remote, sources]);
+              const existing = tagCache.get(key);
+              if (existing !== undefined) return existing;
+              const tags = followedTags(io, directory, remote, sources);
+              tagCache.set(key, tags);
+              return tags;
+            },
             resolvePushTargets(directory, remote, implicit) {
               const key = JSON.stringify([directory, remote, implicit]);
               const existing = pushCache.get(key);
@@ -129,17 +138,18 @@ function write(stream: NodeJS.WriteStream, text: string): Promise<void> {
 export async function runHook(agent: string, event: string): Promise<void> {
   let output: RenderedHookOutput;
   if (isAgentKind(agent) && isHookEventKind(event)) {
-    const io = new HookIO(DEFAULT_DEADLINE_MS[agent]);
+    const deadline = hookDeadlineMs(agent, event);
+    const io = new HookIO(deadline);
     const hooks = registry(io, process.cwd());
     let timer: NodeJS.Timeout | undefined;
-    let fault: () => void = () => undefined;
+    let fault: (() => void) | undefined;
     const failure = new Promise<RenderedHookOutput>((resolve) => {
       fault = () => resolve(hooks[event].prebuiltFallback[agent]);
       process.once("uncaughtException", fault);
       process.once("unhandledRejection", fault);
       timer = setTimeout(() => {
         resolve(renderHookErrorOutput(agent, event, "hook exceeded its internal deadline"));
-      }, DEFAULT_DEADLINE_MS[agent]);
+      }, deadline);
     });
     const dispatch = async (): Promise<RenderedHookOutput> => {
       try {
@@ -155,8 +165,10 @@ export async function runHook(agent: string, event: string): Promise<void> {
       output = await Promise.race([failure, dispatch()]);
     } finally {
       clearTimeout(timer);
-      process.removeListener("uncaughtException", fault);
-      process.removeListener("unhandledRejection", fault);
+      if (fault) {
+        process.removeListener("uncaughtException", fault);
+        process.removeListener("unhandledRejection", fault);
+      }
       if (!process.stdin.readableEnded) process.stdin.destroy();
     }
   } else {

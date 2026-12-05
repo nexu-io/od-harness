@@ -1,4 +1,6 @@
+import { isProtectedTag } from "../rules/data.ts";
 import { type PushTargetInfo } from "../types.ts";
+import { configEntries } from "./git-config.ts";
 import type { HookIO } from "./io.ts";
 
 const HEADS = "refs/heads/";
@@ -11,15 +13,10 @@ function currentBranch(io: HookIO, cwd: string): string | undefined {
 
 function gitConfig(io: HookIO, cwd: string): Map<string, string[]> {
   const settings = new Map<string, string[]>();
-  for (const item of (io.git(cwd, ["config", "--includes", "--null", "--list"]) ?? "").split(
-    "\0",
-  )) {
-    if (!item) continue;
-    const separator = item.indexOf("\n");
-    const key = separator === -1 ? item : item.slice(0, separator);
-    const value = separator === -1 ? "true" : item.slice(separator + 1);
+  const output = io.git(cwd, ["config", "--includes", "--null", "--list"]) ?? "";
+  for (const [key, value] of configEntries(output)) {
     const values = settings.get(key) ?? [];
-    values.push(value);
+    values.push(value ?? "true");
     settings.set(key, values);
   }
   return settings;
@@ -71,16 +68,8 @@ function configuredTargets(
   });
 }
 
-export function pushTargets(
-  io: HookIO,
-  cwd: string,
-  explicitRemote: string | null,
-  implicit: boolean,
-): readonly PushTargetInfo[] {
-  if (io.git(cwd, ["rev-parse", "--is-inside-work-tree"], 128) === null) return [];
+function pushConfig(io: HookIO, cwd: string, explicitRemote: string | null) {
   const branch = currentBranch(io, cwd);
-  if (!implicit) return branch ? [target(branch)] : [];
-
   const config = gitConfig(io, cwd);
   const get = (name: string): string | undefined => config.get(name)?.at(-1);
   const upstream = branch && get(`branch.${branch}.remote`);
@@ -90,23 +79,40 @@ export function pushTargets(
     get("remote.pushdefault") ??
     upstream ??
     "origin";
-  const enabled = (key: string): boolean => /^(true|yes|on|[1-9]\d*)$/i.test(get(key) ?? "");
-  if (enabled(`remote.${remote}.mirror`) || enabled("push.followtags")) {
-    throw new Error(
-      "Git push configuration enables mirroring or following tags. Review the remote configuration",
-    );
-  }
-  const specs = config.get(`remote.${remote}.push`);
-  if (specs) return configuredTargets(io, cwd, branch, specs);
+  const enabled = (key: string): boolean =>
+    /^(true|yes|on|[+-]?\d*[1-9]\d*)$/i.test(get(key) ?? "");
+  return {
+    branch,
+    remote,
+    upstream,
+    specs: config.get(`remote.${remote}.push`),
+    merges: branch ? config.get(`branch.${branch}.merge`) : undefined,
+    mirror: enabled(`remote.${remote}.mirror`),
+    followTags: enabled("push.followtags"),
+    mode: get("push.default")?.toLowerCase() ?? "simple",
+  };
+}
 
-  const mode = get("push.default")?.toLowerCase() ?? "simple";
-  if (mode === "matching") {
-    throw new Error(
-      "Git push.default=matching can update multiple branches. Use an explicit branch refspec",
-    );
+export function pushTargets(
+  io: HookIO,
+  cwd: string,
+  explicitRemote: string | null,
+  implicit: boolean,
+): readonly PushTargetInfo[] {
+  if (io.git(cwd, ["rev-parse", "--is-inside-work-tree"], 128) === null) return [];
+  if (!implicit) {
+    const branch = currentBranch(io, cwd);
+    return branch ? [target(branch)] : [];
   }
-  if (!branch || mode === "nothing") return [];
-  const merges = config.get(`branch.${branch}.merge`);
+  const { branch, remote, upstream, specs, merges, mirror, mode } = pushConfig(
+    io,
+    cwd,
+    explicitRemote,
+  );
+  if (mirror)
+    throw new Error("Git push configuration enables mirroring. Review the remote configuration");
+  if (specs) return configuredTargets(io, cwd, branch, specs);
+  if (!branch || mode === "matching" || mode === "nothing") return [];
   if (
     (mode === "upstream" || mode === "tracking" || mode === "simple") &&
     remote === upstream &&
@@ -118,4 +124,107 @@ export function pushTargets(
   }
   if (mode === "current" || mode === "simple") return [target(branch)];
   return [];
+}
+
+export function followedTags(
+  io: HookIO,
+  cwd: string,
+  explicitRemote: string | null,
+  explicitSources: readonly (string | null)[] | null,
+): readonly PushTargetInfo[] | null {
+  if (io.git(cwd, ["rev-parse", "--is-inside-work-tree"], 128) === null) return [];
+  const { branch, remote, upstream, specs, merges, mode, followTags } = pushConfig(
+    io,
+    cwd,
+    explicitRemote,
+  );
+  if (!followTags) return [];
+  const tags =
+    io.git(cwd, ["for-each-ref", "--format=%(objecttype)%09%(refname)", "refs/tags/v*"]) ?? "";
+  if (!tags.startsWith("tag\t") && !tags.includes("\ntag\t")) return [];
+
+  let sources = explicitSources;
+  if (sources === null) {
+    if (specs) {
+      sources = specs.map((spec) => spec.replace(/^\+/, "").split(":")[0] ?? "");
+    } else {
+      if (mode === "matching") return null;
+      if (!branch || mode === "nothing") return [];
+      if (
+        (mode === "upstream" || mode === "tracking") &&
+        (remote !== upstream || merges?.length !== 1)
+      )
+        return [];
+      if (mode === "simple" && remote === upstream && merges && merges[0] !== `${HEADS}${branch}`)
+        return [];
+      sources = [`${HEADS}${branch}`];
+    }
+  }
+
+  const reachable = new Set<string>();
+  for (const source of new Set(sources)) {
+    if (!source) continue;
+    const commit = io
+      .git(cwd, ["rev-parse", "--verify", "--end-of-options", `${source}^{commit}`], 128)
+      ?.trim();
+    if (!commit) continue;
+    const merged =
+      io.git(cwd, [
+        "for-each-ref",
+        "--merged",
+        commit,
+        "--format=%(objecttype)%09%(refname)",
+        "refs/tags/v*",
+      ]) ?? "";
+    for (const item of merged.trimEnd().split("\n")) {
+      const ref = item.slice(4);
+      if (item.startsWith("tag\t") && isProtectedTag(ref)) reachable.add(ref);
+    }
+  }
+  if (reachable.size === 0) return sources.includes(null) ? null : [];
+  const urls = io
+    .git(cwd, ["remote", "get-url", "--push", "--all", "--", remote], 2)
+    ?.trimEnd()
+    .split("\n") ?? [remote];
+  let unknown = sources.includes(null);
+  const missing = new Set<string>();
+  for (const url of urls) {
+    const advertisement = io.git(
+      cwd,
+      [
+        "-c",
+        "credential.helper=",
+        "-c",
+        "core.gitProxy=none",
+        "ls-remote",
+        "--refs",
+        "--tags",
+        "--",
+        url,
+        "refs/tags/v*",
+      ],
+      128,
+      {
+        timeout: 650,
+        env: {
+          GIT_ALLOW_PROTOCOL: "file:git:http:https:ssh",
+          GIT_SSH_COMMAND: "ssh -oBatchMode=yes",
+        },
+      },
+    );
+    if (advertisement === null) {
+      unknown = true;
+      continue;
+    }
+    const advertised = new Set(
+      advertisement
+        .trimEnd()
+        .split("\n")
+        .map((line) => line.split("\t")[1]),
+    );
+    for (const tag of reachable) {
+      if (!advertised.has(tag)) missing.add(tag);
+    }
+  }
+  return missing.size > 0 ? [...missing].map((tag) => target(tag)) : unknown ? null : [];
 }

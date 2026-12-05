@@ -24,6 +24,7 @@ interface Snapshot {
 export interface RepositoryState {
   readonly projectRoot: string;
   dirty: boolean;
+  revision?: number;
   notifiedDirectories: string[];
   protectedChanges: Record<string, FileStamp | null>;
   protectionBlocked: boolean;
@@ -79,17 +80,44 @@ function load(file: string): SessionState {
   return state;
 }
 
+function staleLock(file: string, mtime: number): boolean {
+  const pid = Number(readOptional(file));
+  if (Number.isSafeInteger(pid) && pid > 0) {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ESRCH") return true;
+    }
+  }
+  return Date.now() - mtime > 5_000;
+}
+
 async function lockFile(file: string, io: HookIO): Promise<void> {
   for (;;) {
     const remaining = io.remaining();
     try {
-      closeSync(openSync(file, "wx", 0o600));
+      const fd = openSync(file, "wx", 0o600);
+      try {
+        writeFileSync(fd, String(process.pid));
+      } catch (error) {
+        unlinkSync(file);
+        throw error;
+      } finally {
+        closeSync(fd);
+      }
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
     try {
-      if (Date.now() - lstatSync(file).mtimeMs > 30_000) unlinkSync(file);
+      const seen = lstatSync(file);
+      if (staleLock(file, seen.mtimeMs)) {
+        const current = lstatSync(file);
+        if (current.ino === seen.ino && current.mtimeMs === seen.mtimeMs) unlinkSync(file);
+        continue;
+      }
     } catch (error) {
       if (!missing(error)) throw error;
     }
@@ -101,7 +129,7 @@ export async function updateState<T>(
   io: HookIO,
   agent: AgentKind,
   session: string,
-  update: (state: SessionState) => T | Promise<T>,
+  update: (state: SessionState) => T,
   onlyExisting = false,
 ): Promise<T | undefined> {
   const file = stateFile(agent, session);
@@ -118,7 +146,7 @@ export async function updateState<T>(
   try {
     const state = load(file);
     const before = JSON.stringify(state);
-    const result = await update(state);
+    const result = update(state);
     const next = JSON.stringify(state);
     if (next !== before) {
       io.remaining();

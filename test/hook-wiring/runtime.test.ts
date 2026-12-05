@@ -1,5 +1,14 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -437,3 +446,190 @@ describe("post-tool feedback and Stop gate", () => {
     expect(readFileSync(path.join(root, "src/example.ts"), "utf8")).toContain("version = 4");
   });
 });
+
+describe("wiring review regressions", () => {
+  it("E08 permits ordinary branch tracking updates without a notice or a Stop block", () => {
+    const remote = path.join(sandbox, "origin.git");
+    git("init", "-q", "--bare", remote);
+    git("remote", "add", "origin", remote);
+    git("config", "branch.autoSetupMerge", "true");
+    git("update-ref", "refs/remotes/origin/other", "HEAD");
+    const commands = [
+      ["switch", "-c", "feat/switch", "origin/main"],
+      ["checkout", "-b", "feat/checkout", "origin/main"],
+      ["branch", "--set-upstream-to=origin/other"],
+      ["push", "-u", "origin", "feat/checkout"],
+    ];
+    for (const args of commands) {
+      const payload = bash("cc", ["git", ...args].join(" "));
+      expect(decision(invoke("cc", "pre-bash", payload))).toBe("allow");
+      git(...args);
+      expect(invoke("cc", "post-tool", payload).output).toEqual({});
+      expect(invoke("cc", "stop", stop("cc")).output).toEqual({});
+    }
+  });
+
+  it.each(["core.hooksPath", "alias.publish"] as const)(
+    "E08 reports sensitive Git config changes to %s and blocks Stop",
+    (key) => {
+      const payload = bash("cc", "node script.mjs");
+      expect(decision(invoke("cc", "pre-bash", payload))).toBe("allow");
+      git("config", "--local", key, "changed");
+      expect(invoke("cc", "post-tool", payload).output["systemMessage"]).toContain(".git/config");
+      expect(decision(invoke("cc", "stop", stop("cc")))).toBe("block");
+      git("config", "--local", "--unset", key);
+      expect(invoke("cc", "stop", stop("cc", true)).output).toEqual({});
+    },
+  );
+
+  it.each(["cc", "codex", "agy"] as const)("E14 configures the hook timeouts for %s", (agent) => {
+    const preTimeout = agent === "cc" ? 5 : 10;
+    expect(hookCommand(agent, "pre-bash").timeout).toBe(preTimeout);
+    expect(hookCommand(agent, "pre-edit").timeout).toBe(preTimeout);
+    expect(hookCommand(agent, "stop").timeout).toBe(60);
+  });
+
+  it("E14 blocks Stop for Claude Code after a 4.5 second check fails", () => {
+    dirtyForStop("setTimeout(() => { console.error('slow finding'); process.exitCode = 1 }, 4500)");
+    const result = invoke("cc", "stop", stop("cc"));
+    expect(decision(result)).toBe("block");
+    expect(result.output["reason"]).toContain("slow finding");
+  }, 10_000);
+
+  it("E16 allows pre-bash while Stop runs and after the Stop hook is killed", async () => {
+    dirtyForStop("require('node:fs').writeFileSync('running', ''); setTimeout(() => {}, 2500)");
+    const { executable, args, options } = invocation("cc", "stop");
+    const child = spawn(executable, args, options);
+    const closed = new Promise((resolve) => child.once("exit", resolve));
+    try {
+      child.stdin.end(JSON.stringify(stop("cc")));
+      await expect.poll(() => existsSync(path.join(root, "running"))).toBe(true);
+      const started = performance.now();
+      expect(decision(invoke("cc", "pre-bash", bash("cc", "ls")))).toBe("allow");
+      expect(performance.now() - started).toBeLessThan(1200);
+    } finally {
+      child.kill("SIGKILL");
+      await closed;
+    }
+    expect(decision(invoke("cc", "pre-bash", bash("cc", "pwd")))).toBe("allow");
+  }, 10_000);
+
+  it("E16 recovers immediately from a lock left by a dead process", () => {
+    const owner = spawnSync(process.execPath, ["-e", ""]);
+    expect(owner.status).toBe(0);
+    const key = createHash("sha256").update("fixture-session").digest("hex");
+    mkdirSync(path.join(tmp, "od-harness"), { mode: 0o700 });
+    writeFileSync(path.join(tmp, "od-harness", `cc-${key}.json.lock`), String(owner.pid));
+    expect(decision(invoke("cc", "pre-bash", bash("cc", "ls")))).toBe("allow");
+  }, 10_000);
+
+  it("E15 blocks on large stdout and stderr and keeps the tail", () => {
+    dirtyForStop(
+      "process.stdout.write('old finding\\n' + 'x'.repeat(800_000)); process.stderr.write('tail finding'); process.exitCode = 1",
+    );
+    const result = invoke("cc", "stop", stop("cc"));
+    expect(decision(result)).toBe("block");
+    expect(result.output["reason"]).toContain("tail finding");
+    expect(result.output["reason"]).not.toContain("old finding");
+  });
+
+  it("E11 reminds Antigravity about each matching ancestor once and skips repository root", () => {
+    write("AGENTS.md", "root");
+    write("studio/AGENTS.md", "studio");
+    write("studio/src/AGENTS.md", "src");
+    const first = invoke("agy", "post-tool", edit("agy", "studio/src/deep/x.ts"));
+    expect(first.output["overwriteResult"]).toContain("Read studio/AGENTS.md");
+    expect(first.output["overwriteResult"]).toContain("Read studio/src/AGENTS.md");
+    expect(invoke("agy", "post-tool", edit("agy", "studio/src/deep/y.ts")).output).toEqual({});
+    expect(invoke("agy", "post-tool", edit("agy", "root.ts")).output).toEqual({});
+  });
+
+  it("E12 lints a file with the root configuration despite a nested configuration", () => {
+    write("src/.oxlintrc.json", '{"rules":{"no-console":"off"}}');
+    write("src/example.ts", "console.log(1);");
+    expect(JSON.stringify(invoke("cc", "post-tool", edit("cc")).output)).toContain("no-console");
+  });
+
+  it.each(["cc", "codex", "agy"] as const)(
+    "E05 treats matching pushes as unresolved for %s",
+    (agent) => {
+      git("switch", "-qc", "feat/wiring");
+      git("config", "push.default", "matching");
+      const result = invoke(agent, "pre-bash", bash(agent, "git push"));
+      expect(decision(result)).toBe(agent === "cc" ? "ask" : "allow");
+      expect(JSON.stringify(result.output)).toContain("could not be resolved statically");
+    },
+  );
+
+  it("E06 checks only missing reachable annotated release tags for all refspec forms", () => {
+    const remote = path.join(sandbox, "origin.git");
+    git("clone", "-q", "--bare", ".", remote);
+    git("remote", "add", "origin", remote);
+    git("switch", "-qc", "feat/wiring");
+    git("config", "push.default", "current");
+    git("config", "push.followTags", "true");
+    git("tag", "-am", "Already on remote", "v-existing");
+    execFileSync("git", ["-C", remote, "tag", "v-existing"]);
+    git("tag", "v-lightweight");
+    git("commit", "--allow-empty", "-qm", "other history");
+    git("tag", "-am", "Unreachable", "v-unreachable");
+    git("reset", "--hard", "HEAD^");
+    const commands = [
+      "git push",
+      "git push origin",
+      "git push origin feat/wiring",
+      "git push origin HEAD:refs/heads/feat/wiring",
+    ];
+    for (const command of commands) {
+      expect(invoke("cc", "pre-bash", bash("cc", command)).output).toEqual({});
+    }
+    git("tag", "-am", "New release tag", "v-new");
+    for (const command of commands) {
+      const result = invoke("cc", "pre-bash", bash("cc", command));
+      expect(decision(result)).toBe("deny");
+      expect(JSON.stringify(result.output)).toContain("refs/tags/v-new");
+    }
+    expect(
+      invoke("cc", "pre-bash", bash("cc", "git push --no-follow-tags origin feat/wiring")).output,
+    ).toEqual({});
+  });
+
+  it("E01 allows recovery from a deleted working directory", () => {
+    const deleted = path.join(root, "build");
+    mkdirSync(deleted);
+    rmSync(deleted, { recursive: true });
+    expect(invoke("cc", "pre-bash", bash("cc", "cd .. && ls", deleted)).output).toEqual({});
+  });
+
+  it("E19 checks default and named catalog versions and skips unresolved entries", () => {
+    const pkgName = "@opendesignai/harness";
+    const session = { cwd: root, session_id: "fixture-session", source: "startup" };
+    write("package.json", JSON.stringify({ devDependencies: { [pkgName]: "catalog:" } }));
+    expect(invoke("cc", "session-start", session).output).toEqual({});
+    write(
+      "pnpm-workspace.yaml",
+      `catalog: { '${pkgName}': '1.0.0' }\ncatalogs:\n  preview:\n    '${pkgName}': 2.0.0\n`,
+    );
+    expect(invoke("cc", "session-start", session).output).toEqual({});
+    write("package.json", JSON.stringify({ devDependencies: { [pkgName]: "catalog:preview" } }));
+    expect(invoke("cc", "session-start", session).output["systemMessage"]).toContain(
+      "version differs",
+    );
+    write("pnpm-workspace.yaml", "catalogs: [");
+    expect(invoke("cc", "session-start", session).output).toEqual({});
+  });
+
+  it("reports a missing Oxlint install with one actionable line", () => {
+    rmSync(path.join(root, "node_modules/oxlint"));
+    const result = invoke("cc", "post-tool", edit("cc"));
+    expect(result.output["systemMessage"]).toBe(
+      "Oxlint is not installed. Run npm ci or pnpm install --frozen-lockfile.",
+    );
+  });
+});
+
+function dirtyForStop(script: string): void {
+  hooks({ stopCommand: [process.execPath, "-e", script] });
+  write("src/example.ts", "export const version = 2;\n");
+  invoke("cc", "post-tool", edit("cc"));
+}

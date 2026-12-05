@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { hookEnv } from "../../cli/child-env.ts";
 import { readHarnessHooks, type HarnessHooks } from "../../cli/config.ts";
@@ -49,7 +49,9 @@ export function repositories(
   io: HookIO,
 ): Repositories {
   if (input.cwd && !path.isAbsolute(input.cwd)) throw new Error("hook cwd must be absolute");
-  const cwd = realpathSync.native(input.cwd || processCwd);
+  const cwd = canonicalPath(input.cwd || processCwd);
+  const cwdExists = statSync(cwd, { throwIfNoEntry: false })?.isDirectory() === true;
+  const cwdRoot = cwdExists ? top(io, cwd) : null;
   let root: string;
   let linked: string | null = null;
   let notice: string | undefined;
@@ -60,19 +62,18 @@ export function repositories(
     }
     root = realpathSync.native(projectDir);
     if (top(io, root) !== root) throw new Error("Start Claude Code from the repository root");
-    const cwdRoot = top(io, cwd);
     if (cwdRoot && cwdRoot !== root && commonGitDir(io, cwdRoot) === commonGitDir(io, root)) {
       linked = cwdRoot;
       notice =
         "Claude Code is using a linked worktree. Its harness version may differ from the project installation.";
     }
   } else {
-    const cwdRoot = top(io, cwd);
     const hookDir = realpathSync.native(processCwd);
     const agyRoot =
       input.agent === "agy" && path.basename(hookDir) === ".agents" ? path.dirname(hookDir) : null;
-    if (!cwdRoot && !agyRoot) throw new Error("Git repository root could not be resolved");
-    root = agyRoot ?? cwdRoot ?? cwd;
+    const resolved = agyRoot ?? cwdRoot ?? (!cwdExists ? top(io, hookDir) : null);
+    if (!resolved) throw new Error("Git repository root could not be resolved");
+    root = resolved;
     if (agyRoot && top(io, agyRoot) !== agyRoot) {
       throw new Error("Antigravity hook directory is outside the repository root");
     }

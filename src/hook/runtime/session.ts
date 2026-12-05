@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { parse } from "yaml";
 import { hookEnv } from "../../cli/child-env.ts";
 import type { HookOutcome, NormalizedHookInput, PlatformKind } from "../types.ts";
 import { analyzeShellCommand } from "../shell/expand.ts";
@@ -10,7 +11,7 @@ import { type HookIO, readOptional } from "./io.ts";
 import { lintEditedFile } from "./lint.ts";
 import { changedProtected, protectedSnapshot } from "./protected.ts";
 import { canonicalFile, inside, knownWorktree, type Repository } from "./repository.ts";
-import { repoState, updateState } from "./state.ts";
+import { repoState, updateState, type RepositoryState } from "./state.ts";
 
 const ALLOW: HookOutcome = { decision: "allow" };
 
@@ -128,7 +129,11 @@ export async function afterTool(
         }
         touched.push(...changed.filter((file) => Object.hasOwn(entry.protectedChanges, file)));
         if (Object.keys(entry.protectedChanges).length === 0) entry.protectionBlocked = false;
-        entry.dirty ||= before.worktree !== worktreeFingerprint(io, repo.root);
+        const dirty = before.worktree !== worktreeFingerprint(io, repo.root);
+        entry.dirty ||= dirty;
+        if (dirty || changed.some((file) => !managed.has(file))) {
+          entry.revision = (entry.revision ?? 0) + 1;
+        }
       }
       if (touched.length > 0) messages.push(protectedNotice([...new Set(touched)]));
     }
@@ -144,18 +149,21 @@ export async function afterTool(
         if (files.size === 0) continue;
         const entry = repoState(state, repo.root, repo.projectRoot);
         entry.dirty = true;
+        entry.revision = (entry.revision ?? 0) + 1;
         for (const file of files) {
-          if (input.agent === "agy") {
-            const dir = path.posix.dirname(file);
-            if (!entry.notifiedDirectories.includes(dir)) {
-              entry.notifiedDirectories.push(dir);
-              const instructions = path.join(repo.root, dir, "AGENTS.md");
-              if (existsSync(instructions)) {
-                messages.push(
-                  `Read ${path.posix.join(dir, "AGENTS.md")} before editing in this directory again.`,
-                );
-              }
-            }
+          for (
+            let dir = path.posix.dirname(file);
+            input.agent === "agy" && dir !== ".";
+            dir = path.posix.dirname(dir)
+          ) {
+            const instructions = path.posix.join(dir, "AGENTS.md");
+            if (
+              entry.notifiedDirectories.includes(dir) ||
+              !existsSync(path.join(repo.root, instructions))
+            )
+              continue;
+            entry.notifiedDirectories.push(dir);
+            messages.push(`Read ${instructions} before editing in this directory again.`);
           }
           lintTargets.push({ root: repo.root, file });
         }
@@ -165,7 +173,9 @@ export async function afterTool(
       messages.push(
         "Shell pre-tool snapshot is missing. Protected file changes could not be checked.",
       );
-      repoState(state, active.root, active.projectRoot).dirty = true;
+      const entry = repoState(state, active.root, active.projectRoot);
+      entry.dirty = true;
+      entry.revision = (entry.revision ?? 0) + 1;
     }
   });
   for (const { root, file } of lintTargets) {
@@ -190,36 +200,20 @@ export async function afterTool(
 
 async function runStopCheck(
   io: HookIO,
-  repo: Repository,
+  root: string,
+  [executable, ...args]: readonly [string, ...string[]],
   fingerprint: string,
-  entry: ReturnType<typeof repoState>,
-): Promise<HookOutcome> {
-  const command = repo.config.stopCommand;
-  if (!command) return ALLOW;
-  let checked = entry.checked;
-  if (checked?.fingerprint === fingerprint && checked.status !== 2) {
-    if (checked.status === 0) entry.dirty = false;
-    return checked.status === 0 ? ALLOW : advisory(checked.notice);
-  }
-  const [executable, ...args] = command;
-  const result = await io.command(repo.root, executable, args, 128 * 1024);
-  const detail = [result.stdout.trim(), result.stderr.trim()]
-    .filter(Boolean)
-    .join("\n")
-    .slice(-4000);
+): Promise<NonNullable<RepositoryState["checked"]>> {
+  const result = await io.commandTail(root, executable, args);
+  const detail = result.output.trim().slice(-4000);
   const status = result.status === 0 || result.status === 1 ? result.status : 2;
   const notice =
     status === 1
-      ? `The od-harness Stop check failed. Fix the reported issues before finishing.\n${detail}`
-      : `The od-harness Stop check could not run (exit ${result.status}).\n${detail}`;
-  checked = { fingerprint, status, notice };
-  entry.checked = checked;
-  if (status === 0) {
-    entry.dirty = false;
-    return ALLOW;
-  }
-  if (status === 2) return advisory(notice);
-  return { decision: "block", reason: notice };
+      ? `The od-harness Stop check failed. Fix the reported issues before finishing.
+${detail}`
+      : `The od-harness Stop check could not run (exit ${result.status}).
+${detail}`;
+  return { fingerprint, status, notice };
 }
 
 export async function stop(
@@ -229,90 +223,132 @@ export async function stop(
   repos: readonly Repository[],
   platform: PlatformKind,
 ): Promise<HookOutcome> {
-  if (!input.sessionId) return ALLOW;
+  const session = input.sessionId;
+  if (!session) return ALLOW;
   if (
     input.agent === "agy" &&
     (input.terminationReason !== "NO_TOOL_CALL" || input.fullyIdle !== true)
   ) {
     return ALLOW;
   }
-  const outcome = await updateState(
+
+  const round = input.stopRound
+    ? createHash("sha256").update(input.stopRound).digest("hex")
+    : undefined;
+  const snapshot = await updateState(
     io,
     input.agent,
-    input.sessionId,
-    async (state) => {
-      const messages: string[] = [];
-      const round = input.stopRound
-        ? createHash("sha256").update(input.stopRound).digest("hex")
-        : undefined;
+    session,
+    (state) => {
       const progress = (state.stopProgress[project.root] ??= { blocks: 0 });
       if (!input.stopHookActive && round && progress.round !== round) {
         progress.round = round;
         progress.blocks = 0;
       }
-      const candidates = [...repos];
-      if (input.agent === "cc") {
-        for (const [root, entry] of Object.entries(state.repositories)) {
-          if (
-            entry.projectRoot !== project.root ||
-            (!entry.dirty && Object.keys(entry.protectedChanges).length === 0) ||
-            candidates.some((repo) => repo.root === root) ||
-            !existsSync(root)
-          )
-            continue;
-          const linked = knownWorktree(io, project, root);
-          if (linked) candidates.push(linked);
-        }
-      }
-      for (const repo of candidates) {
-        const entry = state.repositories[repo.root];
-        if (!entry) continue;
-        if (Object.keys(entry.protectedChanges).length > 0) {
-          const files = protectedSnapshot(io, repo, platform);
-          for (const [file, original] of Object.entries(entry.protectedChanges)) {
-            if (files[file]?.hash === original?.hash) delete entry.protectedChanges[file];
-          }
-          const unrestored = Object.keys(entry.protectedChanges);
-          if (unrestored.length > 0) {
-            const reason = protectedNotice(unrestored);
-            if (!input.stopHookActive && !entry.protectionBlocked && progress.blocks < 2) {
-              entry.protectionBlocked = true;
-              progress.blocks++;
-              return { decision: "block", reason } satisfies HookOutcome;
-            }
-            messages.push(reason);
-          } else {
-            entry.protectionBlocked = false;
-          }
-        }
-        if (input.stopHookActive) {
-          if (entry.checked?.status === 1) messages.push(entry.checked.notice);
-          continue;
-        }
-        if (!entry.dirty || !repo.config.stopCommand) continue;
-        const base = hookEnv().stopBase ?? repo.config.base ?? "origin/main";
-        const diff = changesFingerprint(io, repo.root, base);
-        if (diff === null) {
-          entry.dirty = false;
-          delete entry.checked;
-          continue;
-        }
-        const result = await runStopCheck(io, repo, diff, entry);
-        if (result.decision === "block") {
-          if (progress.blocks < 2) {
-            progress.blocks++;
-            return result;
-          }
-          messages.push(result.reason);
-        }
-        if (result.decision === "allow-with-notice") messages.push(result.notice);
-      }
-      if (messages.length === 0) progress.blocks = 0;
-      return messages.length > 0 ? advisory(messages.join("\n")) : ALLOW;
+      return { repositories: state.repositories, round: progress.round, blocks: progress.blocks };
     },
     true,
   );
-  return outcome ?? ALLOW;
+  if (!snapshot) return ALLOW;
+
+  const candidates = [...repos];
+  if (input.agent === "cc") {
+    for (const [root, entry] of Object.entries(snapshot.repositories)) {
+      if (
+        entry.projectRoot !== project.root ||
+        (!entry.dirty && Object.keys(entry.protectedChanges).length === 0) ||
+        candidates.some((repo) => repo.root === root) ||
+        !existsSync(root)
+      )
+        continue;
+      const linked = knownWorktree(io, project, root);
+      if (linked) candidates.push(linked);
+    }
+  }
+
+  const messages: string[] = [];
+  for (const repo of candidates) {
+    const original = snapshot.repositories[repo.root];
+    if (!original) continue;
+    if (Object.keys(original.protectedChanges).length > 0) {
+      const files = protectedSnapshot(io, repo, platform);
+      const protection = await updateState(io, input.agent, session, (state): HookOutcome => {
+        const entry = state.repositories[repo.root];
+        const progress = state.stopProgress[project.root];
+        if (!entry || entry.revision !== original.revision || progress?.round !== snapshot.round)
+          return ALLOW;
+        for (const [file, previous] of Object.entries(entry.protectedChanges)) {
+          if (files[file]?.hash === previous?.hash) delete entry.protectedChanges[file];
+        }
+        const unrestored = Object.keys(entry.protectedChanges);
+        if (unrestored.length === 0) {
+          entry.protectionBlocked = false;
+          return ALLOW;
+        }
+        const reason = protectedNotice(unrestored);
+        if (!input.stopHookActive && !entry.protectionBlocked && progress && progress.blocks < 2) {
+          entry.protectionBlocked = true;
+          progress.blocks++;
+          return { decision: "block", reason };
+        }
+        return advisory(reason);
+      });
+      if (protection?.decision === "block") return protection;
+      if (protection?.decision === "allow-with-notice") messages.push(protection.notice);
+    }
+    if (input.stopHookActive) {
+      if (original.checked?.status === 1) messages.push(original.checked.notice);
+      continue;
+    }
+    const command = repo.config.stopCommand;
+    if (!original.dirty || !command) continue;
+
+    const base = hookEnv().stopBase ?? repo.config.base ?? "origin/main";
+    const fingerprint = changesFingerprint(io, repo.root, base);
+    const cached = original.checked;
+    const needsCheck =
+      fingerprint !== null && (cached?.fingerprint !== fingerprint || cached.status === 2);
+    const checked = needsCheck
+      ? await runStopCheck(io, repo.root, command, fingerprint)
+      : undefined;
+    const stillCurrent = !checked || changesFingerprint(io, repo.root, base) === fingerprint;
+    const result = await updateState(io, input.agent, session, (state): HookOutcome => {
+      const entry = state.repositories[repo.root];
+      const progress = state.stopProgress[project.root];
+      if (!entry || entry.revision !== original.revision || progress?.round !== snapshot.round)
+        return ALLOW;
+      if (fingerprint === null) {
+        entry.dirty = false;
+        delete entry.checked;
+        return ALLOW;
+      }
+      const prior = entry.checked;
+      if (prior?.fingerprint === fingerprint && prior.status !== 2) {
+        if (prior.status === 0) entry.dirty = false;
+        return prior.status === 0 ? ALLOW : advisory(prior.notice);
+      }
+      if (!checked) return ALLOW;
+      if (stillCurrent) entry.checked = checked;
+      if (checked.status === 0) {
+        if (stillCurrent) entry.dirty = false;
+        return ALLOW;
+      }
+      if (checked.status === 1 && progress && progress.blocks < 2) {
+        progress.blocks++;
+        return { decision: "block", reason: checked.notice };
+      }
+      return advisory(checked.notice);
+    });
+    if (result?.decision === "block") return result;
+    if (result?.decision === "allow-with-notice") messages.push(result.notice);
+  }
+  if (messages.length > 0) return advisory(messages.join("\n"));
+  await updateState(io, input.agent, session, (state) => {
+    const progress = state.stopProgress[project.root];
+    if (progress && progress.round === snapshot.round && progress.blocks === snapshot.blocks)
+      progress.blocks = 0;
+  });
+  return ALLOW;
 }
 
 export async function preInvocation(io: HookIO, input: NormalizedHookInput): Promise<HookOutcome> {
@@ -333,6 +369,22 @@ export async function preInvocation(io: HookIO, input: NormalizedHookInput): Pro
   return feedback ? advisory(feedback) : ALLOW;
 }
 
+function catalogVersion(root: string, pkg: string, name: string): string | undefined {
+  const text = readOptional(path.join(root, "pnpm-workspace.yaml"));
+  if (text === undefined) return undefined;
+  try {
+    const workspace = parse(text) as {
+      catalog?: Record<string, unknown>;
+      catalogs?: Record<string, Record<string, unknown>>;
+    } | null;
+    const version = (name ? workspace?.catalogs?.[name] : workspace?.catalog)?.[pkg];
+    return typeof version === "string" ? version : undefined;
+  } catch {
+    // fail-open: A catalog we cannot parse provides no version to compare.
+    return undefined;
+  }
+}
+
 export function checkInstalled(repo: Repository): HookOutcome {
   const pkg = "@opendesignai/harness";
   const manifest = readOptional(path.join(repo.root, "package.json"));
@@ -341,7 +393,11 @@ export function checkInstalled(repo: Repository): HookOutcome {
     devDependencies?: Record<string, string>;
     dependencies?: Record<string, string>;
   };
-  const expected = declaration.devDependencies?.[pkg] ?? declaration.dependencies?.[pkg];
+  const specifier = declaration.devDependencies?.[pkg] ?? declaration.dependencies?.[pkg];
+  const expected = specifier?.startsWith("catalog:")
+    ? catalogVersion(repo.root, pkg, specifier.slice("catalog:".length))
+    : specifier;
+  if (!expected && specifier?.startsWith("catalog:")) return ALLOW;
   const requireFromRepo = createRequire(path.join(repo.root, "package.json"));
   let installed: { version?: string };
   try {

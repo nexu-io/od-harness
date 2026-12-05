@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstatSync, readdirSync } from "node:fs";
 import path from "node:path";
 import {
@@ -8,6 +9,7 @@ import {
 } from "../paths.ts";
 import type { PlatformKind } from "../types.ts";
 import { stamp, type FileStamp } from "./fingerprints.ts";
+import { configEntries } from "./git-config.ts";
 import { canonicalPath, type HookIO, missing } from "./io.ts";
 import type { Repository } from "./repository.ts";
 
@@ -38,6 +40,29 @@ function protectionPrefix(pattern: string): string {
   const parts = normalizePath(pattern).split("/");
   const wildcard = parts.findIndex((component) => /[*?]/.test(component));
   return (wildcard === -1 ? parts : parts.slice(0, wildcard)).join("/");
+}
+
+const SENSITIVE_CONFIG =
+  /^(?:(?:alias|credential|diff|extensions|fetch|filter|gpg|http|https|include|includeif|merge|protocol|push|receive|remote|rerere|safe|ssh|submodule|transfer|url)\.|core\.(?:attributesfile|bare|editor|fsmonitor|gitproxy|hookspath|ignorecase|pager|sshcommand|worktree)$)/;
+
+function gitConfigStamp(io: HookIO, root: string, file: string): FileStamp | null {
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return null;
+  const actual = canonicalPath(file);
+  if (!lstatSync(actual, { throwIfNoEntry: false })?.isFile()) return stamp(io, file);
+  const contents = io.git(
+    root,
+    ["config", "--file", actual, "--no-includes", "--null", "--list"],
+    3,
+  );
+  if (contents === null) return stamp(io, actual);
+  const entries = configEntries(contents).filter(([key]) => SENSITIVE_CONFIG.test(key));
+  const link = actual === file ? null : stamp(io, file)?.hash;
+  if (!link && entries.length === 0) return null;
+  const hash = createHash("sha256")
+    .update(JSON.stringify([link, entries]))
+    .digest("hex");
+  return { size: entries.length, mtime: 0, hash };
 }
 
 export function protectedSnapshot(io: HookIO, repo: Repository, platform: PlatformKind): Snapshot {
@@ -78,7 +103,11 @@ export function protectedSnapshot(io: HookIO, repo: Repository, platform: Platfo
     if (!directory || metadata.has(directory)) continue;
     metadata.add(directory);
     const label = option === "--git-dir" ? ".git" : "common Git directory";
-    for (const item of ["config", "config.worktree", "hooks", "info", "attributes"]) {
+    for (const item of ["config", "config.worktree"]) {
+      const value = gitConfigStamp(io, root, path.join(directory, item));
+      if (value) snapshot[`${label}/${item}`] = value;
+    }
+    for (const item of ["hooks", "info", "attributes"]) {
       const entry = path.join(directory, item);
       walk(io, entry, (file) =>
         add(file, `${label}/${path.relative(directory, file).split(path.sep).join("/")}`),

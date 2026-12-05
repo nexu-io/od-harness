@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { changedLines } from "../../cli/git.ts";
@@ -24,13 +24,21 @@ export async function lintEditedFile(io: HookIO, root: string, file: string): Pr
   }
 
   const requireFromRepo = createRequire(path.join(root, "package.json"));
-  const manifestPath = requireFromRepo.resolve("oxlint/package.json");
+  let manifestPath: string;
+  try {
+    manifestPath = requireFromRepo.resolve("oxlint/package.json");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "MODULE_NOT_FOUND") throw error;
+    return ["Oxlint is not installed. Run npm ci or pnpm install --frozen-lockfile."];
+  }
+  const config = ".oxlintrc.json";
   const oxlint = path.join(path.dirname(manifestPath), "bin/oxlint");
   const result = await io.command(
     root,
     process.execPath,
     [
       oxlint,
+      ...(existsSync(path.join(root, config)) ? ["-c", config] : []),
       "--format=json",
       "--threads=1",
       "--deny-warnings",

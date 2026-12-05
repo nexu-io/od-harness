@@ -29,11 +29,15 @@ function patterns(config: Record<string, unknown>, section: string): string[] {
   const value = config[section];
   if (value === undefined) return [];
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new HarnessConfigError(`${HARNESS_CONFIG}: "${section}" must be an object, as in ${EXAMPLE}`);
+    throw new HarnessConfigError(
+      `${HARNESS_CONFIG}: "${section}" must be an object, as in ${EXAMPLE}`,
+    );
   }
   const ignore = (value as { ignore?: unknown }).ignore ?? [];
   if (!Array.isArray(ignore) || !ignore.every((p) => typeof p === "string")) {
-    throw new HarnessConfigError(`${HARNESS_CONFIG}: ${section}.ignore must be an array of path patterns`);
+    throw new HarnessConfigError(
+      `${HARNESS_CONFIG}: ${section}.ignore must be an array of path patterns`,
+    );
   }
   return ignore as string[];
 }
@@ -42,7 +46,8 @@ export function readHarnessSettings(cwd: string): Record<string, unknown> {
   const file = path.join(cwd, HARNESS_CONFIG);
   let config: unknown;
   try {
-    if (!statSync(file).isFile()) throw new HarnessConfigError(`${HARNESS_CONFIG} must be a regular file`);
+    if (!statSync(file).isFile())
+      throw new HarnessConfigError(`${HARNESS_CONFIG} must be a regular file`);
     config = JSON.parse(
       readFileSync(file, { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NONBLOCK }),
     );
@@ -59,7 +64,9 @@ export function readHarnessSettings(cwd: string): Record<string, unknown> {
     );
   }
   if (typeof config !== "object" || config === null || Array.isArray(config)) {
-    throw new HarnessConfigError(`${HARNESS_CONFIG} must be a JSON object, for example ${EXAMPLE}.`);
+    throw new HarnessConfigError(
+      `${HARNESS_CONFIG} must be a JSON object, for example ${EXAMPLE}.`,
+    );
   }
   return config as Record<string, unknown>;
 }
@@ -74,7 +81,9 @@ function strings(value: unknown, field: string): string[] {
     !Array.isArray(value) ||
     !value.every((item) => typeof item === "string" && item.length > 0)
   ) {
-    throw new HarnessConfigError(`${HARNESS_CONFIG}: hooks.${field} must contain only non-empty strings`);
+    throw new HarnessConfigError(
+      `${HARNESS_CONFIG}: hooks.${field} must contain only non-empty strings`,
+    );
   }
   return value as string[];
 }

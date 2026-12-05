@@ -58,6 +58,11 @@ export interface HookEvalContext {
    */
   readonly resolvedPushTargets?: readonly PushTargetInfo[];
   readonly resolvePath?: (target: string, cwd: string) => string;
+  readonly resolveFollowedTags?: (
+    cwd: string,
+    remote: string | null,
+    sources: readonly (string | null)[] | null,
+  ) => readonly PushTargetInfo[] | null;
   readonly resolvePushTargets?: (
     cwd: string,
     remote: string | null,

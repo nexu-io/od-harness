@@ -32,6 +32,10 @@ export const DEFAULT_DEADLINE_MS: Readonly<Record<AgentKind, number>> = {
   agy: 8_000,
 };
 
+export function hookDeadlineMs(agent: AgentKind, event: HookEventKind): number {
+  return event === "stop" ? 50_000 : DEFAULT_DEADLINE_MS[agent];
+}
+
 interface HookRuntimeContext extends Omit<HookEvalContext, "cwd"> {
   readonly event: HookEventKind;
 }
@@ -179,7 +183,7 @@ export function defineHook(spec: HookHandlerSpec): DefinedHook {
 
   async function execute(request: HookExecuteRequest): Promise<HookDispatchResult> {
     const agent = request.agent;
-    const deadlineMs = request.deadlineMs ?? DEFAULT_DEADLINE_MS[agent];
+    const deadlineMs = request.deadlineMs ?? hookDeadlineMs(agent, spec.event);
     let settled = false;
     let cancelTimer: (() => void) | null = null;
 

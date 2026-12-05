@@ -58,7 +58,8 @@
   "dependencies": {
     "jscpd": "catalog:",
     "knip": "catalog:",
-    "oxc-parser": "catalog:"
+    "oxc-parser": "catalog:",
+    "yaml": "catalog:"
   },
   "devDependencies": {
     "@arethetypeswrong/core": "catalog:",
@@ -72,8 +73,7 @@
     "publint": "catalog:",
     "tsdown": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
-    "yaml": "catalog:"
+    "vitest": "catalog:"
   },
   "peerDependencies": {
     "oxlint": "catalog:"

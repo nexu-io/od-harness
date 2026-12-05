@@ -1,4 +1,4 @@
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { constants, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -63,22 +63,77 @@ export class HookIO {
     return ms;
   }
 
-  git(cwd: string, args: readonly string[], expectedFailure?: number): string | null {
+  git(
+    cwd: string,
+    args: readonly string[],
+    expectedFailure?: number,
+    options?: { timeout: number; env: Record<string, string> },
+  ): string | null {
     const result = spawnSync("git", ["-C", cwd, "-c", "core.fsmonitor=false", ...args], {
       encoding: "utf8",
-      env: childEnv({ GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" }),
-      timeout: this.remaining(),
+      env: childEnv({ GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", ...options?.env }),
+      timeout: Math.min(this.remaining(), options?.timeout ?? Infinity),
       killSignal: "SIGKILL",
       maxBuffer: 32 * 1024 * 1024,
       windowsHide: true,
     });
     if (result.error) {
       const code = (result.error as NodeJS.ErrnoException).code;
+      if (options && code === "ETIMEDOUT") return null;
       throw new Error(`Git is unavailable or did not complete (${code ?? "error"})`);
     }
     if (result.status === expectedFailure) return null;
     if (result.status !== 0) throw new Error(`Git ${args[0]} failed (exit ${result.status})`);
     return result.stdout;
+  }
+
+  commandTail(
+    cwd: string,
+    executable: string,
+    args: readonly string[],
+  ): Promise<{ status: number; output: string }> {
+    const timeout = this.remaining();
+    return new Promise((resolve, reject) => {
+      const child = spawn(executable, args, {
+        cwd,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      const capacity = 32 * 1024;
+      const collect = (tail: Buffer, chunk: Buffer): Buffer<ArrayBuffer> => {
+        if (chunk.length >= capacity) return Buffer.from(chunk.subarray(-capacity));
+        return Buffer.concat([
+          tail.subarray(Math.max(0, tail.length + chunk.length - capacity)),
+          chunk,
+        ]);
+      };
+      let stdout = Buffer.alloc(0);
+      let stderr = Buffer.alloc(0);
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout = collect(stdout, chunk);
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr = collect(stderr, chunk);
+      });
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        child.stdout.destroy();
+        child.stderr.destroy();
+        reject(new Error("hook exceeded its internal deadline"));
+      }, timeout);
+      child.once("error", (error: NodeJS.ErrnoException) => {
+        clearTimeout(timer);
+        reject(new Error(`Hook command could not complete (${error.code ?? "error"})`));
+      });
+      child.once("close", (status) => {
+        clearTimeout(timer);
+        if (status === null) {
+          reject(new Error("Hook command could not complete (terminated)"));
+          return;
+        }
+        resolve({ status, output: [stdout, stderr].filter((tail) => tail.length > 0).join("\n") });
+      });
+    });
   }
 
   command(
