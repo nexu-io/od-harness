@@ -10,7 +10,7 @@ const WRITE_API_PATTERNS: readonly RegExp[] = [
   /append/i,
   /\b(?:unlink|rename|rmtree|rmdir|truncate|symlink)/i,
   /\b(?:remove|copy\w*|cp|cpSync|rm|rmSync|move|touch|link|linkSync|chmod|output\w*)\s*\(/,
-  /\b(?:File|Dir)\.delete\b|\bFileUtils\.(?:cp|mv|rm|ln|mkdir|touch|chmod|chown|install|remove|copy|move)\w*\b/,
+  /\b(?:File|Dir)\.delete\b|\bFileUtils\.(?:cp|mv|rm|ln|mkdir|touch|chmod|chown|install|remove|copy|move|safe_unlink)\w*\b/,
   /\bshutil\.(?:chown|make_archive|unpack_archive)\s*\(/,
   /\bos\.replace\s*\(/,
   /\.replace\(\s*(['"])[^'"]*\1\s*\)/,
@@ -48,7 +48,7 @@ const EXEC_API_PATTERNS: readonly RegExp[] = [
 
 /** File-opening calls with a string-literal path: callee, path, and the rest of the arguments. */
 const OPEN_CALL =
-  /\b((?:[A-Za-z_]\w*\.)*(?:open\w*|readFile(?:Sync)?|FileIO|ZipFile|TarFile)|File\.new)\s*\(\s*(['"])((?:\\.|(?!\2)[^\\])*)\2\s*(?:,([^)]*))?\)/gi;
+  /\b([A-Za-z_][\w.]*)(?=\s*\(\s*(['"])((?:\\.|(?!\2)[^\\])*)\2\s*(?:,([^)]*))?\))/g;
 const RUBY_OPEN = /\bFile\.(?:new|open)\s+(['"])([^'"]*)\1\s*,\s*([^\s,;]+)/g;
 const PERL_SYSOPEN = /\bsysopen\s*\(?\s*[^,;]+,\s*(['"])([^'"]*)\1\s*,\s*([^,);]+)/g;
 const READ_ONLY_MODE =
@@ -74,6 +74,7 @@ function isReadOnlyMode(arg: string): boolean {
 function opensProtectedForWrite(code: string, isProtected: (path: string) => boolean): boolean {
   for (const m of code.matchAll(OPEN_CALL)) {
     const callee = (m[1] ?? "").slice((m[1] ?? "").lastIndexOf(".") + 1);
+    if (!/open|file/i.test(callee) && m[1] !== "File.new") continue;
     if (!isProtected(m[3] ?? "")) continue;
     const rest = m[4] ?? "";
     if (/^read/i.test(callee)) {

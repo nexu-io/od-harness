@@ -206,6 +206,12 @@ const cases: readonly (readonly [string, string, "allow" | "deny" | "destructive
   ],
   ["include dev", "NODE_ENV=production npm ci --include=dev", "allow"],
   ["only optional", "npm ci --omit optional", "allow"],
+  ["Ruby sysopen flag operand", "ruby -e 'IO.sysopen(\"package.json\", 513)'", "deny"],
+  [
+    "Ruby file utility removal",
+    "ruby -rfileutils -e 'FileUtils.safe_unlink \"package.json\"'",
+    "deny",
+  ],
   ["read-only sysopen", "perl -e 'sysopen(F, \"package.json\", 0)'", "allow"],
   [
     "read-only fileinput",
