@@ -137,6 +137,15 @@ it("retains Claude settings and unrelated attributes while repairing managed ent
   expect(runInit(repo.dir, true).ok).toBe(true);
 });
 
+it.each([
+  ["gh pr merge 12 --admin", "Bash(gh pr merge * --admin)"],
+  ["gh pr merge --admin", "Bash(gh pr merge --admin *)"],
+  ["gh pr merge 12 --admin --squash", "Bash(gh pr merge * --admin *)"],
+])("generates a Claude Code deny rule for %s", (_command, rule) => {
+  runInit(repo.dir, false);
+  expect(JSON.parse(read(CLAUDE)).permissions.deny).toContain(rule);
+});
+
 it("respects CODEOWNERS location precedence, scope, and the last matching rule", () => {
   runInit(repo.dir, false);
   repo.write("CODEOWNERS", "* @ignored\n");

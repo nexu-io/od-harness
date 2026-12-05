@@ -24,6 +24,8 @@ const CC_DENY = [
   "Bash(npm dist-tag *)",
   "Bash(npm unpublish *)",
   "Bash(npm deprecate *)",
+  "Bash(gh pr merge --admin *)",
+  "Bash(gh pr merge * --admin)",
   "Bash(gh pr merge * --admin *)",
 ];
 
