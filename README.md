@@ -32,6 +32,7 @@ Status: alpha (0.2.0-alpha.0). Distributed through the public npm registry as `@
 | [`od/no-error-message-match`](docs/rules/no-error-message-match.md)     | base                       | decisions made by matching error message text                                                                                                                                        |
 | [`od/no-cjk-literal`](docs/rules/no-cjk-literal.md)                     | base                       | CJK text in source literals and JSX text                                                                                                                                             |
 | [`od/no-constant-flag`](docs/rules/no-constant-flag.md)                 | base                       | module-level `const xxxEnabled = true` feature toggles                                                                                                                               |
+| [`od/no-commented-out-code`](docs/rules/no-commented-out-code.md)       | base                       | commented-out JavaScript, TypeScript and JSX                                                                                                                                         |
 
 Every rule is tested with ESLint's `RuleTester` and with the same cases run through the Oxlint CLI; both must report the same diagnostics. Together with `scripts/hit-compare.ts`, which compares ESLint and Oxlint hits on real code, that suite is the regression gate for Oxlint upgrades.
 
