@@ -68,7 +68,11 @@ export default defineConfig([
   // attw check the packed package once, here.
   {
     ...shared,
-    entry: { plugin: "src/plugin/index.ts", hook: "src/hook/runtime/index.ts" },
+    entry: {
+      plugin: "src/plugin/index.ts",
+      hook: "src/hook/runtime/index.ts",
+      report: "src/cli/report.ts",
+    },
     deps: { onlyBundle: [] },
     dts: { generator: "oxc" },
     publint: { level: "suggestion" },

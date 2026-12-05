@@ -116,22 +116,25 @@ function read(cwd: string, file: string): string | null {
 }
 
 /**
- * Added or edited lines that match `pattern`, in the files `pathspecs` selects, as
- * "file (count)" per file. The whole text of a line counts: a comment, a string or code.
+ * Added or edited lines that match `pattern`, grouped by file. The whole text of a line
+ * counts: a comment, a string or code.
  */
 export function addedLinesMatching(
   cwd: string,
   changed: ChangedLines,
   pattern: RegExp,
   pathspecs: string[],
-): string[] {
-  const found: string[] = [];
+): { file: string; lines: number[] }[] {
+  const found: { file: string; lines: number[] }[] = [];
   for (const file of listFiles(cwd, pathspecs)) {
     const ranges = changed.get(file);
     if (!ranges || ranges.length === 0) continue;
     const lines = read(cwd, file)?.split("\n") ?? [];
-    const hits = lines.filter((text, i) => touches(ranges, i + 1, i + 1) && pattern.test(text));
-    if (hits.length > 0) found.push(`${file} (${hits.length})`);
+    const hits: number[] = [];
+    lines.forEach((text, i) => {
+      if (touches(ranges, i + 1, i + 1) && pattern.test(text)) hits.push(i + 1);
+    });
+    if (hits.length > 0) found.push({ file, lines: hits });
   }
   return found;
 }
@@ -278,10 +281,13 @@ export function taggedDeclarations(text: string, file = "source.ts"): TaggedDecl
 
 /**
  * Exports this change adds or edits under a tag that hides them from knip, or tags it adds or
- * edits, as "file:line (@tag)".
+ * edits, with the comment's location.
  */
-export function hidingTags(cwd: string, changed: ChangedLines): string[] {
-  const found: string[] = [];
+export function hidingTags(
+  cwd: string,
+  changed: ChangedLines,
+): { file: string; line: number; tag: string }[] {
+  const found: { file: string; line: number; tag: string }[] = [];
   for (const [file, ranges] of changed) {
     if (ranges.length === 0 || !SCRIPT_EXTENSIONS.some((ext) => file.endsWith(`.${ext}`))) {
       continue;
@@ -289,7 +295,7 @@ export function hidingTags(cwd: string, changed: ChangedLines): string[] {
     const text = read(cwd, file);
     if (text === null) continue;
     for (const { tag, start, end } of taggedDeclarations(text, file)) {
-      if (touches(ranges, start, end)) found.push(`${file}:${start} (${tag})`);
+      if (touches(ranges, start, end)) found.push({ file, line: start, tag });
     }
   }
   return found;

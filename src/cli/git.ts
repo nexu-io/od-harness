@@ -61,6 +61,11 @@ export function repositoryRoot(cwd: string): string {
   return git(cwd, ["rev-parse", "--show-toplevel"]).replace(/\r?\n$/, "");
 }
 
+/** The working directory's prefix in paths relative to the repository root. */
+export function repositoryPrefix(cwd: string): string {
+  return git(cwd, ["rev-parse", "--show-prefix"]).replace(/\r?\n$/, "");
+}
+
 /**
  * Tracked files plus untracked files that are not ignored, relative to `cwd` with forward
  * slashes, limited to `pathspecs` when given.

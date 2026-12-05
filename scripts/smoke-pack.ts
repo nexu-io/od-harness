@@ -118,9 +118,13 @@ check(
 );
 const declarations = packed.filter((file) => /\.d\.[cm]?ts$/.test(file)).toSorted();
 check(
-  "the tarball ships declarations for both public entry points",
+  "the tarball ships declarations for all public code entry points",
   JSON.stringify(declarations) ===
-    JSON.stringify(["package/dist/hook.d.mts", "package/dist/plugin.d.mts"]),
+    JSON.stringify([
+      "package/dist/hook.d.mts",
+      "package/dist/plugin.d.mts",
+      "package/dist/report.d.mts",
+    ]),
   declarations.join(", "),
 );
 check(
@@ -307,6 +311,31 @@ console.log(JSON.stringify([Object.keys(lib).toSorted(), Object.keys(comments)])
     "the package exports the plugin and VERSION; dist/eslint-comments.mjs only the plugin",
     exported.stdout.trim() === JSON.stringify([["VERSION", "default"], ["default"]]),
     exported.stdout.trim() || exported.stderr.trim(),
+  );
+
+  const report = run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import * as report from "@opendesignai/harness/report";
+console.log(JSON.stringify(Object.keys(report).toSorted()));
+report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed reporter." });`,
+    ],
+    app,
+    { ...process.env, GITHUB_ACTIONS: "true" },
+  );
+  check(
+    "the packed reporter exports only reportDiagnostic",
+    report.stdout.trim() === JSON.stringify(["reportDiagnostic"]),
+    report.stdout.trim() || report.stderr.trim(),
+  );
+  check(
+    "the packed reporter renders text and a GitHub annotation",
+    report.status === 0 &&
+      report.stderr.trim() ===
+        '"src/smoke.ts": Violation: Packed reporter.\n::error file=src/smoke.ts,line=1::Violation: Packed reporter.',
+    report.stderr.trim(),
   );
 
   const oxlint = path.join(app, "node_modules/.bin/oxlint");

@@ -7,6 +7,8 @@
 // there is none.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { baselineLines } from "./baseline-lines.ts";
+import type { Diagnostic, GateOutcome } from "./diagnostic.ts";
 import {
   EnvironmentError,
   MOVE_SIMILARITY,
@@ -40,14 +42,6 @@ export interface RatchetOptions {
   mergeBase?: string;
   suppressions?: string;
   lintConfig?: string;
-}
-
-export interface RatchetResult {
-  ok: boolean;
-  errors: string[];
-  notes: string[];
-  /** Why the comparison did not run (`--merge-base` without a merge base). */
-  skipped?: string;
 }
 
 /** The commit to compare with, how messages name it, or why there is none. */
@@ -120,16 +114,25 @@ function release(spec: string | null, workspace: string | null): string | null {
   return `${spec} (pnpm-workspace.yaml: ${versions.join(", ") || "no entry"})`;
 }
 
-export function runRatchet(options: RatchetOptions): RatchetResult {
+export function runRatchet(options: RatchetOptions): GateOutcome & { skipped?: string } {
   const { cwd } = options;
   const found = baseCommit(options);
-  if ("skip" in found) return { ok: true, errors: [], notes: [], skipped: found.skip };
+  if ("skip" in found)
+    return { ok: true, errors: [], diagnostics: [], notes: [], skipped: found.skip };
   // `ref` names the base in commands the messages suggest; `at` describes it.
   const { commit, ref, label: at } = found;
   const suppressionsPath = options.suppressions ?? SUPPRESSIONS;
   const lintConfig = options.lintConfig ?? ".oxlintrc.json";
   const errors: string[] = [];
+  const diagnostics: Diagnostic[] = [];
   const notes: string[] = [];
+  const addDiagnostic = (diagnostic: Diagnostic): void => {
+    diagnostics.push({ ...diagnostic, docs: RATCHET_DOCS });
+  };
+  const fail = (diagnostic: Diagnostic): void => {
+    errors.push(`${diagnostic.file}: ${diagnostic.message} Fix: ${diagnostic.fix}`);
+    addDiagnostic(diagnostic);
+  };
   if (options.mergeBase) notes.push(`comparing with ${at}`);
 
   const harnessBefore = harnessVersion(
@@ -181,9 +184,10 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
       harnessBefore === null
         ? `This change does not add it.`
         : `${at} already depends on it (${harnessBefore}): a repository that adopted the harness without this baseline never creates one, also not when it upgrades ${HARNESS_PACKAGE} or changes ${lintConfig}. Violations that an upgrade or a config change brings are fixed in that change, not frozen.`;
-    errors.push(
-      `${file} is new in this change, but ${at} has no such file. A baseline may only be introduced by the adoption change, which adds ${HARNESS_PACKAGE} to package.json. ${why} Fix: ${fix} Never run \`${command}\` to get a change through.`,
-    );
+    const message = `is new in this change, but ${at} has no such file. A baseline may only be introduced by the adoption change, which adds ${HARNESS_PACKAGE} to package.json. ${why}`;
+    const guidance = `${fix} Never run \`${command}\` to get a change through.`;
+    errors.push(`${file} ${message} Fix: ${guidance}`);
+    addDiagnostic({ file, kind: "new-baseline", message: `${file} ${message}`, fix: guidance });
     return false;
   };
 
@@ -226,11 +230,16 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
     notes.push(`${suppressionsPath}: not present; nothing to compare.`);
   } else {
     const head = parseSuppressions(headText, suppressionsPath);
+    const line = baselineLines(headText);
     for (const file of Object.keys(head)) {
       if (!existsSync(path.join(cwd, file))) {
-        errors.push(
-          `${suppressionsPath}: still lists ${file}, which no longer exists. Fix: run \`oxlint --prune-suppressions\` (or delete the entry) and commit the result. If the file was moved or renamed, run \`od-harness baseline move <old path> <new path>\` instead, so its debt moves with it; never re-suppress it under the new path.`,
-        );
+        fail({
+          file: suppressionsPath,
+          line: line(file),
+          kind: "stale-suppressions",
+          message: `still lists ${file}, which no longer exists.`,
+          fix: "run `oxlint --prune-suppressions` (or delete the entry) and commit the result. If the file was moved or renamed, run `od-harness baseline move <old path> <new path>` instead, so its debt moves with it; never re-suppress it under the new path.",
+        });
       }
     }
     const rejected =
@@ -246,7 +255,7 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
     // moved file keeps the entry of the file it replaces. Every rule an entry names counts, also
     // one with count 0: Oxlint never writes that, so it is no reason to let the entry in.
     const claimed = new Set<string>();
-    const added: string[] = [];
+    const added: { file: string; detail: string }[] = [];
     for (const [file, rules] of Object.entries(head)) {
       if (baseFiles.has(file) || !existsSync(path.join(cwd, file))) continue;
       const counts = Object.entries(rules);
@@ -273,12 +282,27 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
         notes.push(`${file}: baseline entry moved from ${moved.from} (${RENAMED}): ${held}`);
         continue;
       }
-      added.push(`${file} (${held})${moved === null ? "" : `: ${moved.reason}`}`);
+      added.push({ file, detail: `${file} (${held})${moved === null ? "" : `: ${moved.reason}`}` });
     }
     if (added.length > 0 && !rejected) {
+      const message =
+        "New files do not get a baseline; it only freezes debt that existed when a rule was adopted.";
+      const fix = `restore the entries from ${ref}, fix the violations oxlint reports in these files, then run \`oxlint --prune-suppressions\`. A moved or renamed file keeps its debt (\`od-harness baseline move <old path> <new path>\`) only when its old path is gone, its entry does not grow, and ${seesRename(ref)}.`;
       errors.push(
-        `${suppressionsPath}: suppresses violations in ${added.length === 1 ? "a file" : `${added.length} files`} that ${at} does not have: ${added.slice(0, 10).join("; ")}${added.length > 10 ? "; …" : ""}. New files do not get a baseline; it only freezes debt that existed when a rule was adopted. Fix: restore the entries from ${ref}, fix the violations oxlint reports in these files, then run \`oxlint --prune-suppressions\`. A moved or renamed file keeps its debt (\`od-harness baseline move <old path> <new path>\`) only when its old path is gone, its entry does not grow, and ${seesRename(ref)}.`,
+        `${suppressionsPath}: suppresses violations in ${added.length === 1 ? "a file" : `${added.length} files`} that ${at} does not have: ${added
+          .slice(0, 10)
+          .map(({ detail }) => detail)
+          .join("; ")}${added.length > 10 ? "; …" : ""}. ${message} Fix: ${fix}`,
       );
+      for (const { file, detail } of added) {
+        addDiagnostic({
+          file: suppressionsPath,
+          line: line(file),
+          kind: "new-file-suppressions",
+          message: `suppresses violations in ${detail}, which ${at} does not have. ${message}`,
+          fix,
+        });
+      }
     }
     if (base !== null) {
       const baseTotals = totals(base);
@@ -301,19 +325,26 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
             ([file, rules]) =>
               [file, (rules[rule]?.count ?? 0) - (base[file]?.[rule]?.count ?? 0)] as const,
           )
-          .filter(([, delta]) => delta > 0)
-          .map(([file, delta]) => `${file} +${delta}`);
+          .filter(([, delta]) => delta > 0);
         const where =
           grown.length > 0
-            ? ` (${grown.slice(0, 10).join(", ")}${grown.length > 10 ? ", …" : ""})`
+            ? ` (${grown
+                .slice(0, 10)
+                .map(([file, delta]) => `${file} +${delta}`)
+                .join(", ")}${grown.length > 10 ? ", …" : ""})`
             : "";
         const newRule =
           admitted === null
             ? ""
             : ` A new rule ID enters the baseline only in the change that turns the rule on or upgrades ${HARNESS_PACKAGE}; ${admitted.why}.`;
-        errors.push(
-          `${suppressionsPath}: ${rule} grew from ${baseTotal} to ${headTotal}${where}. The baseline only freezes debt that existed when the rule was adopted; new violations must be fixed, not suppressed.${newRule} Fix: restore ${suppressionsPath} from ${ref}, fix the violations oxlint reports, then run \`oxlint --prune-suppressions\` (it can only shrink the file). Never run \`oxlint --suppress-all\` to get a change through.`,
-        );
+        fail({
+          file: suppressionsPath,
+          line: grown[0] ? line(grown[0][0], rule, "count") : 1,
+          kind: "suppression-growth",
+          rule,
+          message: `${rule} grew from ${baseTotal} to ${headTotal}${where}. The baseline only freezes debt that existed when the rule was adopted; new violations must be fixed, not suppressed.${newRule}`,
+          fix: `restore ${suppressionsPath} from ${ref}, fix the violations oxlint reports, then run \`oxlint --prune-suppressions\` (it can only shrink the file). Never run \`oxlint --suppress-all\` to get a change through.`,
+        });
       }
     }
   }
@@ -325,11 +356,16 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
     notes.push(`${SIZE_BASELINE}: not present; nothing to compare.`);
   } else {
     const head = readSizeBaseline(headSize, SIZE_BASELINE);
+    const line = baselineLines(headSize);
     for (const file of Object.keys(head.files)) {
       if (!existsSync(path.join(cwd, file))) {
-        errors.push(
-          `${SIZE_BASELINE}: still lists ${file}, which no longer exists. Fix: run \`od-harness size --update\` and commit the result. If the file was moved or renamed, run \`od-harness baseline move <old path> <new path>\` instead.`,
-        );
+        fail({
+          file: SIZE_BASELINE,
+          line: line("files", file),
+          kind: "stale-size-baseline",
+          message: `still lists ${file}, which no longer exists.`,
+          fix: "run `od-harness size --update` and commit the result. If the file was moved or renamed, run `od-harness baseline move <old path> <new path>` instead.",
+        });
       }
     }
     if (baseSize === null) {
@@ -340,9 +376,13 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
       );
       for (const [file, lines] of Object.entries(head.files)) {
         if (accepted && !baseFiles.has(file) && existsSync(path.join(cwd, file))) {
-          errors.push(
-            `${SIZE_BASELINE}: freezes ${file} (${lines} lines), which ${at} does not have. Only files that were over budget before adoption are frozen; a new file must be split instead. Fix: remove the entry and split the file.`,
-          );
+          fail({
+            file: SIZE_BASELINE,
+            line: line("files", file),
+            kind: "new-size-entry",
+            message: `freezes ${file} (${lines} lines), which ${at} does not have. Only files that were over budget before adoption are frozen; a new file must be split instead.`,
+            fix: "remove the entry and split the file.",
+          });
         }
       }
     } else {
@@ -366,13 +406,21 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
             );
             continue;
           }
-          errors.push(
-            `${SIZE_BASELINE}: adds ${file} (${lines} lines)${moved === null ? "" : `, ${moved.reason}`}. Only files that were over budget at adoption are frozen; a new or newly oversized file must be split instead. Fix: remove the entry and split the file. A moved file keeps its frozen size (\`od-harness baseline move\`) only when its old path is gone, the size does not grow, and ${seesRename(ref)}.`,
-          );
+          fail({
+            file: SIZE_BASELINE,
+            line: line("files", file),
+            kind: "new-size-entry",
+            message: `adds ${file} (${lines} lines)${moved === null ? "" : `, ${moved.reason}`}. Only files that were over budget at adoption are frozen; a new or newly oversized file must be split instead.`,
+            fix: `remove the entry and split the file. A moved file keeps its frozen size (\`od-harness baseline move\`) only when its old path is gone, the size does not grow, and ${seesRename(ref)}.`,
+          });
         } else if (lines > before) {
-          errors.push(
-            `${SIZE_BASELINE}: raises ${file} from ${before} to ${lines} lines. Frozen files may only shrink. Fix: restore the entry to ${before} and move code out of the file.`,
-          );
+          fail({
+            file: SIZE_BASELINE,
+            line: line("files", file),
+            kind: "size-baseline-growth",
+            message: `raises ${file} from ${before} to ${lines} lines. Frozen files may only shrink.`,
+            fix: `restore the entry to ${before} and move code out of the file.`,
+          });
         } else if (lines < before) {
           notes.push(`${file}: size baseline ${before} → ${lines}`);
         }
@@ -381,5 +429,5 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
   }
 
   if (errors.length > 0) errors.push(`See ${RATCHET_DOCS}`);
-  return { ok: errors.length === 0, errors, notes };
+  return { ok: errors.length === 0, errors, diagnostics, notes };
 }

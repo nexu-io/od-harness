@@ -34,6 +34,10 @@
       "types": "./dist/hook.d.mts",
       "default": "./dist/hook.mjs"
     },
+    "./report": {
+      "types": "./dist/report.d.mts",
+      "default": "./dist/report.mjs"
+    },
     "./presets/*": "./presets/*",
     "./package.json": "./package.json"
   },
