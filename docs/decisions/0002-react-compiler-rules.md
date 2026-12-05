@@ -58,7 +58,7 @@ od-platform enables `categories.suspicious: "error"`, which otherwise activates 
 
 ### Optional `react/capitalized-calls`
 
-Calling a component as `Child()` during render bypasses React's component handling. This rule flags the call so it can be rendered as `<Child />`. The trial found zero reports across the three repositories and confirmed the rule on a fixture. Upstream defaults it to `off`, and capitalized factory functions and namespaces can need exceptions, so consumers choose whether to enable it. Add this to the consumer's `.oxlintrc.json` with its existing `extends` and `rules`.
+Calling a component as `Child()` during render bypasses React's component handling. This rule flags the call so it can be rendered as `<Child />`. The trial found zero reports across the three repositories and confirmed the rule on a fixture. Upstream defaults it to `off`. To opt in, add the following rule to the consumer's `.oxlintrc.json` alongside its existing rules.
 
 ```json
 {
@@ -68,4 +68,6 @@ Calling a component as `Child()` during render bypasses React's component handli
 }
 ```
 
-For legitimate calls that the rule flags, use `allow` for exact names or `allowPattern` for a naming convention. For example, replace `"error"` with `["error", { "allow": ["CreateSchema"], "allowPattern": "Event$" }]`. [Oxlint rule options](https://github.com/oxc-project/oxc/blob/oxlint_v1.96.0/crates/oxc_linter/src/rules/react/capitalized_calls.rs)
+The `allow` and `allowPattern` options match only the function names in direct calls. Use `allow` for exact names and `allowPattern` for a naming convention. For example, replace `"error"` with `["error", { "allow": ["CreateSchema"], "allowPattern": "Event$" }]`. [Oxlint rule options](https://github.com/oxc-project/oxc/blob/oxlint_v1.96.0/crates/oxc_linter/src/rules/react/capitalized_calls.rs)
+
+In Oxlint 1.96.0, namespace member calls such as `Ns.CreateSchema()` still trigger the rule with these options. Set `react/capitalized-calls` to `"off"` for the affected files in `overrides`, or keep the rule off across the repository.
