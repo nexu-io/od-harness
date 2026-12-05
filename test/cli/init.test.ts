@@ -40,17 +40,20 @@ function manifest(spec: string, name = PACKAGE): void {
   json("package.json", { devDependencies: { [name]: spec } });
 }
 
-function packageLock(name = PACKAGE): void {
+function packageLock(name = PACKAGE, ...aliases: string[]): void {
   json("package-lock.json", {
     lockfileVersion: 3,
-    packages: {
-      [`node_modules/${name}`]: {
-        name: PACKAGE,
-        version: VERSION,
-        resolved: `https://registry.npmjs.org/${PACKAGE}/-/harness-${VERSION}.tgz`,
-        integrity: "sha512-Zml4dHVyZQ==",
-      },
-    },
+    packages: Object.fromEntries(
+      [name, ...aliases].map((entry) => [
+        `node_modules/${entry}`,
+        {
+          name: PACKAGE,
+          version: VERSION,
+          resolved: `https://registry.npmjs.org/${PACKAGE}/-/harness-${VERSION}.tgz`,
+          integrity: "sha512-Zml4dHVyZQ==",
+        },
+      ]),
+    ),
   });
 }
 
@@ -193,6 +196,67 @@ it("validates named catalogs and pnpm 12 multi-document locks", () => {
     lock.replace("integrity:", "tarball: https://example.invalid/archive.tgz, integrity:"),
   );
   expect(runInit(repo.dir, true).errors).toContainEqual(expect.stringContaining("pnpm-lock.yaml"));
+});
+
+const registryDependency = { [PACKAGE]: { specifier: VERSION, version: VERSION } };
+
+function pnpmLock(importers: Record<string, unknown>): void {
+  json("pnpm-lock.yaml", {
+    importers,
+    packages: { [`${PACKAGE}@${VERSION}`]: { resolution: { integrity: "sha512-Zml4dHVyZQ==" } } },
+  });
+}
+
+it("checks repeated pnpm importer entries across dependency sections", () => {
+  runInit(repo.dir, false);
+  pnpmLock({
+    ".": {
+      dependencies: { [PACKAGE]: { specifier: "link:../harness", version: "link:../harness" } },
+      devDependencies: registryDependency,
+    },
+  });
+  expect(runInit(repo.dir, true).errors).toEqual([expect.stringContaining("pnpm-lock.yaml")]);
+});
+
+it.each(["link", "file", "portal"])(
+  "rejects a %s: resolution in another pnpm importer",
+  (protocol) => {
+    runInit(repo.dir, false);
+    pnpmLock({
+      ".": { devDependencies: registryDependency },
+      "packages/app": {
+        dependencies: { [PACKAGE]: { specifier: VERSION, version: `${protocol}:../../harness` } },
+      },
+    });
+    expect(runInit(repo.dir, true).errors).toEqual([expect.stringContaining("pnpm-lock.yaml")]);
+  },
+);
+
+it("checks pnpm workspace aliases that declare the harness in a lockfile specifier", () => {
+  runInit(repo.dir, false);
+  pnpmLock({
+    ".": { devDependencies: registryDependency },
+    "packages/app": {
+      optionalDependencies: {
+        tooling: { specifier: `npm:${PACKAGE}@${VERSION}`, version: "file:../../harness" },
+      },
+    },
+  });
+  expect(runInit(repo.dir, true).errors).toEqual([expect.stringContaining("pnpm-lock.yaml")]);
+});
+
+it.each([
+  ["overrides", "harness-alias"],
+  ["resolutions", "**/@tooling/harness-alias@*"],
+])("rejects non-registry %s for a declared alias key", (field, selector) => {
+  runInit(repo.dir, false);
+  const alias = field === "resolutions" ? "@tooling/harness-alias" : "harness-alias";
+  const devDependencies = { [PACKAGE]: VERSION, [alias]: `npm:${PACKAGE}@${VERSION}` };
+  packageLock(PACKAGE, alias);
+  json("package.json", { devDependencies, [field]: { [selector]: "file:../harness" } });
+  expect(runInit(repo.dir, true).errors).toEqual([expect.stringContaining("overrides")]);
+  json("package.json", { devDependencies });
+  expect(runInit(repo.dir, true).ok).toBe(true);
 });
 
 function agentHooks(agent: AgentKind): { pre: Group[]; stop: Hook } {
