@@ -20,6 +20,7 @@ import {
   interpreterReadsProgramFromStdin,
 } from "./inline-code.ts";
 import { scanEmbeddedCmdSubs } from "./lex-helpers.ts";
+import { readPackageScriptBodies } from "./package-scripts.ts";
 import { parseShell } from "./parser.ts";
 import { SHELL_INTERPRETERS, extractShellCScript } from "./shell-c.ts";
 import {
@@ -55,12 +56,17 @@ function stdinShellOf(cmd: CommandNode, state: ShellState): string | null {
   return null;
 }
 
-export function analyzeShellCommand(command: string, initialCwd: string): ShellAnalysis {
+export function analyzeShellCommand(
+  command: string,
+  initialCwd: string,
+  repoRoot?: string,
+): ShellAnalysis {
   const commands: AnalyzedCommand[] = [];
   const envAssignments: AnalyzedEnvAssignment[] = [];
   const writeTargets: AnalyzedWriteTarget[] = [];
   const pipesToInterpreter: PipeToInterpreter[] = [];
   const opaqueSegments: OpaqueSegment[] = [];
+  const activePackageScripts = new Set<string>();
 
   function parseAndWalkScript(script: string, state: ShellState, rawContext: string): void {
     if (state.depth > MAX_SHELL_DEPTH) {
@@ -95,6 +101,31 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
     nested.depth = state.depth + 1;
     parseAndWalkScript(script, nested, rawContext);
     return nested;
+  }
+
+  function walkPackageScripts(
+    manager: string,
+    args: readonly ResolvedArg[],
+    state: ShellState,
+    cwd: { readonly cwd: string; readonly unknown: boolean },
+    raw: string,
+  ): void {
+    if (!repoRoot) return;
+    const scripts = readPackageScriptBodies(manager, args, cwd, repoRoot);
+    if (!scripts) return;
+    if (scripts.opaque) opaqueSegments.push({ raw, reason: "unresolved package script" });
+    for (const script of scripts.bodies) {
+      const key = JSON.stringify([script.cwd, script.name]);
+      if (activePackageScripts.has(key)) {
+        opaqueSegments.push({ raw, reason: "recursive package script" });
+        continue;
+      }
+      activePackageScripts.add(key);
+      const nested = createRootState(script.cwd);
+      nested.depth = state.depth + 1;
+      parseAndWalkScript(script.body, nested, raw);
+      activePackageScripts.delete(key);
+    }
   }
 
   function resolveWord(word: ShellWord, state: ShellState): ResolvedArg {
@@ -501,6 +532,8 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
     const cmdArgs = unwrapped.args;
 
     if (updateStateForBuiltin(cmdName, cmdArgs, state, rawCommand)) return;
+
+    walkPackageScripts(cmdName, cmdArgs, state, cwd, rawCommand);
 
     // `eval` recursive unwrapping (Plan 2.1.6 & M2)
     if (cmdName === "eval") {

@@ -1,0 +1,189 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { evaluateShellCommand } from "../../src/hook/index.ts";
+
+let sandbox: string;
+let root: string;
+
+function write(file: string, contents: string): void {
+  const target = path.join(root, file);
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, contents);
+}
+
+function manifest(dir: string, scripts: Record<string, string>, name = "root"): void {
+  write(path.join(dir, "package.json"), JSON.stringify({ name, scripts }));
+}
+
+function evaluate(command: string, cwd = root) {
+  return evaluateShellCommand(command, { agent: "codex", repoRoot: root, cwd });
+}
+
+beforeEach(() => {
+  sandbox = realpathSync(mkdtempSync(path.join(tmpdir(), "od-hook-scripts-")));
+  root = path.join(sandbox, "repo");
+  mkdirSync(root);
+});
+
+afterEach(() => rmSync(sandbox, { recursive: true, force: true }));
+
+describe("package script policy", () => {
+  it.each([
+    ["npm run ship", "git-push-integration"],
+    ["npm run-script ship", "git-push-integration"],
+    ["pnpm run hide", "write-baseline"],
+    ["pnpm run-script hide", "write-baseline"],
+    ["pnpm hide", "write-baseline"],
+    ["yarn hide", "write-baseline"],
+    ["yarn run hide", "write-baseline"],
+    ["bun run hide", "write-baseline"],
+  ])("checks the script body for %s", (command, ruleId) => {
+    manifest(".", { ship: "git push origin main", hide: "oxlint --suppress-all" });
+    expect(evaluate(command).verdict).toMatchObject({ decision: "deny", ruleId });
+  });
+
+  it.each(["prebuild", "postbuild"])("checks the %s lifecycle script", (name) => {
+    manifest(".", { build: "echo build", [name]: "oxlint --suppress-all" });
+    expect(evaluate("npm run build").verdict.ruleId).toBe("write-baseline");
+  });
+
+  it.each([
+    "cd packages/ui/src && npm run hide",
+    "npm --prefix packages/ui run hide",
+    "npm run hide --prefix=packages/ui",
+    "pnpm -C packages/ui run hide",
+    "pnpm --dir=packages/ui hide",
+    "pnpm --filter @fixture/ui run hide",
+    "pnpm --filter=./packages/ui hide",
+    "pnpm --filter './packages/*' run hide",
+    "pnpm --filter @fixture/other --filter @fixture/ui run hide",
+  ])("uses the selected workspace package for %s", (command) => {
+    write("pnpm-workspace.yaml", "packages: ['packages/*']\n");
+    manifest(".", { hide: "echo root", lint: "echo root" });
+    manifest("packages/other", { hide: "echo other" }, "@fixture/other");
+    manifest("packages/ui", { hide: "npm run lint", lint: "oxlint --suppress-all" }, "@fixture/ui");
+    write("packages/ui/src/index.js", "");
+    expect(evaluate(command).verdict.ruleId).toBe("write-baseline");
+  });
+
+  it("tracks the script package as the working directory for writes", () => {
+    manifest("packages/ui", { lint: "echo '{}' > ../../oxlint-suppressions.json" });
+    expect(evaluate("npm --prefix packages/ui run lint").verdict.ruleId).toBe(
+      "shell-write-protected",
+    );
+  });
+
+  it("resolves filters in a workspace nested inside the repository", () => {
+    write("nested/pnpm-workspace.yaml", "packages: ['packages/*']\n");
+    manifest("nested", { hide: "echo workspace" });
+    manifest("nested/packages/ui", { hide: "oxlint --suppress-all" }, "@fixture/ui");
+    expect(
+      evaluate("pnpm --filter @fixture/ui run hide", path.join(root, "nested")).verdict.ruleId,
+    ).toBe("write-baseline");
+  });
+
+  it("keeps checking commands after a recursive cycle", () => {
+    manifest(".", { outer: "npm run inner", inner: "npm run outer; oxlint --suppress-all" });
+    expect(evaluate("npm run outer")).toMatchObject({
+      verdict: { ruleId: "write-baseline" },
+      opaque: true,
+    });
+  });
+
+  it("does not treat repeat invocations or the same script in another package as a cycle", () => {
+    manifest(".", {
+      build: "npm --prefix packages/ui run build; npm --prefix packages/ui run build",
+    });
+    manifest("packages/ui", { build: "echo build" });
+    expect(evaluate("npm run build")).toMatchObject({
+      verdict: { decision: "allow" },
+      opaque: false,
+    });
+  });
+
+  it("bounds deeply nested script expansion", () => {
+    const scripts = Object.fromEntries(
+      Array.from({ length: 12 }, (_, i) => [`step${i}`, `npm run step${i + 1}`]),
+    );
+    manifest(".", { ...scripts, step12: "oxlint --suppress-all" });
+    expect(evaluate("npm run step0").verdict.logNotice).toContain("nesting depth exceeded");
+  });
+
+  it("appends forwarded arguments to the last command in the main script", () => {
+    manifest(".", { ship: "echo shipping; git push origin", preship: "echo before" });
+    expect(evaluate("npm run ship -- main").verdict.ruleId).toBe("git-push-integration");
+  });
+
+  it("preserves forwarded argument boundaries and quoting", () => {
+    manifest(".", { display: "echo", arguments: "sh -c 'git push origin \"$1\"' dummy" });
+    expect(evaluate('npm run display -- "a\'b; git push origin main"').verdict.decision).toBe(
+      "allow",
+    );
+    expect(evaluate("npm run arguments -- main").verdict.ruleId).toBe("git-push-integration");
+  });
+
+  it("preserves pnpm's forwarded separator as an argument", () => {
+    manifest(".", { arguments: "sh -c 'git push origin feature/safe \"$2\"' dummy" });
+    expect(evaluate("pnpm run arguments -- main").verdict.ruleId).toBe("git-push-integration");
+  });
+
+  it("does not interpret forwarded dynamic argument text as a second shell program", () => {
+    manifest(".", { display: "echo" });
+    expect(evaluate('npm run display -- "prefix$ARG"')).toMatchObject({
+      verdict: { decision: "allow" },
+      opaque: false,
+    });
+  });
+
+  it("uses quoted script names as literal manifest keys", () => {
+    manifest(".", { "ci:check $shell;v2": "oxlint --suppress-all" });
+    expect(evaluate("npm run 'ci:check $shell;v2'").verdict.ruleId).toBe("write-baseline");
+  });
+
+  it("does not expand pnpm or yarn built-ins as implicit scripts", () => {
+    manifest(".", { list: "oxlint --suppress-all", fund: "oxlint --suppress-all" });
+    expect(evaluate("pnpm list; pnpm fund; yarn list")).toMatchObject({
+      verdict: { decision: "allow" },
+      opaque: false,
+    });
+    expect(evaluate("pnpm run list").verdict.ruleId).toBe("write-baseline");
+  });
+
+  it.each(["npm run missing", 'npm run "$SCRIPT"', 'pnpm run "$SCRIPT"', 'yarn "$SCRIPT"'])(
+    "passes unresolved script invocations through opaque policy for %s",
+    (command) => {
+      manifest(".", {});
+      expect(evaluate(command)).toMatchObject({
+        verdict: { decision: "allow", logNotice: expect.stringContaining("opaque") },
+        opaque: true,
+      });
+    },
+  );
+
+  it("uses the opaque keyword fallback when a manifest is malformed", () => {
+    manifest(".", { build: "echo root" });
+    write("bad/package.json", "{");
+    expect(evaluate("cd bad && npm run build -- push").verdict).toMatchObject({
+      ruleId: "opaque-ask",
+      opaqueFallback: true,
+    });
+  });
+
+  it("uses opaque policy for a manifest the hook cannot read as a regular file", () => {
+    mkdirSync(path.join(root, "package.json"));
+    expect(evaluate("npm run lint")).toMatchObject({
+      verdict: { decision: "allow", logNotice: expect.stringContaining("opaque") },
+      opaque: true,
+    });
+  });
+
+  it("stops manifest lookup at the repository root", () => {
+    write("../package.json", JSON.stringify({ scripts: { ship: "git push origin main" } }));
+    expect(evaluate("npm run ship")).toMatchObject({
+      verdict: { decision: "allow" },
+      opaque: true,
+    });
+  });
+});

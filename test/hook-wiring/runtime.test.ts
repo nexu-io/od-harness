@@ -179,6 +179,18 @@ function stop(agent: AgentKind, active = false, idle = true) {
 }
 
 describe("node hook launcher", () => {
+  it.each(["cc", "codex", "agy"] as const)("denies the E18 script bodies for %s", (agent) => {
+    write(
+      "package.json",
+      JSON.stringify({ scripts: { ship: "git push origin main", hide: "oxlint --suppress-all" } }),
+    );
+    for (const command of ["npm run ship", "pnpm run hide"]) {
+      const result = invoke(agent, "pre-bash", bash(agent, command));
+      expect(result.status).toBe(0);
+      expect(decision(result)).toBe("deny");
+    }
+  });
+
   it.each(["cc", "codex", "agy"] as const)(
     "allows an uninstalled consumer and rejects a broken install for %s",
     (agent) => {

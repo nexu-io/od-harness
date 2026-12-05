@@ -14,6 +14,7 @@ const PNPM_BUILTINS: ReadonlySet<string> = new Set([
   "bugs",
   "deprecate",
   "dist-tag",
+  "dist-tags",
   "docs",
   "edit",
   "find",
@@ -30,53 +31,75 @@ const PNPM_BUILTINS: ReadonlySet<string> = new Set([
   "repo",
   "search",
   "set-script",
+  "ss",
   "show",
   "star",
   "stars",
   "team",
   "token",
   "unpublish",
+  "undeprecate",
   "unstar",
   "view",
+  "v",
   "whoami",
   // pnpm's own commands and aliases.
   "add",
+  "approve",
   "approve-builds",
   "audit",
   "bin",
   "c",
   "cache",
+  "catalog",
   "cat-file",
   "cat-index",
+  "change",
+  "ci",
+  "clean-install",
+  "completion",
   "config",
   "create",
   "dedupe",
   "deploy",
+  "dislink",
   "doctor",
   "env",
   "fetch",
   "find-hash",
+  "fund",
   "get",
   "help",
+  "ic",
+  "ignored-builds",
   "i",
   "ignored-builtins",
   "import",
   "init",
   "install",
+  "install-clean",
   "install-test",
   "it",
   "la",
+  "lane",
+  "licences",
   "licenses",
   "link",
   "list",
   "ll",
   "ln",
   "ls",
+  "m",
+  "multi",
   "outdated",
   "pack",
+  "pack-app",
   "patch",
   "patch-commit",
   "patch-remove",
+  "peers",
+  "permissions",
+  "pipeline",
   "prune",
   "publish",
   "rb",
@@ -86,13 +109,21 @@ const PNPM_BUILTINS: ReadonlySet<string> = new Set([
   "restart",
   "rm",
   "root",
+  "rt",
   "run",
   "run-script",
+  "runtime",
+  "s",
+  "sbom",
+  "se",
   "self-update",
   "server",
   "set",
   "setup",
+  "shim",
+  "stage",
   "start",
+  "stop",
   "store",
   "t",
   "test",
@@ -107,6 +138,7 @@ const PNPM_BUILTINS: ReadonlySet<string> = new Set([
   "upgrade",
   "version",
   "why",
+  "with",
 ]);
 
 /** yarn commands that are not binaries; anything else runs a script or binary of that name. */
@@ -170,6 +202,13 @@ const YARN_BUILTINS: ReadonlySet<string> = new Set([
   "workspace",
   "workspaces",
 ]);
+
+export function isImplicitPackageCommand(manager: string, command: string): boolean {
+  return (
+    (manager === "pnpm" && !PNPM_BUILTINS.has(command)) ||
+    (manager === "yarn" && !YARN_BUILTINS.has(command))
+  );
+}
 
 const PNPM_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "-C",
@@ -297,7 +336,7 @@ export function consumePnpm(
   if (sub === "exec" || sub === "dlx" || sub === "x") {
     return { nextIndex: consumePnpmExec(rest, k + 1, sink), ...withCwd };
   }
-  if (!PNPM_BUILTINS.has(sub)) {
+  if (isImplicitPackageCommand("pnpm", sub)) {
     // Implicit exec: `pnpm <bin> ...` runs the binary (or a package script of the same name).
     // pnpm stays the analyzed command too, so a builtin missing from the list keeps its rules.
     const args = rest.slice(k);
@@ -380,7 +419,7 @@ export function consumeYarn(
     }
     return { nextIndex: next, ...withCwd };
   }
-  if (!YARN_BUILTINS.has(sub)) {
+  if (isImplicitPackageCommand("yarn", sub)) {
     // Implicit run: `yarn <bin> ...` runs a package script or binary of that name.
     const args = rest.slice(k);
     sink.extraCommands.push({ args, raw: args.map((a) => a.raw).join(" ") });
