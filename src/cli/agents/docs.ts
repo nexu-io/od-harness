@@ -124,7 +124,7 @@ function instructionReferences(
 }
 
 export function instructionPathsChanged(cwd: string, changed: string[], paths: string[]): boolean {
-  const triggers = ["AGENTS.md", "CLAUDE.md", "SKILL.md", "package.json"];
+  const triggers = ["AGENTS.md", "CLAUDE.md", "SKILL.md", "package.json", ".gitignore"];
   if (
     changed.some(
       compilePathPatterns([...triggers.map((name) => `**/${name}`), HARNESS_CONFIG, ...paths]),

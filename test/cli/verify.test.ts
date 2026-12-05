@@ -558,6 +558,21 @@ it("checks agent instructions after removing an ignore from the harness config",
   });
 });
 
+it.each(["", "apps/web/"])("checks agent instructions after removing %s.gitignore rules", (dir) => {
+  config({ lint: false, size: false, ratchet: false, agentsDocs: {} });
+  repo.write(`${dir}.gitignore`, "dist/bundle.js\n");
+  repo.write(`${dir}AGENTS.md`, "Output goes to `dist/bundle.js`.\n");
+  repo.write(`${dir}dist/README.md`, "Build output\n");
+  const base = repo.commit();
+  expect(runAgentsDocs({ cwd: repo.dir }).ok).toBe(true);
+  repo.write(`${dir}.gitignore`, "\n");
+
+  const docs = runAgentsDocs({ cwd: repo.dir });
+  expect(docs.findings).toMatchObject([{ file: `${dir}AGENTS.md`, target: "dist/bundle.js" }]);
+  const result = verify(["--quick", "--base", base, "--json"], 1);
+  expect(result.checks.find(({ id }) => id === "agents-docs")?.findings).toEqual(docs.findings);
+});
+
 it("checks a character class directory glob when its last matching file is deleted", () => {
   config({ lint: false, size: false, ratchet: false, agentsDocs: {} });
   repo.write("AGENTS.md", "Read `docs/[ab]/`.\n");
