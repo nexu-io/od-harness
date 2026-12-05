@@ -31,6 +31,10 @@
       "types": "./dist/plugin.d.mts",
       "default": "./dist/plugin.mjs"
     },
+    "./config": {
+      "types": "./dist/config.d.mts",
+      "default": "./dist/config.mjs"
+    },
     "./hook": {
       "types": "./dist/hook.d.mts",
       "default": "./dist/hook.mjs"

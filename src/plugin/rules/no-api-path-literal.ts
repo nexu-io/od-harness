@@ -1,16 +1,12 @@
 // od/no-api-path-literal: hand-written API paths (`'/motion-api/games/' + id`) outside the client.
 import type { TSESTree } from "@typescript-eslint/types";
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
+import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
 import { isInTypePosition, isModuleSource } from "../utils/ast.ts";
 
 const RULE = "no-api-path-literal";
 const DEFAULT_PREFIXES = ["/api/", "/motion-api/"];
-
-interface Options {
-  prefixes?: string[];
-  client?: string;
-}
 
 export const noApiPathLiteral: RuleModule = {
   meta: {
@@ -39,7 +35,7 @@ export const noApiPathLiteral: RuleModule = {
     },
   },
   create(context: RuleContext): RuleListener {
-    const options = (context.options[0] ?? {}) as Options;
+    const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     const prefixes = options.prefixes ?? DEFAULT_PREFIXES;
     const client = options.client ? `the API client in ${options.client}` : "the typed API client";
 

@@ -2,6 +2,7 @@
 // `process`, `globalThis.process`, an import of the process module, or destructuring.
 import type { TSESTree } from "@typescript-eslint/types";
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
+import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule, Variable } from "../types.ts";
 import { findVariable, isGlobalObject, propertyName, staticString, unwrap } from "../utils/ast.ts";
 
@@ -38,10 +39,6 @@ function keyName(property: TSESTree.Property): string | null {
   return staticString(property.key);
 }
 
-interface Options {
-  registry?: string;
-}
-
 export const noProcessEnv: RuleModule = {
   meta: {
     type: "problem",
@@ -66,7 +63,7 @@ export const noProcessEnv: RuleModule = {
     },
   },
   create(context: RuleContext): RuleListener {
-    const options = (context.options[0] ?? {}) as Options;
+    const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     const registry = options.registry
       ? `the env registry (${options.registry})`
       : "the env registry module";

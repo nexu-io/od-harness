@@ -2,6 +2,7 @@
 // code instead of the flag registry.
 import type { TSESTree } from "@typescript-eslint/types";
 import { docsUrl, message } from "../meta.ts";
+import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
 import { compileRegExp, unwrap } from "../utils/ast.ts";
 
@@ -14,10 +15,6 @@ const DEFAULT_PATTERN = [
 ]
   .map((alt) => `(?:${alt})`)
   .join("|");
-
-interface Options {
-  pattern?: string;
-}
 
 /** `true`, `false`, `!0`, `!1`, possibly wrapped in `as const` / `satisfies`. */
 function booleanValue(input: Node | null | undefined): string | null {
@@ -58,7 +55,7 @@ export const noConstantFlag: RuleModule = {
     },
   },
   create(context: RuleContext): RuleListener {
-    const options = (context.options[0] ?? {}) as Options;
+    const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     const re = compileRegExp(`^(?:${options.pattern ?? DEFAULT_PATTERN})$`, "", "pattern");
 
     return {

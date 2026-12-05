@@ -2,16 +2,13 @@
 // and JSX text. User-facing copy belongs in the i18n catalogs; logs and errors are English.
 import type { TSESTree } from "@typescript-eslint/types";
 import { docsUrl, message } from "../meta.ts";
+import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
 import { compileRegExp, isInTypePosition, isModuleSource } from "../utils/ast.ts";
 
 const RULE = "no-cjk-literal";
 const DEFAULT_PATTERN =
   "[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}]";
-
-interface Options {
-  pattern?: string;
-}
 
 export const noCjkLiteral: RuleModule = {
   meta: {
@@ -38,7 +35,7 @@ export const noCjkLiteral: RuleModule = {
     },
   },
   create(context: RuleContext): RuleListener {
-    const options = (context.options[0] ?? {}) as Options;
+    const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     const re = compileRegExp(options.pattern ?? DEFAULT_PATTERN, "u", "pattern");
 
     function check(node: Node, text: string): void {

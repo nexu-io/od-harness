@@ -1,6 +1,6 @@
-// Pack the package, install the tarball into fresh npm and pnpm projects, extend the presets and
-// check that Oxlint reports od rules and that the od-harness CLI works: size, ratchet, clones,
-// unused, lint-scope and baseline move, and the gates of gates.yml with clones and unused turned on.
+// Pack the package, install the tarball into fresh npm and pnpm projects, type-check and generate
+// the lint configuration, then check that Oxlint reports od rules and that the CLI works: size,
+// ratchet, clones, unused, lint-scope and baseline move, and gates.yml with clones and unused on.
 // Run: pnpm smoke [--keep]
 // Needs network access (the consumers install oxlint and the harness dependencies).
 import { spawnSync } from "node:child_process";
@@ -121,6 +121,7 @@ check(
   "the tarball ships declarations for all public code entry points",
   JSON.stringify(declarations) ===
     JSON.stringify([
+      "package/dist/config.d.mts",
       "package/dist/hook.d.mts",
       "package/dist/plugin.d.mts",
       "package/dist/report.d.mts",
@@ -210,6 +211,66 @@ const MAIN_SOURCE = `import { score } from "./motion/math";
 console.log(score([1, 2, 3]));
 `;
 
+const LINT_CONFIG = "lint-config.mts";
+
+function writeLintConfig(app: string): void {
+  const invalid = "lint-config.invalid.mts";
+  writeFileSync(
+    path.join(app, LINT_CONFIG),
+    `import { presets, type OxlintConfig } from "@opendesignai/harness/config";
+
+const config = {
+  extends: [presets.base, presets["platform-boundary"]],
+  rules: {
+    "od/no-shell-imports-product": [
+      "error",
+      { shell: ["studio/src/"], product: ["studio/src/motion/game/"] },
+    ],
+  },
+  overrides: [
+    {
+      files: ["**/*.generated.ts"],
+      rules: {
+        "od/no-raw-storage": ["warn", { wrapper: "studio/src/storage.ts" }],
+        "no-console": ["warn", { allow: ["warn"] }],
+      },
+    },
+  ],
+} satisfies OxlintConfig;
+
+console.log(JSON.stringify(config, null, 2));
+`,
+  );
+  writeFileSync(
+    path.join(app, invalid),
+    `import { presets, type OxlintConfig } from "@opendesignai/harness/config";
+
+export const config = {
+  extends: [presets.bsae],
+  rules: { "od/no-raw-storage": ["error", { wrapper: true }] },
+  overrides: [
+    { files: ["**/*.ts"], rules: { "od/no-locale-branch": ["warn", { trackAliases: "yes" }] } },
+  ],
+} satisfies OxlintConfig;
+`,
+  );
+  const tsc = path.join(root, "node_modules/.bin/tsc");
+  const args = ["--noEmit", "--strict", "--module", "NodeNext", "--pretty", "false"];
+  const good = run(tsc, [...args, LINT_CONFIG], app);
+  check("the packed config example type-checks", good.status === 0, good.stderr + good.stdout);
+  const bad = run(tsc, [...args, invalid], app);
+  check(
+    "the packed types reject a mistyped preset and invalid rule options at both levels",
+    bad.status !== 0 &&
+      bad.stdout.includes("Property 'bsae' does not exist") &&
+      bad.stdout.includes("Type 'boolean' is not assignable to type 'string'") &&
+      bad.stdout.includes("Type 'string' is not assignable to type 'boolean | undefined'"),
+    (bad.stdout + bad.stderr).trim(),
+  );
+  writeFileSync(path.join(app, ".oxlintrc.json"), must(process.execPath, [LINT_CONFIG], app));
+  rmSync(path.join(app, invalid));
+}
+
 for (const manager of ["npm", "pnpm"] as const) {
   console.log(`\n== consumer: ${manager}`);
   const app = path.join(work, `app-${manager}`);
@@ -221,26 +282,8 @@ for (const manager of ["npm", "pnpm"] as const) {
         name: `smoke-${manager}`,
         private: true,
         type: "module",
+        scripts: { "lint:config": `node ${LINT_CONFIG} > .oxlintrc.json` },
         devDependencies: { "@opendesignai/harness": `file:${tarball}`, oxlint: OXLINT_VERSION },
-      },
-      null,
-      2,
-    ),
-  );
-  writeFileSync(
-    path.join(app, ".oxlintrc.json"),
-    JSON.stringify(
-      {
-        extends: [
-          "./node_modules/@opendesignai/harness/presets/base.json",
-          "./node_modules/@opendesignai/harness/presets/platform-boundary.json",
-        ],
-        rules: {
-          "od/no-shell-imports-product": [
-            "error",
-            { shell: ["studio/src/"], product: ["studio/src/motion/game/"] },
-          ],
-        },
       },
       null,
       2,
@@ -252,7 +295,10 @@ for (const manager of ["npm", "pnpm"] as const) {
   // The consumer's own knip configuration, which od-harness unused uses.
   writeFileSync(
     path.join(app, "knip.json"),
-    JSON.stringify({ entry: ["studio/src/main.ts"], project: ["studio/src/**/*.{ts,tsx}"] }),
+    JSON.stringify({
+      entry: ["studio/src/main.ts"],
+      project: ["studio/src/**/*.{ts,tsx}", LINT_CONFIG],
+    }),
   );
   // The consumer's root config does not set reportUnusedDisableDirectives; the base preset does.
   writeFileSync(path.join(app, "studio/src/Unused.ts"), UNUSED_SOURCE);
@@ -273,6 +319,7 @@ for (const manager of ["npm", "pnpm"] as const) {
   writeFileSync(path.join(app, "studio/src/__fixtures__/copy.ts"), CJK_SOURCE);
   if (manager === "npm") must("npm", ["install", "--no-audit", "--no-fund"], app);
   else must(pnpm, ["install", "--config.confirmModulesPurge=false"], app);
+  writeLintConfig(app);
   // The eslint-comments plugin is bundled into dist, so its peer dependency eslint is not installed.
   const installed =
     manager === "pnpm"
@@ -469,21 +516,24 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
     suppress.status === 0 && relint.status === 0,
     `exit ${relint.status}`,
   );
-  must("git", ["add", "-A"], app);
+  // Check unused against a base that predates the typed config script.
+  must("git", ["add", "-A", "--", ".", `:(exclude)${LINT_CONFIG}`], app);
   must("git", ["commit", "-q", "-m", "adopt"], app);
+  must("git", ["add", "--", LINT_CONFIG], app);
   const ratchet = run(cli, ["ratchet", "--base", "HEAD"], app);
   check(
-    "od-harness ratchet passes against itself",
+    "od-harness ratchet passes against the adoption baseline",
     ratchet.status === 0,
     ratchet.stdout.trim().split("\n").pop(),
   );
 
   const gates = runGates(app, manager);
   check(
-    `gates.yml gates pass with clones and unused on (${manager === "pnpm" ? "pnpm exec" : "npx --no-install"})`,
+    `gates.yml gates pass with a new ${LINT_CONFIG} registered in scripts (${manager})`,
     gates.status === 0 && gates.ran.length === 6,
-    gates.ran.join("; ") || gates.output.slice(-500),
+    gates.status === 0 ? gates.ran.join("; ") : gates.output.slice(-800),
   );
+  must("git", ["commit", "-q", "-m", "Add typed lint configuration"], app);
 
   for (const [config, contents, offendingPath] of [
     ["studio/src/.oxlintrc.json", '{"rules":{"no-console":"off"}}\n', "studio/src/.oxlintrc.json"],

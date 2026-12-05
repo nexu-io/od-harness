@@ -3,15 +3,12 @@
 // not reported; `window["localStorage"]` and destructuring from a global object are.
 import type { TSESTree } from "@typescript-eslint/types";
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
+import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
 import { isGlobalName, isGlobalObject, isInTypePosition, staticString } from "../utils/ast.ts";
 
 const RULE = "no-raw-storage";
 const STORAGE_NAMES: ReadonlySet<string> = new Set(["localStorage", "sessionStorage"]);
-
-interface Options {
-  wrapper?: string;
-}
 
 /** Parents of an identifier that is a name, not a reference to the global. */
 const DECLARATION_PARENTS = new Set([
@@ -68,7 +65,7 @@ export const noRawStorage: RuleModule = {
     },
   },
   create(context: RuleContext): RuleListener {
-    const options = (context.options[0] ?? {}) as Options;
+    const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     const wrapper = options.wrapper
       ? `the wrapper in ${options.wrapper}`
       : "the repository's storage wrapper";

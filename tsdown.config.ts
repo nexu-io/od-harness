@@ -70,6 +70,7 @@ export default defineConfig([
     ...shared,
     entry: {
       plugin: "src/plugin/index.ts",
+      config: "src/config.ts",
       hook: "src/hook/runtime/index.ts",
       report: "src/cli/report.ts",
     },

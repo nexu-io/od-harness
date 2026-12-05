@@ -78,6 +78,32 @@ Add scripts:
 
 The scripts also tell knip that `oxlint` and `@opendesignai/harness` are in use, so `od-harness unused` does not report the two new devDependencies in the adoption change.
 
+### Typed configuration
+
+Oxlint 1.96.0 supports `oxlint.config.ts` and exports its own `defineConfig` and `OxlintConfig` for it. That format takes configuration objects in `extends`. The harness export builds on Oxlint's `Oxlintrc` type for JSON and reuses the `od/*` rule option types for both top-level rules and overrides. The `presets` object gives you checked preset names and paths relative to the repository root.
+
+For optional TypeScript checking, put a script such as `lint-config.mts` at the root and include it in your TypeScript check.
+
+```ts
+import { presets, type OxlintConfig } from "@opendesignai/harness/config";
+
+const config = {
+  extends: [presets.base, presets["platform-boundary"]],
+  rules: {
+    "od/no-shell-imports-product": [
+      "error",
+      { shell: ["studio/src/"], product: ["studio/src/motion/game/"] },
+    ],
+  },
+} satisfies OxlintConfig;
+
+console.log(JSON.stringify(config, null, 2));
+```
+
+After type-checking, run `node lint-config.mts > .oxlintrc.json` from the repository root and commit the JSON output. Both `lint-scope` and `ratchet` expect the root `.oxlintrc.json` by default. `lint-scope` rejects files named `oxlint.config.*`, and the fallback used by `ratchet --lint-config` when Oxlint cannot print a config reads JSON.
+
+If you also commit `lint-config.mts` and run `od-harness unused`, register the file as a knip entry point. Add `"lint:config": "node lint-config.mts > .oxlintrc.json"` under `scripts` in `package.json`, or add `lint-config.mts` to `entry` in `knip.json`. Without an entry point, `unused` reports the script as a new unused file.
+
 ### Type-aware linting
 
 Install the exact backend version as a direct dev dependency when opting in. The harness declares it as an optional peer. Oxlint exits with status 1 if it cannot find the backend executable. Oxlint 1.95 and 1.96 require tsgolint 7.0.2008 or later. Every harness PR that upgrades Oxlint must upgrade the tsgolint pin in the same PR.

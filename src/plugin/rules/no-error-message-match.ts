@@ -2,6 +2,7 @@
 // text (`msg.includes('timed out')`, `err.message === '...'`, `/econnreset/.test(lower)`).
 import type { TSESTree } from "@typescript-eslint/types";
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
+import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
 import {
   calledFunction,
@@ -31,12 +32,6 @@ const TRANSFORMS = new Set([
 const EQ_OPS = new Set(["===", "!==", "==", "!="]);
 /** Functions that return message text by name: `getErrorMessage(e)`, `archiveErrorMessage(err)`. */
 const MESSAGE_GETTER = /err(?:or)?_?(?:msg|message|text)$/i;
-
-interface Options {
-  identifierPattern?: string;
-  errorPattern?: string;
-  trackAliases?: boolean;
-}
 
 /** The identifier a parameter binds: `x` or `x = default`. */
 function parameterName(param: Node | undefined): Node | null {
@@ -98,7 +93,7 @@ export const noErrorMessageMatch: RuleModule = {
     },
   },
   create(context: RuleContext): RuleListener {
-    const options = (context.options[0] ?? {}) as Options;
+    const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     const idRe = compileRegExp(
       options.identifierPattern ?? DEFAULT_IDENTIFIERS,
       "i",
