@@ -50,6 +50,100 @@ describe("package script policy", () => {
   });
 
   it.each([
+    ["npm test", "test"],
+    ["npm t", "test"],
+    ["npm tst", "test"],
+    ["npm start", "start"],
+    ["npm stop", "stop"],
+    ["npm restart", "restart"],
+    ["pnpm test", "test"],
+    ["pnpm t", "test"],
+    ["pnpm tst", "test"],
+    ["pnpm start", "start"],
+    ["pnpm stop", "stop"],
+    ["pnpm restart", "restart"],
+    ["yarn test", "test"],
+    ["yarn start", "start"],
+    ["yarn stop", "stop"],
+    ["yarn restart", "restart"],
+  ])("checks the lifecycle shortcut %s", (command, name) => {
+    manifest(".", { [name]: "git push origin main" });
+    expect(evaluate(command)).toMatchObject({
+      verdict: { decision: "deny", ruleId: "git-push-integration" },
+      opaque: false,
+    });
+  });
+
+  it.each(["npm test", "pnpm test", "yarn test"])(
+    "checks pretest and posttest for %s",
+    (command) => {
+      manifest(".", {
+        test: "echo ok",
+        pretest: "git push origin main",
+        posttest: "oxlint --suppress-all",
+      });
+      expect(evaluate(command).allVerdicts.map((verdict) => verdict.ruleId)).toEqual([
+        "git-push-integration",
+        "write-baseline",
+      ]);
+    },
+  );
+
+  it.each(["npm restart", "npm run restart", "pnpm restart"])(
+    "checks stop and start when %s has no main script",
+    (command) => {
+      manifest(".", {
+        stop: "echo stop",
+        poststop: "git push origin main",
+        start: "oxlint --suppress-all",
+      });
+      expect(evaluate(command).allVerdicts.map((verdict) => verdict.ruleId)).toEqual([
+        "git-push-integration",
+        "write-baseline",
+      ]);
+    },
+  );
+
+  it.each(["npm restart", "npm run restart"])(
+    "checks the outer lifecycle around %s fallback",
+    (command) => {
+      manifest(".", {
+        prerestart: "git push origin main",
+        start: "echo start",
+        postrestart: "oxlint --suppress-all",
+      });
+      expect(evaluate(command).allVerdicts.map((verdict) => verdict.ruleId)).toEqual([
+        "git-push-integration",
+        "write-baseline",
+      ]);
+    },
+  );
+
+  it("checks the stop and start lifecycle around an explicit pnpm restart body", () => {
+    manifest(".", {
+      stop: "echo stop",
+      poststop: "git push origin main",
+      restart: "echo restart",
+      start: "oxlint --suppress-all",
+    });
+    expect(evaluate("pnpm restart").allVerdicts.map((verdict) => verdict.ruleId)).toEqual([
+      "git-push-integration",
+      "write-baseline",
+    ]);
+    expect(evaluate("pnpm run restart").verdict.decision).toBe("allow");
+    expect(evaluate("npm restart").verdict.decision).toBe("allow");
+  });
+
+  it.each(["npm start", "pnpm start", "yarn start"])(
+    "checks lifecycle hooks around the default server for %s",
+    (command) => {
+      manifest(".", { prestart: "git push origin main" });
+      write("server.js", "");
+      expect(evaluate(command).verdict.ruleId).toBe("git-push-integration");
+    },
+  );
+
+  it.each([
     "cd packages/ui/src && npm run hide",
     "npm --prefix packages/ui run hide",
     "npm run hide --prefix=packages/ui",

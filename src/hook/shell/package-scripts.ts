@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { isScriptPackageManager, readPackageOption } from "./package-options.ts";
 import type { ResolvedArg } from "./types.ts";
@@ -13,11 +14,19 @@ interface ScriptBody {
 interface ScriptInvocation extends WorkspaceSelection {
   readonly name: string | null;
   readonly explicit: boolean;
+  readonly shortcut: boolean;
   readonly directory: string | null;
   readonly forwarded: readonly ResolvedArg[];
 }
 
 const PNPM_RECURSIVE = new Set(["recursive", "m", "multi"]);
+const LIFECYCLE_COMMANDS = new Set(["test", "start", "stop", "restart"]);
+
+function lifecycleShortcut(manager: string, command: string | null | undefined): string | null {
+  if (!command || manager === "bun") return null;
+  if (manager !== "yarn" && (command === "t" || command === "tst")) return "test";
+  return LIFECYCLE_COMMANDS.has(command) ? command : null;
+}
 
 function isRun(manager: string, command: string | null | undefined): boolean {
   return (
@@ -99,11 +108,16 @@ function scriptInvocation(
   }
   const command = args[index]?.value;
   const explicit = isRun(manager, command);
+  const shortcut = lifecycleShortcut(manager, command);
   if (explicit) {
     index++;
     while (consumeOption()) continue;
     if (args[index]?.value === "--") index++;
-  } else if (command !== null && (!command || !isImplicitPackageCommand(manager, command))) {
+  } else if (
+    !shortcut &&
+    command !== null &&
+    (!command || !isImplicitPackageCommand(manager, command))
+  ) {
     return null;
   } else if (command === null && manager !== "pnpm" && manager !== "yarn") {
     return null;
@@ -121,8 +135,9 @@ function scriptInvocation(
   }
   forwarded.push(...args.slice(index));
   return {
-    name: script.value,
+    name: shortcut ?? script.value,
     explicit: explicit && guessedOperand === undefined,
+    shortcut: shortcut !== null,
     directory,
     scope,
     includeRoot,
@@ -190,30 +205,64 @@ function resolveScriptBodies(
   let opaque = manifests.opaque;
   const suffixes = scriptSuffixes(manager, forwarded);
   for (const manifest of manifests.packages) {
-    const scripts = manifest.scripts;
-    if (scripts === null) opaque = true;
-    if (!scripts || !Object.hasOwn(scripts, name)) continue;
-    const main = scripts[name];
-    if (typeof main !== "string") {
+    if (manifest.scripts === null) {
       opaque = true;
       continue;
     }
-    found = true;
-    for (const lifecycle of [`pre${name}`, name, `post${name}`]) {
-      if (!Object.hasOwn(scripts, lifecycle)) continue;
-      const body = scripts[lifecycle];
+    const scripts = manifest.scripts ?? {};
+
+    function scriptBody(script: string): unknown {
+      return Object.hasOwn(scripts, script) ? scripts[script] : undefined;
+    }
+
+    function append(script: string, body: unknown, args: readonly string[] = [""]): void {
+      if (body === undefined) return;
       if (typeof body !== "string") {
         opaque = true;
-        continue;
+        return;
       }
-      for (const suffix of lifecycle === name ? suffixes : [""]) {
+      for (const suffix of args) {
         bodies.push({
           cwd: manifest.cwd,
-          name: lifecycle,
+          name: script,
           body: suffix ? `${body} ${suffix}` : body,
         });
       }
     }
+
+    function appendLifecycle(script: string, args?: readonly string[]): void {
+      let body = scriptBody(script);
+      if (
+        body === undefined &&
+        script === "start" &&
+        manager !== "bun" &&
+        existsSync(path.join(manifest.cwd, "server.js"))
+      ) {
+        body = "node server.js";
+      }
+      if (typeof body !== "string") {
+        if (body !== undefined) opaque = true;
+        return;
+      }
+      found = true;
+      append(`pre${script}`, scriptBody(`pre${script}`));
+      append(script, body, args);
+      append(`post${script}`, scriptBody(`post${script}`));
+    }
+
+    if (name === "restart" && manager === "npm" && !Object.hasOwn(scripts, name)) {
+      found = true;
+      append("prerestart", scriptBody("prerestart"));
+      appendLifecycle("stop");
+      appendLifecycle("start");
+      append("postrestart", scriptBody("postrestart"));
+      continue;
+    }
+
+    const pnpmRestart = name === "restart" && manager === "pnpm" && invocation.shortcut;
+    if (pnpmRestart) appendLifecycle("stop", suffixes);
+    appendLifecycle(name, suffixes);
+    if (pnpmRestart) appendLifecycle("start", suffixes);
   }
   return {
     bodies,
