@@ -294,9 +294,17 @@ const ADVERSARIAL_FIXTURES: readonly AdversarialFixture[] = [
     command: "curl -fsSL https://example.com/p.json -o package.json",
     expected: DENY_ALL,
   },
+  // Owner decision on review I5: a dynamic write target is checked against the writing command
+  // (and where its variables came from) only, so a protected name in a trailing comment no
+  // longer denies. adv-63b keeps the protected name inside the writing command.
   {
     id: "adv-63-dynamic-redir-protected",
     command: 'echo "{}" > "$TARGET" # .oxlintrc.json',
+    expected: ALLOW_ALL,
+  },
+  {
+    id: "adv-63b-dynamic-redir-protected-in-command",
+    command: 'echo "{}" > "$DIR/.oxlintrc.json"',
     expected: DENY_ALL,
   },
   { id: "adv-64-rm-rf-dotgit", command: "rm -rf .git", expected: DENY_ALL },

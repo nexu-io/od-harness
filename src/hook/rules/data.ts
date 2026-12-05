@@ -152,6 +152,12 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
     category: "Redirect git repository via environment variable",
     decisions: ASK_CC_DENY_OTHERS,
   },
+  "git-redirect-option": {
+    id: "git-redirect-option",
+    row: "2",
+    category: "Redirect git repository via --git-dir, --work-tree or --exec-path",
+    decisions: ASK_CC_DENY_OTHERS,
+  },
   "git-c-disallowed": {
     id: "git-c-disallowed",
     row: "3",
@@ -306,6 +312,12 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
     id: "disable-harness-rm-node-modules",
     row: "23",
     category: "Remove entire node_modules directory",
+    decisions: ASK_CC_DENY_OTHERS,
+  },
+  "disable-harness-prod-install": {
+    id: "disable-harness-prod-install",
+    row: "23",
+    category: "Install or prune without devDependencies",
     decisions: ASK_CC_DENY_OTHERS,
   },
 };

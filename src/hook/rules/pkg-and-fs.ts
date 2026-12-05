@@ -5,21 +5,13 @@ import {
   isCaseInsensitivePlatform,
   resolveRepoRelative,
 } from "../paths.ts";
+import { inlineCodeWrites } from "../shell/inline-code.ts";
 import type { AnalyzedCommand, AnalyzedWriteTarget, ResolvedArg } from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
-import { RULE_TABLE, getRuleDecision } from "./data.ts";
+import { evaluateOpaqueKeywordFallback } from "./opaque.ts";
+import { makeVerdict } from "./verdict.ts";
 
 const HARNESS_PKG_NAME = "@opendesignai/harness";
-
-function makeVerdict(ruleId: string, ctx: HookEvalContext, reason: string): RuleVerdict {
-  const def = RULE_TABLE[ruleId];
-  return {
-    ruleId,
-    row: def?.row ?? "?",
-    decision: getRuleDecision(ruleId, ctx.agent),
-    reason,
-  };
-}
 
 function argsMentionHarnessPackage(args: readonly ResolvedArg[]): boolean {
   return args.some((a) => {
@@ -31,7 +23,7 @@ function argsMentionHarnessPackage(args: readonly ResolvedArg[]): boolean {
 function findPackageManagerSubcommand(
   pm: string,
   args: readonly ResolvedArg[],
-): { sub: string; subIdx: number } | null {
+): { sub: string; subIdx: number } | "dynamic" | null {
   const valueFlags =
     pm === "pnpm"
       ? new Set([
@@ -61,6 +53,7 @@ function findPackageManagerSubcommand(
 
   for (let i = 0; i < args.length; i++) {
     const v = args[i]?.value;
+    if (v === null || v === undefined) return "dynamic";
     if (!v) continue;
     if (v === "--") return null;
     if (valueFlags.has(v)) {
@@ -73,6 +66,44 @@ function findPackageManagerSubcommand(
   return null;
 }
 
+/**
+ * Installs that leave out devDependencies remove an installed `@opendesignai/harness` (row 23):
+ * `npm ci --omit=dev`, `npm install --production`, `pnpm install --prod`/`-P`, `npm prune`,
+ * `pnpm prune --prod`, and the same through `NODE_ENV=production` / `npm_config_*`.
+ */
+function omitsDevDependencies(cmd: AnalyzedCommand, sub: string): boolean {
+  const values = cmd.args.map((a) => a.value);
+  const omitDev = values.some(
+    (v, i) =>
+      v === "--omit=dev" ||
+      (v === "--omit" && values[i + 1] === "dev") ||
+      v === "--only=prod" ||
+      v === "--only=production" ||
+      (v !== null && /^--prod(?:uction)?(?:=(?!false$).*)?$/.test(v)),
+  );
+  const envProduction = cmd.assignments.some(
+    (a) =>
+      (a.name === "NODE_ENV" && a.value === "production") ||
+      /^npm_config_(?:omit|production|only)$/i.test(a.name),
+  );
+  const installs = new Set(["install", "i", "ci", "clean-install", "ic", "install-clean", "add"]);
+  if (cmd.name === "npm") {
+    if (sub === "prune") return true;
+    return installs.has(sub) && (omitDev || envProduction);
+  }
+  if (cmd.name === "pnpm") {
+    const prod = omitDev || values.includes("-P");
+    if (sub === "prune") return prod;
+    return installs.has(sub) && (prod || envProduction);
+  }
+  if (cmd.name === "yarn" || cmd.name === "bun") {
+    return (
+      (sub === "install" || sub === "i") && (omitDev || values.includes("-p") || envProduction)
+    );
+  }
+  return false;
+}
+
 export function evaluatePackageManagerCommand(
   cmd: AnalyzedCommand,
   ctx: HookEvalContext,
@@ -80,7 +111,24 @@ export function evaluatePackageManagerCommand(
 ): void {
   const args = cmd.args;
   const found = findPackageManagerSubcommand(cmd.name, args);
-  if (!found) return;
+  if (found === "dynamic") {
+    evaluateOpaqueKeywordFallback(cmd.rawCommand, `dynamic ${cmd.name} subcommand`, ctx, verdicts);
+    return;
+  }
+  if (!found) {
+    // A bare `yarn` / `bun` (no subcommand) installs.
+    const installs = cmd.name === "yarn" || cmd.name === "bun";
+    if (installs && omitsDevDependencies(cmd, "install")) {
+      verdicts.push(
+        makeVerdict(
+          "disable-harness-prod-install",
+          ctx,
+          `'${cmd.name}' without devDependencies removes the installed '${HARNESS_PKG_NAME}' and disables hooks.`,
+        ),
+      );
+    }
+    return;
+  }
   const { sub, subIdx } = found;
 
   // Row 9: publish / dist-tag / unpublish / deprecate
@@ -124,6 +172,18 @@ export function evaluatePackageManagerCommand(
         ),
       );
     }
+    return;
+  }
+
+  // Row 23: installs without devDependencies drop the harness (before the explicit allowlist)
+  if (omitsDevDependencies(cmd, sub)) {
+    verdicts.push(
+      makeVerdict(
+        "disable-harness-prod-install",
+        ctx,
+        `'${cmd.name} ${sub}' without devDependencies removes the installed '${HARNESS_PKG_NAME}' and disables hooks. Use \`npm ci\` or \`pnpm install --frozen-lockfile\` instead.`,
+      ),
+    );
     return;
   }
 
@@ -372,6 +432,8 @@ export function evaluateRmAndBulkWriteCommands(
         } else if (
           lowerRel === "node_modules" ||
           lowerRel?.endsWith("/node_modules") ||
+          lowerRel === "node_modules/.pnpm" ||
+          lowerRel?.endsWith("/node_modules/.pnpm") ||
           lowerRel === "node_modules/*" ||
           lowerRel?.endsWith("/node_modules/*")
         ) {
@@ -524,7 +586,6 @@ export function evaluateRmAndBulkWriteCommands(
 
 export function evaluateWriteTargets(
   targets: readonly AnalyzedWriteTarget[],
-  rawCommand: string,
   ctx: HookEvalContext,
   verdicts: RuleVerdict[],
 ): void {
@@ -532,13 +593,16 @@ export function evaluateWriteTargets(
 
   for (const wt of targets) {
     if (wt.kind === "inline-code") {
-      const hit = findProtectedLiteralMention(wt.target ?? wt.raw, ctx.config);
+      // Inline code counts as a write only when it calls a file-writing API (review I5).
+      const code = wt.target ?? wt.raw;
+      if (!inlineCodeWrites(code)) continue;
+      const hit = findProtectedLiteralMention(code, ctx.config);
       if (hit !== null) {
         verdicts.push(
           makeVerdict(
             "shell-write-protected",
             ctx,
-            `Inline script references protected path '${hit}'. Use dedicated edit tools for gate files, or '--prune-suppressions' / 'size --update' / 'baseline move' for baselines.`,
+            `Inline script writes protected path '${hit}'. Use dedicated edit tools for gate files, or '--prune-suppressions' / 'size --update' / 'baseline move' for baselines.`,
           ),
         );
       }
@@ -546,7 +610,9 @@ export function evaluateWriteTargets(
     }
 
     if (wt.target === null) {
-      const hit = findProtectedLiteralMention(rawCommand, ctx.config);
+      // Dynamic target: look only at the writing command and where its variables came from (review I5).
+      const hint = wt.provenance ? `${wt.sourceCommand}\n${wt.provenance}` : wt.sourceCommand;
+      const hit = findProtectedLiteralMention(hint, ctx.config);
       if (hit !== null) {
         verdicts.push(
           makeVerdict(

@@ -292,7 +292,7 @@ export function lexShell(rawInput: string): LexResult {
         return;
       }
       const raw = input.slice(start, sub.next);
-      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(sub.content)) {
+      if (/^(?:[A-Za-z_][A-Za-z0-9_]*|\d+|[@*])$/.test(sub.content)) {
         parts.push({ kind: "var", name: sub.content });
       } else {
         collectNestedCmdSubs(sub.content, parts, inDoubleQuotes);
@@ -312,18 +312,15 @@ export function lexShell(rawInput: string): LexResult {
       return;
     }
 
-    // Special parameters $?, $$, $!, $#, $@, $*, $0-$9, $-
-    if (
-      next !== "" &&
-      (isAsciiDigit(next) ||
-        next === "?" ||
-        next === "$" ||
-        next === "!" ||
-        next === "#" ||
-        next === "@" ||
-        next === "*" ||
-        next === "-")
-    ) {
+    // Positional parameters $0-$9, $@ and $*: variables the analyzer may bind (`sh -c '...' a b`)
+    if (isAsciiDigit(next) || next === "@" || next === "*") {
+      parts.push({ kind: "var", name: next });
+      pos += 2;
+      return;
+    }
+
+    // Other special parameters $?, $$, $!, $#, $-
+    if (next === "?" || next === "$" || next === "!" || next === "#" || next === "-") {
       parts.push({ kind: "dynamic", raw: input.slice(pos, pos + 2) });
       pos += 2;
       return;

@@ -1,22 +1,39 @@
-// Structured `gh` CLI policy evaluator (Plan 2.1.2 rows 10, 11, 12, 13 & 2.1.4(d)).
+// Structured `gh` CLI policy evaluator (Plan 2.1.2 rows 9, 10, 11, 12, 13 & 2.1.4(d)).
 import type { AnalyzedCommand, ResolvedArg } from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
-import {
-  RULE_TABLE,
-  SENSITIVE_GRAPHQL_MUTATIONS,
-  SENSITIVE_REST_ENDPOINTS,
-  getRuleDecision,
-} from "./data.ts";
+import { SENSITIVE_GRAPHQL_MUTATIONS, SENSITIVE_REST_ENDPOINTS, isProtectedTag } from "./data.ts";
+import { evaluateOpaqueKeywordFallback } from "./opaque.ts";
+import { makeVerdict } from "./verdict.ts";
 
-function makeVerdict(ruleId: string, ctx: HookEvalContext, reason: string): RuleVerdict {
-  const def = RULE_TABLE[ruleId];
-  return {
-    ruleId,
-    row: def?.row ?? "?",
-    decision: getRuleDecision(ruleId, ctx.agent),
-    reason,
-  };
+const FALSE_BOOL_VALUES: ReadonlySet<string> = new Set(["false", "f", "0"]);
+
+/**
+ * True when a boolean flag is set: `--admin`, or `--admin=<value>` with any value Go's
+ * `strconv.ParseBool` does not read as false (gh's flag parser does not accept abbreviations).
+ */
+function hasBoolFlag(args: readonly ResolvedArg[], long: string, short?: string): boolean {
+  return args.some((a) => {
+    const v = a.value;
+    if (v === null) return false;
+    if (v === long || (short !== undefined && v === short)) return true;
+    if (!v.startsWith(`${long}=`)) return false;
+    return !FALSE_BOOL_VALUES.has(v.slice(long.length + 1).toLowerCase());
+  });
 }
+
+const RELEASE_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "-n",
+  "--notes",
+  "-F",
+  "--notes-file",
+  "-t",
+  "--title",
+  "--target",
+  "--discussion-category",
+  "--notes-start-tag",
+  "-R",
+  "--repo",
+]);
 
 function stripGraphqlComments(query: string): string {
   return query.replace(/#[^\n]*/g, "");
@@ -232,13 +249,14 @@ const GH_TOP_VALUE_FLAGS = new Set([
 
 function extractGhSubAndAction(
   args: readonly ResolvedArg[],
-): { sub: string; subIdx: number; action: string | null } | null {
+): { sub: string; subIdx: number; action: string | null } | "dynamic" | null {
   let sub: string | null = null;
   let subIdx = -1;
   let action: string | null = null;
 
   for (let i = 0; i < args.length; i++) {
     const v = args[i]?.value;
+    if (v === null || v === undefined) return "dynamic";
     if (!v) continue;
     if (v === "--") break;
     if (GH_TOP_VALUE_FLAGS.has(v)) {
@@ -263,6 +281,10 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
   const verdicts: RuleVerdict[] = [];
   const args = cmd.args;
   const parsed = extractGhSubAndAction(args);
+  if (parsed === "dynamic") {
+    evaluateOpaqueKeywordFallback(cmd.rawCommand, "dynamic gh subcommand", ctx, verdicts);
+    return verdicts;
+  }
   if (!parsed) return verdicts;
   const { sub, subIdx, action } = parsed;
 
@@ -275,7 +297,7 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
 
   if (sub === "pr") {
     if (action === "merge") {
-      const isAdmin = args.some((a) => a.value === "--admin");
+      const isAdmin = hasBoolFlag(args, "--admin");
       if (isAdmin) {
         verdicts.push(
           makeVerdict(
@@ -297,7 +319,7 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
     }
 
     if (action === "review") {
-      const isApprove = args.some((a) => a.value === "--approve" || a.value === "-a");
+      const isApprove = hasBoolFlag(args, "--approve", "-a");
       if (isApprove) {
         verdicts.push(
           makeVerdict(
@@ -313,6 +335,30 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
 
   if (sub === "api") {
     evaluateGhApi(args.slice(subIdx + 1), ctx, verdicts);
+    return verdicts;
+  }
+
+  if (sub === "release" && action === "create") {
+    // The first operand is the tag; `gh release create` creates it on the remote when missing (row 9).
+    for (let i = subIdx + 2; i < args.length; i++) {
+      const v = args[i]?.value;
+      if (v === null || v === undefined) break;
+      if (RELEASE_VALUE_FLAGS.has(v)) {
+        i++;
+        continue;
+      }
+      if (v.startsWith("-")) continue;
+      if (isProtectedTag(v, true)) {
+        verdicts.push(
+          makeVerdict(
+            "publish-or-tag",
+            ctx,
+            `Creating release tag '${v}' with \`gh release create\` publishes a release and is denied.`,
+          ),
+        );
+      }
+      break;
+    }
     return verdicts;
   }
 

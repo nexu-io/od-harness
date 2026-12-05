@@ -2,29 +2,23 @@
 import {
   classifyProtectedPath,
   detectsManagedBlockTouch,
-  findProtectedLiteralMention,
   isCaseInsensitivePlatform,
   resolveRepoRelative,
 } from "../paths.ts";
 import { analyzeShellCommand } from "../shell/expand.ts";
 import type { AnalyzedEnvAssignment } from "../shell/types.ts";
 import type { EditTarget, HookEvalContext, PreToolDecision, RuleVerdict } from "../types.ts";
-import {
-  ASK_KEYWORDS,
-  DENY_KEYWORDS,
-  GIT_REDIRECT_ENV_VARS,
-  RULE_TABLE,
-  getRuleDecision,
-  isGitConfigEnvVar,
-} from "./data.ts";
+import { GIT_REDIRECT_ENV_VARS, isGitConfigEnvVar } from "./data.ts";
 import { evaluateGhCommand } from "./gh.ts";
 import { evaluateGitCommand } from "./git.ts";
+import { evaluateOpaqueKeywordFallback, evaluatePowerShellIdioms } from "./opaque.ts";
 import {
   evaluateOxlintOrHarnessCommand,
   evaluatePackageManagerCommand,
   evaluateRmAndBulkWriteCommands,
   evaluateWriteTargets,
 } from "./pkg-and-fs.ts";
+import { makeVerdict } from "./verdict.ts";
 
 const DECISION_RANK: Readonly<Record<PreToolDecision, number>> = {
   allow: 0,
@@ -32,23 +26,6 @@ const DECISION_RANK: Readonly<Record<PreToolDecision, number>> = {
   ask: 2,
   deny: 3,
 };
-
-function makeVerdict(
-  ruleId: string,
-  ctx: HookEvalContext,
-  reason: string,
-  extra?: { readonly opaqueFallback?: boolean; readonly logNotice?: string },
-): RuleVerdict {
-  const def = RULE_TABLE[ruleId];
-  return {
-    ruleId,
-    row: def?.row ?? "?",
-    decision: getRuleDecision(ruleId, ctx.agent),
-    reason,
-    ...(extra?.opaqueFallback ? { opaqueFallback: true } : {}),
-    ...(extra?.logNotice ? { logNotice: extra.logNotice } : {}),
-  };
-}
 
 function evaluateEnvAssignments(
   assignments: readonly AnalyzedEnvAssignment[],
@@ -74,85 +51,6 @@ function evaluateEnvAssignments(
       );
     }
   }
-}
-
-/** Check PowerShell-specific destructive/write idioms (Plan 2.4.5). */
-function evaluatePowerShellIdioms(
-  rawText: string,
-  ctx: HookEvalContext,
-  verdicts: RuleVerdict[],
-): boolean {
-  let matched = false;
-  if (
-    /\bRemove-Item\b/i.test(rawText) &&
-    /(?:-Recurse|-r\b)/i.test(rawText) &&
-    /(?:^|\s|['"\\/])\.git(?:['"\\/\s]|$)/i.test(rawText)
-  ) {
-    verdicts.push(
-      makeVerdict(
-        "shell-write-protected",
-        ctx,
-        "PowerShell `Remove-Item -Recurse` targeting `.git` is denied.",
-        { opaqueFallback: true },
-      ),
-    );
-    matched = true;
-  }
-  if (/\b(?:Set-Content|Out-File|Add-Content)\b/i.test(rawText)) {
-    const hit = findProtectedLiteralMention(rawText, ctx.config);
-    if (hit !== null) {
-      verdicts.push(
-        makeVerdict(
-          "shell-write-protected",
-          ctx,
-          `PowerShell file write targeting protected path '${hit}' is denied.`,
-          { opaqueFallback: true },
-        ),
-      );
-      matched = true;
-    }
-  }
-  return matched;
-}
-
-function evaluateOpaqueKeywordFallback(
-  rawText: string,
-  reason: string,
-  ctx: HookEvalContext,
-  verdicts: RuleVerdict[],
-): string | null {
-  if (evaluatePowerShellIdioms(rawText, ctx, verdicts)) return null;
-
-  const lower = rawText.toLowerCase();
-  for (const kw of DENY_KEYWORDS) {
-    if (lower.includes(kw.toLowerCase())) {
-      verdicts.push(
-        makeVerdict(
-          "opaque-deny",
-          ctx,
-          `Unresolvable shell command (${reason}) matched deny keyword '${kw}' and was denied.`,
-          { opaqueFallback: true },
-        ),
-      );
-      return null;
-    }
-  }
-
-  for (const kw of ASK_KEYWORDS) {
-    if (lower.includes(kw.toLowerCase())) {
-      verdicts.push(
-        makeVerdict(
-          "opaque-ask",
-          ctx,
-          `Unresolvable shell command (${reason}) matched gated keyword '${kw}'.`,
-          { opaqueFallback: true },
-        ),
-      );
-      return null;
-    }
-  }
-
-  return `Allowed opaque command after keyword check (${reason}).`;
 }
 
 export function selectHighestVerdict(
@@ -233,7 +131,7 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
     }
   }
 
-  evaluateWriteTargets(analysis.writeTargets, command, ctx, verdicts);
+  evaluateWriteTargets(analysis.writeTargets, ctx, verdicts);
 
   let logNotice: string | undefined;
   for (const seg of analysis.opaqueSegments) {

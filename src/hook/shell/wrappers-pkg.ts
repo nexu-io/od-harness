@@ -1,0 +1,413 @@
+// Package-runner wrappers: npx, bunx, uvx, uv run, corepack, pnpm, npm and yarn (Plan 2.1.6).
+import { isLongOption } from "./options.ts";
+import type { ResolvedArg, WrapperCollector, WrapperStep } from "./types.ts";
+
+/**
+ * pnpm commands that are not binaries. Any other first argument makes pnpm run a package script of
+ * that name or, failing that, the binary (`pnpm oxlint --suppress-all` runs oxlint).
+ */
+const PNPM_BUILTINS: ReadonlySet<string> = new Set([
+  // Commands pnpm passes through to npm.
+  "access",
+  "adduser",
+  "bugs",
+  "deprecate",
+  "dist-tag",
+  "docs",
+  "edit",
+  "find",
+  "home",
+  "info",
+  "issues",
+  "login",
+  "logout",
+  "owner",
+  "ping",
+  "pkg",
+  "prefix",
+  "profile",
+  "repo",
+  "search",
+  "set-script",
+  "show",
+  "star",
+  "stars",
+  "team",
+  "token",
+  "unpublish",
+  "unstar",
+  "view",
+  "whoami",
+  // pnpm's own commands and aliases.
+  "add",
+  "approve-builds",
+  "audit",
+  "bin",
+  "c",
+  "cache",
+  "cat-file",
+  "cat-index",
+  "config",
+  "create",
+  "dedupe",
+  "deploy",
+  "doctor",
+  "env",
+  "fetch",
+  "find-hash",
+  "get",
+  "help",
+  "i",
+  "ignored-builtins",
+  "import",
+  "init",
+  "install",
+  "install-test",
+  "it",
+  "la",
+  "licenses",
+  "link",
+  "list",
+  "ll",
+  "ln",
+  "ls",
+  "outdated",
+  "pack",
+  "patch",
+  "patch-commit",
+  "patch-remove",
+  "prune",
+  "publish",
+  "rb",
+  "rebuild",
+  "recursive",
+  "remove",
+  "restart",
+  "rm",
+  "root",
+  "run",
+  "run-script",
+  "self-update",
+  "server",
+  "set",
+  "setup",
+  "start",
+  "store",
+  "t",
+  "test",
+  "tst",
+  "r",
+  "un",
+  "uni",
+  "uninstall",
+  "unlink",
+  "up",
+  "update",
+  "upgrade",
+  "version",
+  "why",
+]);
+
+/** yarn commands that are not binaries; anything else runs a script or binary of that name. */
+const YARN_BUILTINS: ReadonlySet<string> = new Set([
+  "add",
+  "audit",
+  "autoclean",
+  "bin",
+  "cache",
+  "check",
+  "config",
+  "constraints",
+  "create",
+  "dedupe",
+  "deprecate",
+  "dist-tag",
+  "explain",
+  "generate-lock-entry",
+  "global",
+  "help",
+  "import",
+  "info",
+  "init",
+  "install",
+  "licenses",
+  "link",
+  "list",
+  "login",
+  "logout",
+  "npm",
+  "outdated",
+  "owner",
+  "pack",
+  "patch",
+  "patch-commit",
+  "plugin",
+  "policies",
+  "publish",
+  "rebuild",
+  "r",
+  "remove",
+  "rm",
+  "run",
+  "search",
+  "set",
+  "stage",
+  "tag",
+  "team",
+  "test",
+  "un",
+  "uninstall",
+  "unlink",
+  "unplug",
+  "unpublish",
+  "up",
+  "upgrade",
+  "upgrade-interactive",
+  "version",
+  "versions",
+  "why",
+  "workspace",
+  "workspaces",
+]);
+
+const PNPM_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "-C",
+  "--dir",
+  "--filter",
+  "-F",
+  "--filter-prod",
+  "--reporter",
+  "--loglevel",
+  "--workspace-dir",
+  "--store-dir",
+  "--virtual-store-dir",
+  "--modules-dir",
+  "--test-pattern",
+  "--changed-files-ignore-pattern",
+]);
+
+function staticScript(args: readonly ResolvedArg[]): { script: string | null; raw: string } {
+  const allStatic = args.every((a) => a.isStatic && a.value !== null);
+  return {
+    script: allStatic ? args.map((a) => a.value ?? "").join(" ") : null,
+    raw: args.map((a) => a.raw).join(" "),
+  };
+}
+
+/** `npx`, `bunx` and `uvx`: options, `-c`/`--call <script>`, then the binary. */
+export function consumeNpxLike(rest: readonly ResolvedArg[], sink: WrapperCollector): WrapperStep {
+  const valueFlags = new Set(["-p", "--package", "--from", "--with", "--python"]);
+  let i = 0;
+  while (i < rest.length) {
+    const v = rest[i]?.value;
+    if (v === "--") {
+      i++;
+      break;
+    }
+    if (v === "-c" || isLongOption(v, "--call")) {
+      const s = rest[i + 1];
+      sink.nestedScripts.push({ script: s?.isStatic ? s.value : null, raw: s?.raw ?? "" });
+      return { nextIndex: rest.length };
+    }
+    if (v && valueFlags.has(v)) {
+      i += 2;
+      continue;
+    }
+    if (v?.startsWith("-")) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return { nextIndex: i };
+}
+
+/** `uv run [options] <command>`; other `uv` subcommands are not wrappers. */
+export function consumeUv(rest: readonly ResolvedArg[]): WrapperStep | null {
+  if (rest[0]?.value !== "run") return null;
+  const valueFlags = new Set([
+    "--with",
+    "--with-requirements",
+    "--with-editable",
+    "--python",
+    "-p",
+    "--package",
+    "--directory",
+    "--project",
+    "--env-file",
+    "--extra",
+    "--group",
+    "--index",
+    "--index-url",
+    "--extra-index-url",
+  ]);
+  let i = 1;
+  while (i < rest.length) {
+    const v = rest[i]?.value;
+    if (v === "--") {
+      i++;
+      break;
+    }
+    if (v && valueFlags.has(v)) {
+      i += 2;
+      continue;
+    }
+    if (v?.startsWith("-")) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return { nextIndex: i };
+}
+
+/** `pnpm exec`/`dlx` options, honoring the shell mode `-c`/`--shell-mode`. */
+function consumePnpmExec(
+  rest: readonly ResolvedArg[],
+  start: number,
+  sink: WrapperCollector,
+): number {
+  let next = start;
+  while (next < rest.length) {
+    const v = rest[next]?.value;
+    if (v === "--") return next + 1;
+    if (v === "-c" || isLongOption(v, "--shell-mode")) {
+      const scriptArgs = rest.slice(next + 1);
+      sink.nestedScripts.push(
+        staticScript(scriptArgs[0]?.value === "--" ? scriptArgs.slice(1) : scriptArgs),
+      );
+      return rest.length;
+    }
+    if (v === "--resume-from" || v === "--workspace-concurrency" || v === "--package") {
+      next += 2;
+      continue;
+    }
+    if (!v?.startsWith("-")) return next;
+    next++;
+  }
+  return next;
+}
+
+export function consumePnpm(
+  rest: readonly ResolvedArg[],
+  sink: WrapperCollector,
+): WrapperStep | null {
+  let k = 0;
+  let cwdOverride: string | undefined;
+  while (k < rest.length) {
+    const v = rest[k]?.value;
+    if (v === null || v === undefined || !v.startsWith("-") || v === "--") break;
+    if (v === "-C" || v === "--dir") {
+      cwdOverride = rest[k + 1]?.value ?? undefined;
+      k += 2;
+      continue;
+    }
+    if (v.startsWith("--dir=")) {
+      cwdOverride = v.slice("--dir=".length);
+      k++;
+      continue;
+    }
+    k += PNPM_GLOBAL_VALUE_FLAGS.has(v) ? 2 : 1;
+  }
+  const withCwd = cwdOverride ? { cwdOverride } : {};
+  const sub = rest[k]?.value;
+  if (sub === null || sub === undefined) return null;
+  if (sub === "exec" || sub === "dlx" || sub === "x") {
+    return { nextIndex: consumePnpmExec(rest, k + 1, sink), ...withCwd };
+  }
+  if (!PNPM_BUILTINS.has(sub)) {
+    // Implicit exec: `pnpm <bin> ...` runs the binary (or a package script of the same name).
+    // pnpm stays the analyzed command too, so a builtin missing from the list keeps its rules.
+    const args = rest.slice(k);
+    sink.extraCommands.push({ args, raw: args.map((a) => a.raw).join(" ") });
+  }
+  return null;
+}
+
+export function consumeNpm(
+  rest: readonly ResolvedArg[],
+  sink: WrapperCollector,
+): WrapperStep | null {
+  let k = 0;
+  while (k < rest.length && rest[k]?.value?.startsWith("-")) {
+    const v = rest[k]?.value;
+    if (v === "--prefix" || v === "-C" || v === "-w" || v === "--workspace") {
+      k += 2;
+      continue;
+    }
+    k++;
+  }
+  const sub = rest[k]?.value;
+  if (sub !== "exec" && sub !== "x") return null;
+  let next = k + 1;
+  while (next < rest.length) {
+    const v = rest[next]?.value;
+    if (v === "--") {
+      next++;
+      break;
+    }
+    if (v === "-c" || isLongOption(v, "--call")) {
+      const s = rest[next + 1];
+      sink.nestedScripts.push({ script: s?.isStatic ? s.value : null, raw: s?.raw ?? "" });
+      return { nextIndex: rest.length };
+    }
+    if (v === "-p" || v === "--package") {
+      next += 2;
+      continue;
+    }
+    if (v?.startsWith("-")) {
+      next++;
+      continue;
+    }
+    break;
+  }
+  return { nextIndex: next };
+}
+
+export function consumeYarn(
+  rest: readonly ResolvedArg[],
+  sink: WrapperCollector,
+): WrapperStep | null {
+  let k = 0;
+  let cwdOverride: string | undefined;
+  while (k < rest.length) {
+    const v = rest[k]?.value;
+    if (v === null || v === undefined || !v.startsWith("-") || v === "--") break;
+    if (v === "--cwd") {
+      cwdOverride = rest[k + 1]?.value ?? undefined;
+      k += 2;
+      continue;
+    }
+    k++;
+  }
+  const withCwd = cwdOverride ? { cwdOverride } : {};
+  const sub = rest[k]?.value;
+  if (sub === null || sub === undefined) return null;
+  if (sub === "dlx" || sub === "exec") {
+    let next = k + 1;
+    while (next < rest.length && rest[next]?.value?.startsWith("-")) {
+      if (rest[next]?.value === "--") {
+        next++;
+        break;
+      }
+      if (rest[next]?.value === "-p" || rest[next]?.value === "--package") {
+        next += 2;
+        continue;
+      }
+      next++;
+    }
+    return { nextIndex: next, ...withCwd };
+  }
+  if (!YARN_BUILTINS.has(sub)) {
+    // Implicit run: `yarn <bin> ...` runs a package script or binary of that name.
+    const args = rest.slice(k);
+    sink.extraCommands.push({ args, raw: args.map((a) => a.raw).join(" ") });
+  }
+  return null;
+}
+
+export function consumeCorepack(rest: readonly ResolvedArg[]): WrapperStep | null {
+  const sub = rest[0]?.value;
+  if (sub === "pnpm" || sub === "yarn" || sub === "npm") return { nextIndex: 0 };
+  return null;
+}

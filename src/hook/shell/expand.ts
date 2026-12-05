@@ -1,7 +1,27 @@
 // AST walker: constant propagation, `cd` tracking, recursive unwrapping, and analysis (Plan 2.1.6).
 import { joinPaths } from "../paths.ts";
+import {
+  bindPositional,
+  cloneState,
+  createRootState,
+  extractStaticEchoOrPrintf,
+  firstStdinShell,
+  isStdinPath,
+  isWriteRedirect,
+  parseParamDefault,
+  procsubScriptOf,
+  resolveWordStaticOnly,
+  staticOutputOfScript,
+  type ShellState,
+} from "./expand-helpers.ts";
+import {
+  extractInlineCommandStrings,
+  inlineCodeExecs,
+  interpreterReadsProgramFromStdin,
+} from "./inline-code.ts";
 import { scanEmbeddedCmdSubs } from "./lex-helpers.ts";
 import { parseShell } from "./parser.ts";
+import { SHELL_INTERPRETERS, extractShellCScript } from "./shell-c.ts";
 import {
   MAX_SHELL_DEPTH,
   type AnalyzedCommand,
@@ -18,138 +38,8 @@ import {
   type ShellWord,
   type SimpleCommandNode,
 } from "./types.ts";
-import { SHELL_INTERPRETERS, extractShellCScript, unwrapCommand } from "./wrappers.ts";
+import { unwrapCommand } from "./wrappers.ts";
 import { extractCommandWriteTargets } from "./writes.ts";
-
-interface ShellState {
-  cwd: string;
-  cwdUnknown: boolean;
-  vars: Map<string, string | null>;
-  aliases: Map<string, string>;
-  exportAll: boolean;
-  depth: number;
-}
-
-const SKIP_REDIRECT_TARGETS = new Set([
-  "/dev/null",
-  "/dev/stdout",
-  "/dev/stderr",
-  "/dev/stdin",
-  "/dev/tty",
-]);
-
-function isWriteRedirect(redir: ShellRedirect, targetVal: string | null): boolean {
-  if (
-    redir.op === "<" ||
-    redir.op === "<&" ||
-    redir.op === "<<" ||
-    redir.op === "<<-" ||
-    redir.op === "<<<"
-  ) {
-    return false;
-  }
-  if (redir.op === ">&") {
-    // `2>&1`, `>&2`, `>&-` duplicate or close an fd; only non-numeric targets write a file
-    if (targetVal !== null && (/^\d+$/.test(targetVal) || targetVal === "-")) {
-      return false;
-    }
-  }
-  if (targetVal !== null) {
-    if (SKIP_REDIRECT_TARGETS.has(targetVal) || targetVal.startsWith("/dev/fd/")) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function cloneState(state: ShellState): ShellState {
-  return {
-    cwd: state.cwd,
-    cwdUnknown: state.cwdUnknown,
-    vars: new Map(state.vars),
-    aliases: new Map(state.aliases),
-    exportAll: state.exportAll,
-    depth: state.depth,
-  };
-}
-
-/** Decode simple `printf` format string when static (supports `%s`, `%%`, `\n`, `\t`). */
-function renderStaticPrintf(args: readonly ResolvedArg[]): string | null {
-  let i = 0;
-  if (args[0]?.value === "--") i = 1;
-  const fmtArg = args[i];
-  if (!fmtArg || !fmtArg.isStatic || fmtArg.value === null) return null;
-  const rest = args.slice(i + 1);
-  if (!rest.every((a) => a.isStatic && a.value !== null)) return null;
-
-  const fmt = fmtArg.value.replaceAll("\\n", "\n").replaceAll("\\t", "\t");
-  let argIdx = 0;
-  let out = "";
-  for (let p = 0; p < fmt.length; p++) {
-    const ch = fmt[p] ?? "";
-    if (ch === "%" && p + 1 < fmt.length) {
-      const spec = fmt[p + 1] ?? "";
-      if (spec === "%") {
-        out += "%";
-        p++;
-        continue;
-      }
-      if (spec === "s" || spec === "b") {
-        out += rest[argIdx]?.value ?? "";
-        argIdx++;
-        p++;
-        continue;
-      }
-      return null;
-    }
-    out += ch;
-  }
-  return out;
-}
-
-function extractStaticEchoOrPrintf(cmd: SimpleCommandNode, state: ShellState): string | null {
-  if (cmd.words.length === 0) return null;
-  const resolved = cmd.words.map((w) => resolveWordStaticOnly(w, state));
-  const head = resolved[0];
-  if (!head || !head.isStatic || head.value === null) return null;
-  const rest = resolved.slice(1);
-  if (head.value === "echo") {
-    let i = 0;
-    while (
-      i < rest.length &&
-      (rest[i]?.value === "-n" || rest[i]?.value === "-e" || rest[i]?.value === "-E")
-    ) {
-      i++;
-    }
-    const payload = rest.slice(i);
-    if (!payload.every((a) => a.isStatic && a.value !== null)) return null;
-    return payload.map((a) => a.value ?? "").join(" ");
-  }
-  if (head.value === "printf") {
-    return renderStaticPrintf(rest);
-  }
-  return null;
-}
-
-function resolveWordStaticOnly(word: ShellWord, state: ShellState): ResolvedArg {
-  let text = "";
-  let isStatic = true;
-  for (const part of word.parts) {
-    if (part.kind === "literal") {
-      text += part.text;
-    } else if (part.kind === "var") {
-      const bound = state.vars.get(part.name);
-      if (bound !== undefined && bound !== null) {
-        text += bound;
-      } else {
-        isStatic = false;
-      }
-    } else {
-      isStatic = false;
-    }
-  }
-  return { value: isStatic ? text : null, raw: word.raw, isStatic };
-}
 
 export function analyzeShellCommand(command: string, initialCwd: string): ShellAnalysis {
   const commands: AnalyzedCommand[] = [];
@@ -176,36 +66,121 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
     walkCommandList(parsed.ast, state);
   }
 
+  /** Walk `script` one level deeper, in `state`'s scope or at `cwd` when given. */
+  function walkNested(
+    script: string,
+    state: ShellState,
+    rawContext: string,
+    cwd?: { readonly cwd: string; readonly unknown: boolean },
+  ): ShellState {
+    const nested = cloneState(state);
+    if (cwd) {
+      nested.cwd = cwd.cwd;
+      nested.cwdUnknown = cwd.unknown;
+    }
+    nested.depth = state.depth + 1;
+    parseAndWalkScript(script, nested, rawContext);
+    return nested;
+  }
+
   function resolveWord(word: ShellWord, state: ShellState): ResolvedArg {
     let text = "";
     let isStatic = true;
+    const segments: (string | null)[] = [];
+    let defaultText: string | null = "";
+    const sources: string[] = [];
+    const pushText = (t: string): void => {
+      text += t;
+      const last = segments.length - 1;
+      if (last >= 0 && segments[last] !== null) segments[last] = `${segments[last] ?? ""}${t}`;
+      else segments.push(t);
+      if (defaultText !== null) defaultText += t;
+    };
+    const pushDynamic = (fallback: string | null): void => {
+      isStatic = false;
+      segments.push(null);
+      defaultText = defaultText === null || fallback === null ? null : defaultText + fallback;
+    };
 
     for (const part of word.parts) {
       if (part.kind === "literal") {
-        text += part.text;
+        pushText(part.text);
       } else if (part.kind === "var") {
         const bound = state.vars.get(part.name);
         if (bound !== undefined && bound !== null) {
-          text += bound;
+          pushText(bound);
         } else {
-          isStatic = false;
+          pushDynamic(null);
+          const source = state.varSources.get(part.name);
+          if (source) sources.push(source);
         }
       } else if (part.kind === "cmdsub") {
-        isStatic = false;
-        const nested = cloneState(state);
-        nested.depth = state.depth + 1;
-        parseAndWalkScript(part.script, nested, part.raw);
+        pushDynamic(null);
+        walkNested(part.script, state, part.raw);
       } else if (part.kind === "procsub") {
-        isStatic = false;
-        const nested = cloneState(state);
-        nested.depth = state.depth + 1;
-        parseAndWalkScript(part.script, nested, `${part.direction}(${part.script})`);
+        pushDynamic(null);
+        walkNested(part.script, state, `${part.direction}(${part.script})`);
       } else {
-        isStatic = false;
+        const param = parseParamDefault(part.raw);
+        const bound = param ? state.vars.get(param.name) : undefined;
+        if (param && bound !== undefined && bound !== null) {
+          pushText(param.colon && bound === "" ? param.word : bound);
+        } else {
+          pushDynamic(param ? param.word : null);
+          const source = param ? state.varSources.get(param.name) : undefined;
+          if (source) sources.push(source);
+        }
       }
     }
 
-    return { value: isStatic ? text : null, raw: word.raw, isStatic };
+    const only = word.parts.length === 1 ? word.parts[0] : undefined;
+    return {
+      value: isStatic ? text : null,
+      raw: word.raw,
+      isStatic,
+      ...(isStatic ? {} : { segments }),
+      ...(!isStatic && defaultText !== null ? { defaultValue: defaultText } : {}),
+      ...(only?.kind === "procsub"
+        ? { procsub: { direction: only.direction, script: only.script } }
+        : {}),
+      ...(sources.length > 0 ? { provenance: sources.join("\n") } : {}),
+    };
+  }
+
+  /** Resolve command words, splitting unquoted static expansions and `$@` the way the shell does. */
+  function resolveWords(words: readonly ShellWord[], state: ShellState): ResolvedArg[] {
+    const out: ResolvedArg[] = [];
+    for (const w of words) {
+      const only = w.parts.length === 1 ? w.parts[0] : undefined;
+      if (only?.kind === "var" && (only.name === "@" || only.name === "*") && state.positional) {
+        for (const p of state.positional) {
+          out.push(
+            p === null
+              ? { value: null, raw: w.raw, isStatic: false, segments: [null] }
+              : {
+                  value: p,
+                  raw: p,
+                  isStatic: true,
+                },
+          );
+        }
+        continue;
+      }
+      const r = resolveWord(w, state);
+      const splits =
+        !w.quoted &&
+        r.value !== null &&
+        w.parts.some((p) => p.kind === "var") &&
+        /\s/.test(r.value);
+      if (!splits || r.value === null) {
+        out.push(r);
+        continue;
+      }
+      for (const piece of r.value.split(/\s+/)) {
+        if (piece !== "") out.push({ value: piece, raw: piece, isStatic: true });
+      }
+    }
+    return out;
   }
 
   function walkRedirects(
@@ -223,6 +198,7 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
           cwd: state.cwd,
           cwdUnknown: state.cwdUnknown,
           sourceCommand: rawCommand,
+          ...(target.provenance ? { provenance: target.provenance } : {}),
         });
       }
       // POSIX: unquoted here-doc bodies expand `$(...)` and backticks even for non-shell commands.
@@ -233,9 +209,7 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
         redir.heredocBody.length > 0
       ) {
         for (const sub of scanEmbeddedCmdSubs(redir.heredocBody, false)) {
-          const nested = cloneState(state);
-          nested.depth = state.depth + 1;
-          parseAndWalkScript(sub.script, nested, sub.raw);
+          walkNested(sub.script, state, sub.raw);
         }
       }
     }
@@ -250,39 +224,203 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
     }
   }
 
+  /** Name of the shell reading this pipeline stage's stdin as its program, if any (row 21). */
+  function stdinShellOf(cmd: CommandNode, state: ShellState): string | null {
+    if (cmd.type === "subshell" || cmd.type === "group") return firstStdinShell(cmd.body, state);
+    if (cmd.type !== "simple") return null;
+    const unwrapped = unwrapCommand(
+      cmd.words.map((w) => resolveWordStaticOnly(w, state)),
+      state.cwd,
+    );
+    const name = unwrapped.cmdName;
+    if (name !== null && SHELL_INTERPRETERS.has(name)) return name;
+    if ((name === "source" || name === ".") && isStdinPath(unwrapped.args[0]?.value)) return name;
+    return null;
+  }
+
   function walkPipeline(pipeline: PipelineNode, state: ShellState): void {
     const cmds = pipeline.commands;
     for (let i = 0; i < cmds.length; i++) {
       const cmd = cmds[i];
       if (!cmd) continue;
 
-      // Check `... | sh` / `... | bash` (Plan 2.1.2 row 21 & 2.1.6)
-      if (i > 0 && cmd.type === "simple") {
-        const previewArgs = cmd.words.map((w) => resolveWordStaticOnly(w, state));
-        const unwrapped = unwrapCommand(previewArgs, state.cwd);
-        if (unwrapped.cmdName !== null && SHELL_INTERPRETERS.has(unwrapped.cmdName)) {
-          const prev = cmds[i - 1];
-          const staticOutput =
-            prev && prev.type === "simple" ? extractStaticEchoOrPrintf(prev, state) : null;
-          if (staticOutput !== null) {
-            const nested = cloneState(state);
-            nested.depth = state.depth + 1;
-            parseAndWalkScript(
-              staticOutput,
-              nested,
-              `${prev?.type === "simple" ? prev.raw : ""} | ${cmd.raw}`,
-            );
-          } else {
-            pipesToInterpreter.push({
-              interpreter: unwrapped.cmdName,
-              raw: `${prev && prev.type === "simple" ? prev.raw : "<pipeline>"} | ${cmd.raw}`,
-            });
-          }
+      // `... | sh`, `... | (bash)`, `... | source /dev/stdin` (Plan 2.1.2 row 21 & 2.1.6)
+      const shell = i > 0 ? stdinShellOf(cmd, state) : null;
+      if (shell !== null) {
+        const prev = cmds[i - 1];
+        const prevRaw = prev?.type === "simple" ? prev.raw : "<pipeline>";
+        const staticOutput =
+          prev?.type === "simple" ? extractStaticEchoOrPrintf(prev, state) : null;
+        if (staticOutput !== null) {
+          walkNested(staticOutput, state, `${prevRaw} | ${shell}`);
+        } else {
+          pipesToInterpreter.push({ interpreter: shell, raw: `${prevRaw} | ${shell}` });
         }
       }
 
       walkCommand(cmd, state);
     }
+  }
+
+  /** Program text fed to a shell through `<(...)`: parse static `echo`/`printf` output, else row 21. */
+  function feedProcsub(script: string, shell: string, state: ShellState, raw: string): void {
+    const output = staticOutputOfScript(script, state);
+    if (output !== null) walkNested(output, state, raw);
+    else pipesToInterpreter.push({ interpreter: shell, raw });
+  }
+
+  /**
+   * A shell or `source`/`.` that reads its program from a here-doc, here-string or process
+   * substitution. Returns true when the program was found and analyzed.
+   */
+  function feedShellProgram(
+    shell: string,
+    operand: ResolvedArg | undefined,
+    stdinIsProgram: boolean,
+    redirects: readonly ShellRedirect[],
+    state: ShellState,
+    cwd: { readonly cwd: string; readonly unknown: boolean },
+    rawCommand: string,
+  ): boolean {
+    if (operand?.procsub?.direction === "<") {
+      feedProcsub(operand.procsub.script, shell, state, rawCommand);
+      return true;
+    }
+    if (!stdinIsProgram) return false;
+    let fed = false;
+    for (const r of redirects) {
+      if (r.op === "<<" || r.op === "<<-") {
+        fed = true;
+        if (r.heredocBody !== undefined) walkNested(r.heredocBody, state, rawCommand, cwd);
+      } else if (r.op === "<<<") {
+        fed = true;
+        const resolved = resolveWord(r.target, state);
+        if (resolved.isStatic && resolved.value !== null) {
+          walkNested(resolved.value, state, rawCommand, cwd);
+        } else {
+          opaqueSegments.push({ raw: rawCommand, reason: `dynamic here-string fed to ${shell}` });
+        }
+      } else if (r.op === "<") {
+        const script = procsubScriptOf(r.target);
+        if (script !== null) {
+          fed = true;
+          feedProcsub(script, shell, state, rawCommand);
+        }
+      }
+    }
+    return fed;
+  }
+
+  /** Inline code that starts processes: keyword fallback on the code and its command strings parsed. */
+  function walkInlineExecCode(code: string, cmdName: string, state: ShellState): void {
+    if (!inlineCodeExecs(code)) return;
+    opaqueSegments.push({ raw: code, reason: `inline ${cmdName} code starts a process` });
+    for (const s of extractInlineCommandStrings(code)) walkNested(s, state, code);
+  }
+
+  function updateStateForBuiltin(
+    cmdName: string,
+    cmdArgs: readonly ResolvedArg[],
+    state: ShellState,
+    rawCommand: string,
+  ): boolean {
+    if (cmdName === "cd" || cmdName === "pushd") {
+      const target = cmdArgs.find((a) => a.value !== "--" && a.value !== "-L" && a.value !== "-P");
+      if (!target) {
+        state.cwdUnknown = true;
+      } else if (target.isStatic && target.value !== null && target.value !== "-") {
+        if (!state.cwdUnknown || target.value.startsWith("/")) {
+          state.cwd = joinPaths(state.cwd, target.value);
+          state.cwdUnknown = false;
+        }
+      } else {
+        state.cwdUnknown = true;
+      }
+      return true;
+    }
+
+    if (cmdName === "set") {
+      for (const a of cmdArgs) {
+        if (a.value === "-a" || a.value === "allexport") state.exportAll = true;
+        if (a.value === "+a") state.exportAll = false;
+      }
+      // `set -- a b c` (or `set a b c`) replaces the positional parameters `"$@"`.
+      const dashDash = cmdArgs.findIndex((a) => a.value === "--");
+      const first = cmdArgs[0]?.value;
+      const params =
+        dashDash !== -1
+          ? cmdArgs.slice(dashDash + 1)
+          : first !== undefined && first !== null && !/^[-+]/.test(first)
+            ? cmdArgs
+            : null;
+      if (params !== null) {
+        const zero = state.vars.get("0");
+        bindPositional(state, [
+          { value: zero ?? null, raw: "$0", isStatic: zero != null },
+          ...params,
+        ]);
+        if (zero === undefined) state.vars.delete("0");
+      }
+      return true;
+    }
+
+    if (cmdName === "read") {
+      for (const a of cmdArgs) {
+        if (a.value === null || a.value.startsWith("-")) continue;
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(a.value)) continue;
+        state.vars.set(a.value, null);
+        state.varSources.set(a.value, rawCommand);
+      }
+      return false;
+    }
+
+    if (cmdName === "export" || cmdName === "declare" || cmdName === "typeset") {
+      const isExportBuiltin =
+        cmdName === "export" ||
+        cmdArgs.some((a) => a.value !== null && /^-[a-zA-Z]*x/.test(a.value));
+      const source = cmdName === "export" ? "export" : "declare";
+      for (const a of cmdArgs) {
+        if (a.value?.startsWith("-")) continue;
+        const text = a.value ?? a.raw;
+        const eq = text.indexOf("=");
+        if (eq > 0) {
+          const name = text.slice(0, eq);
+          const val = a.isStatic && a.value !== null ? a.value.slice(eq + 1) : null;
+          state.vars.set(name, val);
+          if (val === null) state.varSources.set(name, a.raw);
+          else state.varSources.delete(name);
+          if (isExportBuiltin) envAssignments.push({ name, value: val, raw: a.raw, source });
+        } else if (isExportBuiltin && /^[A-Za-z_][A-Za-z0-9_]*$/.test(text)) {
+          envAssignments.push({
+            name: text,
+            value: state.vars.get(text) ?? null,
+            raw: a.raw,
+            source,
+          });
+        }
+      }
+      return true;
+    }
+
+    if (cmdName === "alias") {
+      for (const a of cmdArgs) {
+        if (a.value?.startsWith("-")) continue;
+        if (a.isStatic && a.value !== null) {
+          const eq = a.value.indexOf("=");
+          if (eq > 0) {
+            const aliasName = a.value.slice(0, eq);
+            const aliasVal = a.value.slice(eq + 1);
+            state.aliases.set(aliasName, aliasVal);
+            // Conservatively inspect the alias body right away (Plan 2.1.6)
+            walkNested(aliasVal, state, rawCommand);
+          }
+        } else {
+          opaqueSegments.push({ raw: rawCommand, reason: "dynamic alias definition" });
+        }
+      }
+      return true;
+    }
+    return false;
   }
 
   function analyzeResolvedInvocation(
@@ -293,6 +431,22 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
     rawCommand: string,
   ): void {
     if (resolvedArgs.length === 0) return;
+
+    // `${VAR:-word}` with VAR unset: also analyze the command as if every default applied.
+    if (resolvedArgs.some((a) => !a.isStatic && a.defaultValue !== undefined)) {
+      const withDefaults = resolvedArgs.map((a) =>
+        !a.isStatic && a.defaultValue !== undefined
+          ? { value: a.defaultValue, raw: a.raw, isStatic: true }
+          : a,
+      );
+      analyzeResolvedInvocation(
+        withDefaults,
+        cloneState(state),
+        prefixAssignments,
+        redirects,
+        rawCommand,
+      );
+    }
 
     // Expand shell alias if the command name matches a previously defined alias
     const firstArg = resolvedArgs[0];
@@ -314,16 +468,14 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
     const unwrapped = unwrapCommand(resolvedArgs, state.cwd);
     for (const a of unwrapped.extraAssignments) envAssignments.push(a);
 
-    const effectiveCwd = unwrapped.cwdOverride ?? state.cwd;
-    const effectiveCwdUnknown = state.cwdUnknown && !unwrapped.cwdOverride;
+    const cwd = {
+      cwd: unwrapped.cwdOverride ?? state.cwd,
+      unknown: state.cwdUnknown && !unwrapped.cwdOverride,
+    };
 
     for (const ns of unwrapped.nestedScripts) {
       if (ns.script !== null) {
-        const nested = cloneState(state);
-        nested.cwd = effectiveCwd;
-        nested.cwdUnknown = effectiveCwdUnknown;
-        nested.depth = state.depth + 1;
-        parseAndWalkScript(ns.script, nested, rawCommand);
+        walkNested(ns.script, state, rawCommand, cwd);
       } else {
         opaqueSegments.push({ raw: rawCommand, reason: "dynamic nested script in wrapper" });
       }
@@ -348,96 +500,13 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
     const cmdName = unwrapped.cmdName;
     const cmdArgs = unwrapped.args;
 
-    // Built-ins that update analysis state
-    if (cmdName === "cd" || cmdName === "pushd") {
-      const target = cmdArgs.find((a) => a.value !== "--" && a.value !== "-L" && a.value !== "-P");
-      if (!target) {
-        state.cwdUnknown = true;
-      } else if (target.isStatic && target.value !== null && target.value !== "-") {
-        if (!state.cwdUnknown || target.value.startsWith("/")) {
-          state.cwd = joinPaths(state.cwd, target.value);
-          state.cwdUnknown = false;
-        }
-      } else {
-        state.cwdUnknown = true;
-      }
-      return;
-    }
-
-    if (cmdName === "set") {
-      for (const a of cmdArgs) {
-        if (a.value === "-a" || a.value === "-o") {
-          if (a.value === "-a") state.exportAll = true;
-        }
-        if (a.value === "allexport") state.exportAll = true;
-        if (a.value === "+a") state.exportAll = false;
-      }
-      return;
-    }
-
-    if (cmdName === "export" || cmdName === "declare" || cmdName === "typeset") {
-      const isExportBuiltin =
-        cmdName === "export" ||
-        cmdArgs.some((a) => a.value !== null && /^-[a-zA-Z]*x/.test(a.value));
-      for (const a of cmdArgs) {
-        if (a.value?.startsWith("-")) continue;
-        const text = a.value ?? a.raw;
-        const eq = text.indexOf("=");
-        if (eq > 0) {
-          const name = text.slice(0, eq);
-          const val = a.isStatic && a.value !== null ? a.value.slice(eq + 1) : null;
-          state.vars.set(name, val);
-          if (isExportBuiltin) {
-            envAssignments.push({
-              name,
-              value: val,
-              raw: a.raw,
-              source: cmdName === "export" ? "export" : "declare",
-            });
-          }
-        } else if (isExportBuiltin && /^[A-Za-z_][A-Za-z0-9_]*$/.test(text)) {
-          envAssignments.push({
-            name: text,
-            value: state.vars.get(text) ?? null,
-            raw: a.raw,
-            source: cmdName === "export" ? "export" : "declare",
-          });
-        }
-      }
-      return;
-    }
-
-    if (cmdName === "alias") {
-      for (const a of cmdArgs) {
-        if (a.value?.startsWith("-")) continue;
-        if (a.isStatic && a.value !== null) {
-          const eq = a.value.indexOf("=");
-          if (eq > 0) {
-            const aliasName = a.value.slice(0, eq);
-            const aliasVal = a.value.slice(eq + 1);
-            state.aliases.set(aliasName, aliasVal);
-            // Conservatively inspect the alias body right away (Plan 2.1.6)
-            const nested = cloneState(state);
-            nested.depth = state.depth + 1;
-            parseAndWalkScript(aliasVal, nested, rawCommand);
-          }
-        } else {
-          opaqueSegments.push({ raw: rawCommand, reason: "dynamic alias definition" });
-        }
-      }
-      return;
-    }
+    if (updateStateForBuiltin(cmdName, cmdArgs, state, rawCommand)) return;
 
     // `eval` recursive unwrapping (Plan 2.1.6 & M2)
     if (cmdName === "eval") {
       const allStatic = cmdArgs.every((a) => a.isStatic && a.value !== null);
       if (allStatic && cmdArgs.length > 0) {
-        const joined = cmdArgs.map((a) => a.value ?? "").join(" ");
-        const nested = cloneState(state);
-        nested.cwd = effectiveCwd;
-        nested.cwdUnknown = effectiveCwdUnknown;
-        nested.depth = state.depth + 1;
-        parseAndWalkScript(joined, nested, rawCommand);
+        walkNested(cmdArgs.map((a) => a.value ?? "").join(" "), state, rawCommand, cwd);
       } else if (cmdArgs.length > 0) {
         opaqueSegments.push({ raw: rawCommand, reason: "dynamic eval argument" });
         // Also analyze the static-token projection so unset variables between static tokens
@@ -445,68 +514,39 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
         const staticTokens = cmdArgs
           .filter((a) => a.isStatic && a.value !== null && a.value.length > 0)
           .map((a) => a.value ?? "");
-        if (staticTokens.length > 0) {
-          const nested = cloneState(state);
-          nested.cwd = effectiveCwd;
-          nested.cwdUnknown = effectiveCwdUnknown;
-          nested.depth = state.depth + 1;
-          parseAndWalkScript(staticTokens.join(" "), nested, rawCommand);
-        }
+        if (staticTokens.length > 0) walkNested(staticTokens.join(" "), state, rawCommand, cwd);
       }
       return;
     }
 
-    // Shell `-c` and here-doc / here-string fed to shell (Plan 2.1.6)
+    // Shell `-c`, and programs fed to a shell or `source` (Plan 2.1.6)
     if (SHELL_INTERPRETERS.has(cmdName)) {
-      const cScript = extractShellCScript(cmdName, cmdArgs);
-      if (cScript.found) {
-        if (cScript.script !== null) {
+      const inv = extractShellCScript(cmdName, cmdArgs);
+      if (inv.found) {
+        if (inv.script !== null) {
           const nested = cloneState(state);
-          nested.cwd = effectiveCwd;
-          nested.cwdUnknown = effectiveCwdUnknown;
+          nested.cwd = cwd.cwd;
+          nested.cwdUnknown = cwd.unknown;
           nested.depth = state.depth + 1;
-          parseAndWalkScript(cScript.script, nested, rawCommand);
+          bindPositional(nested, cmdArgs.slice(inv.operandIndex + 1));
+          parseAndWalkScript(inv.script, nested, rawCommand);
         } else {
           opaqueSegments.push({ raw: rawCommand, reason: `dynamic ${cmdName} -c script` });
         }
         return;
       }
-
-      // Check here-doc or here-string fed to shell (`bash <<EOF ... EOF`, `bash <<< "..."`)
-      let fedScript = false;
-      for (const r of redirects) {
-        if (r.op === "<<" || r.op === "<<-") {
-          fedScript = true;
-          if (r.heredocBody !== undefined) {
-            const nested = cloneState(state);
-            nested.cwd = effectiveCwd;
-            nested.cwdUnknown = effectiveCwdUnknown;
-            nested.depth = state.depth + 1;
-            parseAndWalkScript(r.heredocBody, nested, rawCommand);
-          }
-        } else if (r.op === "<<<") {
-          fedScript = true;
-          const resolved = resolveWord(r.target, state);
-          if (resolved.isStatic && resolved.value !== null) {
-            const nested = cloneState(state);
-            nested.cwd = effectiveCwd;
-            nested.cwdUnknown = effectiveCwdUnknown;
-            nested.depth = state.depth + 1;
-            parseAndWalkScript(resolved.value, nested, rawCommand);
-          } else {
-            opaqueSegments.push({
-              raw: rawCommand,
-              reason: `dynamic here-string fed to ${cmdName}`,
-            });
-          }
-        }
-      }
-      if (fedScript) return;
+      const operand = inv.operandIndex >= 0 ? cmdArgs[inv.operandIndex] : undefined;
+      // Existing behavior: a here-doc or here-string on a shell is read as its program.
+      if (feedShellProgram(cmdName, operand, true, redirects, state, cwd, rawCommand)) return;
+    }
+    if (cmdName === "source" || cmdName === ".") {
+      const operand = cmdArgs.find((a) => a.value !== "--");
+      const fromStdin = isStdinPath(operand?.value);
+      if (feedShellProgram(cmdName, operand, fromStdin, redirects, state, cwd, rawCommand)) return;
     }
 
     // PowerShell / cmd invocation: mark opaque so keyword & PowerShell fallback checks run (Plan 2.4.5)
-    const lowerCmd = cmdName.toLowerCase();
-    if (lowerCmd === "powershell" || lowerCmd === "pwsh" || lowerCmd === "cmd") {
+    if (cmdName === "powershell" || cmdName === "pwsh" || cmdName === "cmd") {
       opaqueSegments.push({ raw: rawCommand, reason: `non-POSIX shell invocation '${cmdName}'` });
     }
 
@@ -514,19 +554,46 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
     const cmdWrites = extractCommandWriteTargets(
       cmdName,
       cmdArgs,
-      effectiveCwd,
-      effectiveCwdUnknown,
+      cwd.cwd,
+      cwd.unknown,
       rawCommand,
     );
-    for (const wt of cmdWrites) writeTargets.push(wt);
+    if (
+      interpreterReadsProgramFromStdin(
+        cmdName,
+        cmdArgs.map((a) => (a.isStatic ? a.value : null)),
+      )
+    ) {
+      for (const r of redirects) {
+        const code =
+          r.op === "<<" || r.op === "<<-"
+            ? (r.heredocBody ?? null)
+            : r.op === "<<<"
+              ? (resolveWord(r.target, state).value ?? r.target.raw)
+              : null;
+        if (code === null) continue;
+        cmdWrites.push({
+          kind: "inline-code",
+          target: code,
+          raw: code,
+          cwd: cwd.cwd,
+          cwdUnknown: cwd.unknown,
+          sourceCommand: rawCommand,
+        });
+      }
+    }
+    for (const wt of cmdWrites) {
+      writeTargets.push(wt);
+      if (wt.kind === "inline-code") walkInlineExecCode(wt.target ?? wt.raw, cmdName, state);
+    }
 
     commands.push({
       name: cmdName,
       rawName: unwrapped.rawCmdName ?? cmdName,
       args: cmdArgs,
       rawCommand,
-      cwd: effectiveCwd,
-      cwdUnknown: effectiveCwdUnknown,
+      cwd: cwd.cwd,
+      cwdUnknown: cwd.unknown,
       assignments: [...prefixAssignments, ...unwrapped.extraAssignments],
       wrappers: unwrapped.wrappers,
     });
@@ -546,6 +613,8 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
       };
       if (isStandaloneAssign) {
         state.vars.set(assign.name, entry.value);
+        if (entry.value === null) state.varSources.set(assign.name, assign.raw);
+        else state.varSources.delete(assign.name);
         envAssignments.push(entry);
       } else {
         prefixAssignments.push(entry);
@@ -556,7 +625,7 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
     walkRedirects(node.redirects, state, node.raw);
 
     if (node.words.length === 0) return;
-    const resolvedArgs = node.words.map((w) => resolveWord(w, state));
+    const resolvedArgs = resolveWords(node.words, state);
     analyzeResolvedInvocation(resolvedArgs, state, prefixAssignments, node.redirects, node.raw);
   }
 
@@ -602,11 +671,21 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
         walkRedirects(node.redirects, state, `${node.kind} ... done`);
         return;
 
-      case "for":
-        for (const item of node.items) resolveWord(item, state);
-        walkCommandList(node.body, cloneState(state));
+      case "for": {
+        const items = resolveWords(node.items, state);
+        const body = cloneState(state);
+        const single = items.length === 1 ? items[0] : undefined;
+        if (single?.isStatic && single.value !== null) {
+          body.vars.set(node.variable, single.value);
+          body.varSources.delete(node.variable);
+        } else {
+          body.vars.set(node.variable, null);
+          body.varSources.set(node.variable, node.items.map((w) => w.raw).join(" "));
+        }
+        walkCommandList(node.body, body);
         walkRedirects(node.redirects, state, `for ${node.variable} ... done`);
         return;
+      }
 
       case "case":
         resolveWord(node.subject, state);
@@ -624,16 +703,7 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
     }
   }
 
-  const rootState: ShellState = {
-    cwd: initialCwd,
-    cwdUnknown: false,
-    vars: new Map(),
-    aliases: new Map(),
-    exportAll: false,
-    depth: 0,
-  };
-
-  parseAndWalkScript(command, rootState, command);
+  parseAndWalkScript(command, createRootState(initialCwd), command);
 
   return {
     commands,

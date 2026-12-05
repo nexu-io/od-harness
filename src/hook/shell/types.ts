@@ -137,6 +137,14 @@ export interface ResolvedArg {
   readonly value: string | null;
   readonly raw: string;
   readonly isStatic: boolean;
+  /** For a non-static word: its pieces in order, static text as a string and each dynamic piece as `null`. */
+  readonly segments?: readonly (string | null)[];
+  /** For a non-static word: its value when every unset `${VAR:-word}` / `${VAR-word}` takes its literal default. */
+  readonly defaultValue?: string;
+  /** Set when the word is exactly one process substitution `<(...)` or `>(...)`. */
+  readonly procsub?: { readonly direction: "<" | ">"; readonly script: string };
+  /** Raw assignments that dynamic variables in this word came from (used by the dynamic write-target check). */
+  readonly provenance?: string;
 }
 
 export interface AnalyzedWriteTarget {
@@ -147,6 +155,8 @@ export interface AnalyzedWriteTarget {
   readonly cwdUnknown: boolean;
   readonly recursiveRemovalOrMove?: boolean;
   readonly sourceCommand: string;
+  /** Raw assignments of the dynamic variables in a dynamic target, e.g. `F=$(echo .oxlintrc.json)`. */
+  readonly provenance?: string;
 }
 
 export interface AnalyzedEnvAssignment {
@@ -175,6 +185,20 @@ export interface OpaqueSegment {
 export interface PipeToInterpreter {
   readonly interpreter: string;
   readonly raw: string;
+}
+
+/** Mutable sinks a wrapper parser appends to while it strips a wrapper command. */
+export interface WrapperCollector {
+  readonly extraAssignments: AnalyzedEnvAssignment[];
+  readonly nestedScripts: { script: string | null; raw: string }[];
+  readonly extraCommands: { args: readonly ResolvedArg[]; raw: string }[];
+}
+
+/** Result of stripping one wrapper: where the wrapped command starts in the wrapper's arguments. */
+export interface WrapperStep {
+  readonly nextIndex: number;
+  readonly queryOnly?: boolean;
+  readonly cwdOverride?: string;
 }
 
 export interface ShellAnalysis {
