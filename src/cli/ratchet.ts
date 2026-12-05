@@ -2,13 +2,16 @@
 // and .harness/size-baseline.json in the working tree with the same files at the base ref. A
 // baseline that the base does not have may only appear in the adoption change, which adds the
 // harness to package.json. Entries may follow a moved file (`od-harness baseline move`) only when
-// git sees the rename at 30% similarity or more (`git diff -M30% -l0 <base>`).
+// git sees the rename at 30% similarity or more (`git diff -M30% -l0 <base>`). For local runs,
+// `--merge-base <ref>` compares with `git merge-base HEAD <ref>` instead, and skips the check when
+// there is none.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   MOVE_SIMILARITY,
   UsageError,
   listFilesAt,
+  mergeBase,
   movesSince,
   resolveRef,
   showFile,
@@ -30,7 +33,10 @@ function seesRename(base: string): string {
 
 export interface RatchetOptions {
   cwd: string;
-  base: string;
+  /** The commit to compare with (`--base`). */
+  base?: string;
+  /** Compare with `git merge-base HEAD <mergeBase>` instead (`--merge-base`, local runs). */
+  mergeBase?: string;
   suppressions?: string;
   lintConfig?: string;
 }
@@ -39,6 +45,31 @@ export interface RatchetResult {
   ok: boolean;
   errors: string[];
   notes: string[];
+  /** Why the comparison did not run (`--merge-base` without a merge base). */
+  skipped?: string;
+}
+
+/** The commit to compare with, how messages name it, or why there is none. */
+function baseCommit(
+  options: RatchetOptions,
+): { commit: string; ref: string; label: string } | { skip: string } {
+  const { cwd, base, mergeBase: other } = options;
+  if (base && other) throw new UsageError("use --base or --merge-base, not both");
+  if (base) {
+    const commit = resolveRef(cwd, base);
+    return { commit, ref: base, label: `${base} (${commit.slice(0, 10)})` };
+  }
+  if (other) {
+    const found = mergeBase(cwd, other);
+    if ("skip" in found) return found;
+    const ref = found.commit.slice(0, 12);
+    return {
+      commit: found.commit,
+      ref,
+      label: `the merge base with ${other} (${found.commit.slice(0, 10)})`,
+    };
+  }
+  throw new UsageError("missing --base <ref> or --merge-base <ref>");
 }
 
 function readWorking(cwd: string, file: string): string | null {
@@ -84,13 +115,15 @@ function release(spec: string | null, workspace: string | null): string | null {
 
 export function runRatchet(options: RatchetOptions): RatchetResult {
   const { cwd } = options;
-  if (!options.base) throw new UsageError("missing --base <ref>");
-  const commit = resolveRef(cwd, options.base);
+  const found = baseCommit(options);
+  if ("skip" in found) return { ok: true, errors: [], notes: [], skipped: found.skip };
+  // `ref` names the base in commands the messages suggest; `at` describes it.
+  const { commit, ref, label: at } = found;
   const suppressionsPath = options.suppressions ?? SUPPRESSIONS;
   const lintConfig = options.lintConfig ?? ".oxlintrc.json";
   const errors: string[] = [];
   const notes: string[] = [];
-  const at = `${options.base} (${commit.slice(0, 10)})`;
+  if (options.mergeBase) notes.push(`comparing with ${at}`);
 
   const harnessBefore = harnessVersion(showFile(cwd, commit, "package.json"));
   const harnessAfter = harnessVersion(readWorking(cwd, "package.json"));
@@ -198,14 +231,15 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
         "oxlint --suppress-all",
       );
     const base =
-      baseText === null ? null : parseSuppressions(baseText, `${suppressionsPath}@${options.base}`);
+      baseText === null ? null : parseSuppressions(baseText, `${suppressionsPath}@${ref}`, "base");
     // New files do not get a baseline, also not in the adoption change or with a new rule ID; a
-    // moved file keeps the entry of the file it replaces.
+    // moved file keeps the entry of the file it replaces. Every rule an entry names counts, also
+    // one with count 0: Oxlint never writes that, so it is no reason to let the entry in.
     const claimed = new Set<string>();
     const added: string[] = [];
     for (const [file, rules] of Object.entries(head)) {
       if (baseFiles.has(file) || !existsSync(path.join(cwd, file))) continue;
-      const counts = Object.entries(rules).filter(([, { count }]) => count > 0);
+      const counts = Object.entries(rules);
       if (counts.length === 0) continue;
       const held = counts.map(([rule, { count }]) => `${rule} ${count}`).join(", ");
       const moved =
@@ -233,7 +267,7 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
     }
     if (added.length > 0 && !rejected) {
       errors.push(
-        `${suppressionsPath}: suppresses violations in ${added.length === 1 ? "a file" : `${added.length} files`} that ${at} does not have: ${added.slice(0, 10).join("; ")}${added.length > 10 ? "; …" : ""}. New files do not get a baseline; it only freezes debt that existed when a rule was adopted. Fix: restore the entries from ${options.base}, fix the violations oxlint reports in these files, then run \`oxlint --prune-suppressions\`. A moved or renamed file keeps its debt (\`od-harness baseline move <old path> <new path>\`) only when its old path is gone, its entry does not grow, and ${seesRename(options.base)}.`,
+        `${suppressionsPath}: suppresses violations in ${added.length === 1 ? "a file" : `${added.length} files`} that ${at} does not have: ${added.slice(0, 10).join("; ")}${added.length > 10 ? "; …" : ""}. New files do not get a baseline; it only freezes debt that existed when a rule was adopted. Fix: restore the entries from ${ref}, fix the violations oxlint reports in these files, then run \`oxlint --prune-suppressions\`. A moved or renamed file keeps its debt (\`od-harness baseline move <old path> <new path>\`) only when its old path is gone, its entry does not grow, and ${seesRename(ref)}.`,
       );
     }
     if (base !== null) {
@@ -268,7 +302,7 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
             ? ""
             : ` A new rule ID enters the baseline only in the change that turns the rule on or upgrades ${HARNESS_PACKAGE}; ${admitted.why}.`;
         errors.push(
-          `${suppressionsPath}: ${rule} grew from ${baseTotal} to ${headTotal}${where}. The baseline only freezes debt that existed when the rule was adopted; new violations must be fixed, not suppressed.${newRule} Fix: restore ${suppressionsPath} from ${options.base}, fix the violations oxlint reports, then run \`oxlint --prune-suppressions\` (it can only shrink the file). Never run \`oxlint --suppress-all\` to get a change through.`,
+          `${suppressionsPath}: ${rule} grew from ${baseTotal} to ${headTotal}${where}. The baseline only freezes debt that existed when the rule was adopted; new violations must be fixed, not suppressed.${newRule} Fix: restore ${suppressionsPath} from ${ref}, fix the violations oxlint reports, then run \`oxlint --prune-suppressions\` (it can only shrink the file). Never run \`oxlint --suppress-all\` to get a change through.`,
         );
       }
     }
@@ -302,7 +336,7 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
         }
       }
     } else {
-      const base = readSizeBaseline(baseSize, `${SIZE_BASELINE}@${options.base}`);
+      const base = readSizeBaseline(baseSize, `${SIZE_BASELINE}@${ref}`);
       const claimed = new Set<string>();
       for (const [file, lines] of Object.entries(head.files)) {
         const before = Object.hasOwn(base.files, file) ? base.files[file] : undefined;
@@ -323,7 +357,7 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
             continue;
           }
           errors.push(
-            `${SIZE_BASELINE}: adds ${file} (${lines} lines)${moved === null ? "" : `, ${moved.reason}`}. Only files that were over budget at adoption are frozen; a new or newly oversized file must be split instead. Fix: remove the entry and split the file. A moved file keeps its frozen size (\`od-harness baseline move\`) only when its old path is gone, the size does not grow, and ${seesRename(options.base)}.`,
+            `${SIZE_BASELINE}: adds ${file} (${lines} lines)${moved === null ? "" : `, ${moved.reason}`}. Only files that were over budget at adoption are frozen; a new or newly oversized file must be split instead. Fix: remove the entry and split the file. A moved file keeps its frozen size (\`od-harness baseline move\`) only when its old path is gone, the size does not grow, and ${seesRename(ref)}.`,
           );
         } else if (lines > before) {
           errors.push(

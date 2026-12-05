@@ -378,6 +378,12 @@ console.log(JSON.stringify([Object.keys(lib).sort(), Object.keys(comments)]));`,
   must("git", ["config", "user.name", "smoke"], app);
   writeFileSync(path.join(app, ".gitignore"), "node_modules/\n");
   const cli = path.join(app, "node_modules/.bin/od-harness");
+  const version = run(cli, ["--version"], app);
+  check(
+    "od-harness --version prints the packed version",
+    version.status === 0 && version.stdout.trim() === manifest.version,
+    `exit ${version.status}: ${version.stdout.trim() || version.stderr.trim()}`,
+  );
   const size = run(cli, ["size"], app);
   check("od-harness size passes on a small project", size.status === 0, size.stdout.trim());
 

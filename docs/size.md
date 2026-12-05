@@ -7,7 +7,7 @@ File size budget: a file should be small enough for a person or an agent to read
 | Source (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts`, `.cts`) | 800 lines   |
 | Tests (`*.test.*`, `*.spec.*`, `__tests__/`) and stylesheets (`.css`) | 1,500 lines |
 
-Files are those git tracks plus untracked files that are not ignored. Lines are counted like `wc -l` (a last line without a newline counts too).
+Files are those git tracks plus untracked files that are not ignored. Only regular files count: symbolic links (to a file or a directory) and submodules are skipped. Lines are counted like `wc -l` (a last line without a newline counts too).
 
 - **Which files count as tests**: only the name decides. A file matching `*.test.*` or `*.spec.*`, or inside a `__tests__/` directory, gets 1,500 lines. Helpers in `test/` or `tests/` directories (`test/helpers.ts`, `tests/setup.ts`) are not test files by this rule and get 800 lines like other source.
 - **Which files are not counted**: every other extension. Stylesheets other than `.css` (`.scss`, `.less`), single-file components (`.vue`, `.svelte`), and `.json`, `.md`, `.html` and similar files have no budget. Generated or vendored sources with a counted extension can be excluded (see below).
@@ -50,3 +50,5 @@ Generated or vendored sources can be excluded in `.harness/config.json` (owner r
 ```
 
 Patterns are repo-relative: `dir/` matches a directory, globs support `**`, `*` and `?`. A file that is not valid JSON fails with exit code 2 and the parse error.
+
+Exit codes: 0 pass, 1 a check failed, 2 usage or environment error (not inside a git work tree, a `.harness/size-baseline.json` or `.harness/config.json` that is not valid JSON or not shaped like the examples above), with one line that says what is wrong.

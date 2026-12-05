@@ -1,6 +1,6 @@
 # od-harness ratchet
 
-Baselines may only shrink. `od-harness ratchet --base <ref>` compares the working tree with the base commit (in CI: `"$HARNESS_BASE_REF"`, the PR base).
+Baselines may only shrink. `od-harness ratchet --base <ref>` compares the working tree with the base commit (in CI: `"$HARNESS_BASE_REF"`, the PR base). For a local run, `od-harness ratchet --merge-base origin/main` compares with the commit the branch left `origin/main` at (below).
 
 It fails when:
 
@@ -49,12 +49,15 @@ The version is read from `dependencies` or `devDependencies` in `package.json`. 
 ## Options
 
 ```text
---base <ref>            required; any commit-ish (sha, branch, tag)
+--base <ref>            any commit-ish (sha, branch, tag); this or --merge-base is required
+--merge-base <ref>      for local runs: compare with `git merge-base HEAD <ref>`
 --suppressions <path>   default: oxlint-suppressions.json
 --lint-config <path>    default: .oxlintrc.json
 ```
 
-Exit codes: 0 pass, 1 a check failed, 2 usage error (for example an unknown ref; check out with `fetch-depth: 0`).
+`--merge-base <ref>` works like od-platform's `check-api --merge-base`: the base is `git merge-base HEAD <ref>`, so commits that landed on `<ref>` after the branch left it (a baseline that shrank there) do not show up as growth. When `<ref>` does not resolve (not fetched) or HEAD and `<ref>` share no history (a shallow clone), the check is skipped with a warning and exit code 0. CI passes `--base` (gates.yml), which never skips.
+
+Exit codes: 0 pass (or skipped with `--merge-base`), 1 a check failed, 2 usage or environment error with one line that says what is wrong: an unknown `--base` ref (check out with `fetch-depth: 0`), `--base` and `--merge-base` together, not inside a git work tree, or a baseline file that is not valid JSON or not shaped as Oxlint and `od-harness size` write it (for example a file that maps to `null`). The base's `oxlint-suppressions.json` is read leniently, so a change can repair it: there, a file that maps to anything but an object counts as having no entries. An entry for a new file is reported whatever its counts, also `"count": 0`.
 
 ## How to fix a failure
 

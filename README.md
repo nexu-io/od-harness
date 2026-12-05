@@ -70,9 +70,11 @@ Oxlint resolves `extends` as file paths, so the `./node_modules/…` prefix is r
 ```text
 od-harness size [--update | --init]   file size budget (800 lines; tests and CSS 1,500)
 od-harness ratchet --base <ref>       baselines may only shrink relative to <ref>
+                 --merge-base <ref>   … relative to `git merge-base HEAD <ref>` (local runs)
 od-harness clones --base <ref>        no duplicated code that <ref> does not have (jscpd)
 od-harness unused --base <ref>        no unused files, exports, dependencies that <ref> does not have (knip)
 od-harness baseline move <from> <to>  move baseline entries along with moved files
+od-harness --version                  print the version
 ```
 
 See [docs/size.md](docs/size.md), [docs/ratchet.md](docs/ratchet.md), [docs/clones.md](docs/clones.md), [docs/unused.md](docs/unused.md) and [docs/baseline-move.md](docs/baseline-move.md).

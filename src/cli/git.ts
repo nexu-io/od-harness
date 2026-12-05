@@ -4,13 +4,52 @@ export class UsageError extends Error {
   override name = "UsageError";
 }
 
-/** A check could not run (a tool failed or printed no report): exit code 2, without usage text. */
+/**
+ * A check could not run: not inside a git work tree, git or another tool failed or printed no
+ * report, or a file it reads (a baseline) is malformed. Exit code 2 with one line, without usage
+ * text.
+ */
 export class EnvironmentError extends Error {
   override name = "EnvironmentError";
 }
 
+/** One line on why `git <args>` failed: git is missing, or the first line it printed. */
+function gitFailure(args: string[], error: unknown): string {
+  const { code, status, stderr } = error as { code?: string; status?: number; stderr?: unknown };
+  if (code === "ENOENT") return "git is not installed or not on PATH";
+  const said = String(stderr ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .find(Boolean);
+  return `git ${args[0] ?? ""} failed (exit ${status ?? "?"})${said ? `: ${said}` : ""}`;
+}
+
 function git(cwd: string, args: string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  try {
+    return execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    throw new EnvironmentError(gitFailure(args, error));
+  }
+}
+
+/** Fails with an EnvironmentError unless `cwd` is inside a git work tree. */
+export function requireWorkTree(cwd: string): void {
+  const result = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
+    cwd,
+    encoding: "utf8",
+  });
+  if (result.error) throw new EnvironmentError(gitFailure(["rev-parse"], result.error));
+  if (result.status !== 0 || result.stdout.trim() !== "true") {
+    const said = gitFailure(["rev-parse"], result);
+    throw new EnvironmentError(
+      `not inside a git work tree (${said}). Run od-harness from the root of a git checkout.`,
+    );
+  }
 }
 
 /**
@@ -91,6 +130,28 @@ export function resolveRef(cwd: string, ref: string): string {
     );
   }
   return result.stdout.trim();
+}
+
+/**
+ * The commit `git merge-base HEAD <ref>` names, or why there is none: `ref` does not resolve (not
+ * fetched), or HEAD and `ref` share no history (unrelated, or cut off by a shallow clone).
+ */
+export function mergeBase(cwd: string, ref: string): { commit: string } | { skip: string } {
+  const resolved = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+    cwd,
+    encoding: "utf8",
+  });
+  if (resolved.status !== 0)
+    return { skip: `cannot resolve ${ref} (fetch it to enable the check)` };
+  const result = spawnSync("git", ["merge-base", "HEAD", resolved.stdout.trim()], {
+    cwd,
+    encoding: "utf8",
+  });
+  const commit = result.status === 0 ? result.stdout.trim() : "";
+  if (commit === "") {
+    return { skip: `no merge base with ${ref} (fetch more history to enable the check)` };
+  }
+  return { commit };
 }
 
 /** `<commit>:<path>` with the path read relative to the working directory, like the working tree. */

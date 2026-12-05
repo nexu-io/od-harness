@@ -1,0 +1,165 @@
+// Malformed baselines and unusual working trees: the CLI either handles them or exits 2 with one
+// readable line, never a stack trace, and a baseline entry Oxlint never writes does not get past
+// `ratchet`.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { main } from "../../src/cli/main.ts";
+import { runSize } from "../../src/cli/size.ts";
+import { createRepo, lines, type TempRepo } from "./repo.ts";
+
+let repo: TempRepo;
+beforeEach(() => {
+  repo = createRepo();
+  vi.spyOn(console, "log").mockImplementation(() => undefined);
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+});
+afterEach(() => {
+  repo.cleanup();
+  vi.restoreAllMocks();
+});
+
+/** What the CLI printed on stderr, one string per call. */
+const printed = (): string[] =>
+  vi.mocked(console.error).mock.calls.map((c) => c.map(String).join(" "));
+
+/** Exit code 2 and a single line on stderr that matches `pattern` (no usage text, no stack). */
+function expectOneLine(argv: string[], cwd: string, pattern: RegExp): void {
+  expect(main(argv, cwd), argv.join(" ")).toBe(2);
+  const out = printed();
+  expect(out, argv.join(" ")).toHaveLength(1);
+  expect(out[0], argv.join(" ")).toMatch(pattern);
+  expect(out[0], argv.join(" ")).not.toContain("\n");
+}
+
+const SUPPRESSIONS = "oxlint-suppressions.json";
+const json = (value: unknown): string => JSON.stringify(value, null, 2);
+
+describe("od-harness size", () => {
+  it("exits 2 with one line when the size baseline is null", () => {
+    repo.write("src/a.ts", lines(3));
+    repo.write(".harness/size-baseline.json", "null\n");
+    expectOneLine(
+      ["size"],
+      repo.dir,
+      /^od-harness size: \.harness\/size-baseline\.json must look like \{"files": \{"path": lines\}\}/,
+    );
+  });
+
+  it("does not count a symbolic link to a directory", () => {
+    repo.write("lib/real.ts", lines(3));
+    symlinkSync("lib", path.join(repo.dir, "src.js"));
+    repo.commit();
+    expect(repo.git("ls-files", "src.js")).toBe("src.js");
+    const result = runSize({ cwd: repo.dir });
+    expect(result.errors).toEqual([]);
+    expect(result.checked).toBe(1);
+    expect(main(["size"], repo.dir)).toBe(0);
+  });
+
+  it("does not count a submodule", () => {
+    repo.write("src/a.ts", lines(3));
+    const nested = path.join(repo.dir, "vendor/three.js");
+    mkdirSync(nested, { recursive: true });
+    const git = (...args: string[]): string =>
+      execFileSync("git", args, { cwd: nested, encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    const identity = ["-c", "user.email=t@example.invalid", "-c", "user.name=t"];
+    git(...identity, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "nested");
+    repo.commit();
+    expect(repo.git("ls-files", "-s", "vendor/three.js")).toMatch(/^160000 /);
+    const result = runSize({ cwd: repo.dir });
+    expect(result.errors).toEqual([]);
+    expect(result.checked).toBe(1);
+    expect(main(["size"], repo.dir)).toBe(0);
+  });
+
+  it("skips a tracked file whose directory was replaced by a file in the working tree", () => {
+    repo.write("x/y.ts", lines(3));
+    repo.write("src/a.ts", lines(3));
+    repo.commit();
+    rmSync(path.join(repo.dir, "x"), { recursive: true });
+    repo.write("x", "not a directory\n");
+    expect(repo.git("ls-files", "x/y.ts")).toBe("x/y.ts");
+    expect(runSize({ cwd: repo.dir })).toMatchObject({ ok: true, checked: 1 });
+  });
+
+  it("names a baseline entry that is a symbolic link instead of calling it excluded", () => {
+    repo.write("lib/real.ts", lines(900));
+    symlinkSync("lib/real.ts", path.join(repo.dir, "link.ts"));
+    repo.write(
+      ".harness/size-baseline.json",
+      json({ files: { "link.ts": 900, "lib/real.ts": 900 } }),
+    );
+    const result = runSize({ cwd: repo.dir });
+    expect(result.errors.join("\n")).toMatch(
+      /link\.ts: listed in .* but the file is not a regular file/,
+    );
+  });
+});
+
+describe("od-harness ratchet", () => {
+  it("exits 2 with one line when a file in the baseline maps to null", () => {
+    repo.write("src/a.ts", "export const a = 1;\n");
+    repo.write(SUPPRESSIONS, json({ "src/a.ts": { "no-console": { count: 1 } } }));
+    repo.commit();
+    repo.write(SUPPRESSIONS, json({ "src/a.ts": null }));
+    expectOneLine(
+      ["ratchet", "--base", "HEAD"],
+      repo.dir,
+      /^od-harness ratchet: oxlint-suppressions\.json: "src\/a\.ts" must map rule names to \{"count": n\}/,
+    );
+  });
+
+  it("reports an entry for a new file also when its count is 0", () => {
+    repo.write("src/a.ts", "export const a = 1;\n");
+    repo.write(SUPPRESSIONS, json({ "src/a.ts": { "no-console": { count: 1 } } }));
+    repo.commit();
+    repo.write("src/new.ts", "export const n = 1;\n");
+    repo.write(
+      SUPPRESSIONS,
+      json({
+        "src/a.ts": { "no-console": { count: 1 } },
+        "src/new.ts": { "no-debugger": { count: 0 } },
+      }),
+    );
+    expect(main(["ratchet", "--base", "HEAD"], repo.dir)).toBe(1);
+    expect(printed().join("\n")).toMatch(
+      /suppresses violations in a file that .* does not have: src\/new\.ts \(no-debugger 0\)\. New files do not get a baseline/,
+    );
+  });
+
+  it("reads null files and zero counts at the base as no entry, so they cannot loosen the check", () => {
+    repo.write("src/a.ts", "export const a = 1;\n");
+    repo.write(
+      SUPPRESSIONS,
+      json({ "src/a.ts": { "no-console": { count: 0 } }, "src/gone.ts": null }),
+    );
+    repo.commit();
+    repo.write(SUPPRESSIONS, json({ "src/a.ts": { "no-console": { count: 1 } } }));
+    expect(main(["ratchet", "--base", "HEAD"], repo.dir)).toBe(1);
+    expect(printed().join("\n")).toMatch(/no-console grew from 0 to 1/);
+  });
+});
+
+describe("outside a git repository", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(path.join(tmpdir(), "od-harness-nogit-")));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it.each([
+    [["size"]],
+    [["ratchet", "--base", "HEAD"]],
+    [["clones", "--base", "HEAD"]],
+    [["unused", "--base", "HEAD"]],
+    [["baseline", "move", "a.ts", "b.ts"]],
+  ])("od-harness %j exits 2 with one line", (argv) => {
+    const command = argv[0] === "baseline" ? "baseline move" : argv[0];
+    expectOneLine(argv, dir, new RegExp(`^od-harness ${command}: not inside a git work tree`));
+  });
+});
