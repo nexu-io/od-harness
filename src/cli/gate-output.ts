@@ -15,7 +15,7 @@ export function print(command: string, outcome: TextOutcome, summary: string): n
   return 1;
 }
 
-type Format = "text" | "json" | "github";
+export type Format = "text" | "json" | "github";
 
 export const formatOption: { type: "string" } = { type: "string" };
 
@@ -23,6 +23,10 @@ export function outputFormat(value: string | undefined): Format {
   if (value === undefined || value === "text") return "text";
   if (value === "json" || value === "github") return value;
   throw new UsageError(`unknown format ${JSON.stringify(value)} (expected text, json or github)`);
+}
+
+export function printReport(report: DiagnosticReport): void {
+  console.log(JSON.stringify(report));
 }
 
 export function printGate(
@@ -52,7 +56,7 @@ export function printGate(
     if (summary) report.summary = summary;
     if (skipped) report.notes = [skipped];
     else if (outcome.notes.length > 0) report.notes = outcome.notes;
-    console.log(JSON.stringify(report));
+    printReport(report);
     return status;
   }
 

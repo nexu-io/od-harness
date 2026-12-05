@@ -57,36 +57,6 @@ it.each([false, true])("matches lint-scope's original errors with Actions=%s", (
   );
 });
 
-it("matches agents docs' original text on success and failure", () => {
-  repo.write("AGENTS.md", "# Project\n");
-  expectOutput(["agents", "docs"], 0, "od-harness agents docs: OK (1 files checked)\n", "", true);
-  repo.write("AGENTS.md", "[Guide](missing.md)\n");
-  expectOutput(
-    ["agents", "docs"],
-    1,
-    "",
-    "od-harness agents docs: FAILED\n" +
-      "  AGENTS.md:1: missing.md: Target does not exist in the repository. " +
-      "Fix: Update the link destination to an existing path relative to this document or use a repository-root path starting with /.\n",
-    true,
-  );
-});
-
-it("matches agents size's original text on success and failure", () => {
-  repo.write("AGENTS.md", "# Project\n");
-  expectOutput(["agents", "size"], 0, "od-harness agents size: OK (1 files checked)\n", "", true);
-  repo.write("AGENTS.md", "x".repeat(12_289));
-  expectOutput(
-    ["agents", "size"],
-    1,
-    "",
-    "od-harness agents size: FAILED\n" +
-      "  AGENTS.md:1: AGENTS.md: Expanded root instructions is 12289 B (limit 12288 B). " +
-      "Fix: Move directory-specific sections to nested AGENTS.md files and move workflows to a skill.\n",
-    true,
-  );
-});
-
 it("matches agents sync's original text for drift, updates and a clean check", () => {
   expectOutput(
     ["agents", "sync", "--check"],

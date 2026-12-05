@@ -3,8 +3,8 @@ import path from "node:path";
 import plugin from "../../plugin/index.ts";
 import { compilePathPatterns } from "../../plugin/utils/paths.ts";
 import { HARNESS_CONFIG, HarnessConfigError, readHarnessSettings } from "../config.ts";
+import type { DiagnosticReport } from "../diagnostic.ts";
 import { EnvironmentError, listFiles } from "../git.ts";
-import { finding, type Finding } from "../reporter.ts";
 import {
   AGENTS,
   agentExclusion,
@@ -21,6 +21,30 @@ import { inRepo, localTarget, references, type Reference } from "./references.ts
 
 const GLOB = /[*?[]/;
 const DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/agents.md";
+
+interface Finding {
+  file: string;
+  line: number;
+  kind: Reference["kind"];
+  target: string;
+  message: string;
+  fix: string;
+}
+
+type AgentDiagnostic = DiagnosticReport["diagnostics"][number];
+
+export function agentDiagnostics(
+  findings: ReadonlyArray<Omit<Finding, "kind"> & { kind: string }>,
+): AgentDiagnostic[] {
+  return findings.map(({ file, line, kind, target, message, fix }) => ({
+    file,
+    line,
+    kind,
+    message: `${target}: ${message}`,
+    fix,
+    docs: DOCS,
+  }));
+}
 
 const FIXES = {
   path: "Update the reference to a repository path with the spelling Git lists.",
@@ -271,18 +295,7 @@ export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
     const message = problem(reference);
     if (!message) continue;
     const { file, line, target, kind } = reference;
-    findings.push(
-      finding({
-        ruleId: `agents-docs/${kind}`,
-        file,
-        line,
-        kind,
-        target,
-        message,
-        fix: FIXES[kind],
-        docs: DOCS,
-      }),
-    );
+    findings.push({ file, line, kind, target, message, fix: FIXES[kind] });
   }
   return { ok: findings.length === 0, checked, findings };
 }

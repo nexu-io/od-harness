@@ -2,17 +2,13 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
-import { instructionPathsChanged, runAgentsDocs } from "./agents/docs.ts";
-import { EnvironmentError, changedFiles, listFiles, resolveRef } from "./git.ts";
+import { agentDiagnostics, instructionPathsChanged, runAgentsDocs } from "./agents/docs.ts";
+import { isGitHubActions } from "./child-env.ts";
+import type { DiagnosticReport, VerifyCheck, VerifyReport } from "./diagnostic.ts";
+import { type Format, printReport } from "./gate-output.ts";
+import { EnvironmentError, changedFiles, listFiles, repositoryPrefix, resolveRef } from "./git.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
-import {
-  commandDocs,
-  finding,
-  formatFinding,
-  type Finding,
-  type OutputFormat,
-  printJson,
-} from "./reporter.ts";
+import { reportDiagnostic } from "./report.ts";
 import {
   readVerifyConfig,
   verifyBase,
@@ -29,28 +25,24 @@ import {
 } from "./verify-process.ts";
 import { selectTests, testCandidates } from "./verify-tests.ts";
 
-const DOCS = commandDocs("verify");
+const DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/verify.md";
 const NO_TESTS = /^(?:\s*(?:ℹ|#) tests 0\s*$|\s*No (?:test files|tests) found\b)/im;
 
 type Options = {
   cwd: string;
   cli: string;
-  format: OutputFormat;
+  format: Format;
   skipLintScope: boolean;
 } & ({ mode: "ci"; base: string } | { mode: "quick" | "default"; base: string | undefined });
 
-type Status = "passed" | "failed" | "error" | "skipped";
-interface Result {
-  findings: Finding[];
-  notes: string[];
+type Status = VerifyCheck["status"];
+
+interface Result extends DiagnosticReport {
   status?: Status;
+  annotations?: string[];
 }
 
-interface Check extends Result {
-  id: string;
-  status: Status;
-  durationMs: number;
-}
+type Check = VerifyCheck & Pick<Result, "annotations">;
 
 interface Task {
   id: string;
@@ -62,13 +54,13 @@ interface Task {
 function failedCheck(id: string, message: string, fix: string, status: Status = "failed"): Result {
   return {
     status,
-    findings: [finding({ ruleId: id, message, fix, docs: DOCS })],
-    notes: [],
+    ok: false,
+    diagnostics: [{ kind: id, file: "", line: 1, message, fix, docs: DOCS }],
   };
 }
 
 function success(): Result {
-  return { findings: [], notes: [] };
+  return { ok: true, diagnostics: [] };
 }
 
 async function execute(task: Task): Promise<Check> {
@@ -86,9 +78,8 @@ async function execute(task: Task): Promise<Check> {
   }
   return {
     id: task.id,
-    findings: result.findings,
-    notes: result.notes,
-    status: result.status ?? (result.findings.length ? "failed" : "passed"),
+    ...result,
+    status: result.status ?? (result.ok ? "passed" : "failed"),
     durationMs: Math.round(performance.now() - start),
   };
 }
@@ -109,7 +100,8 @@ async function runTasks(tasks: Task[]): Promise<Check[]> {
           id: task.id,
           durationMs: 0,
           status: "skipped",
-          findings: [],
+          ok: true,
+          diagnostics: [],
           notes: [`Requires ${blocked.id} to pass.`],
         });
       } else {
@@ -155,19 +147,16 @@ async function harnessGate(cwd: string, cli: string, base: string, gate: string)
     "json",
   ]);
   try {
-    const report = JSON.parse(output.stdout) as Result;
+    const report = JSON.parse(output.stdout) as DiagnosticReport;
     if (
-      !Array.isArray(report.findings) ||
-      !Array.isArray(report.notes) ||
-      (output.code !== 0 && output.code !== 1 && output.code !== 2)
+      !Array.isArray(report.diagnostics) ||
+      typeof report.ok !== "boolean" ||
+      (output.code !== 0 && output.code !== 1) ||
+      report.ok !== (output.code === 0)
     ) {
       throw new TypeError("invalid gate report");
     }
-    return {
-      findings: report.findings,
-      notes: report.notes,
-      status: output.code === 0 ? "passed" : output.code === 1 ? "failed" : "error",
-    };
+    return report;
   } catch {
     throw new EnvironmentError(
       `Could not read ${gate} result: ${commandOutput(output) || output.problem || output.code}`,
@@ -225,17 +214,17 @@ async function runTests(
       if (output.code !== 0) {
         const failures = testResults.filter(({ status }) => status === "failed");
         if (failures.length > 0) {
+          const prefix = repositoryPrefix(cwd);
           return {
-            findings: failures.map(({ name, message }) =>
-              finding({
-                ruleId: id,
-                file: path.relative(cwd, name).split(path.sep).join("/"),
-                message: message?.trim().slice(0, 2000) || "A Vitest suite failed.",
-                fix: `Run \`${shellCommand("vitest", [...rerunArgs, name])}\` and fix the reported failures.`,
-                docs: DOCS,
-              }),
-            ),
-            notes: [],
+            ok: false,
+            diagnostics: failures.map(({ name, message }) => ({
+              kind: id,
+              file: path.posix.join(prefix, path.relative(cwd, name).split(path.sep).join("/")),
+              line: 1,
+              message: message?.trim().slice(0, 2000) || "A Vitest suite failed.",
+              fix: `Run \`${shellCommand("vitest", [...rerunArgs, name])}\` and fix the reported failures.`,
+              docs: DOCS,
+            })),
           };
         }
       }
@@ -265,6 +254,7 @@ function checkRegistry(
   base: string,
   changed: string[],
   present: string[],
+  annotate: boolean,
 ): Task[] {
   const { cwd, cli, mode } = options;
   const ci = mode === "ci";
@@ -275,15 +265,16 @@ function checkRegistry(
     tasks.push({
       id: "lint-scope",
       async run() {
-        return {
-          findings: lintScopeViolations(cwd).map((violation) => violation.finding),
-          notes: [],
-        };
+        const diagnostics = lintScopeViolations(cwd).map((item) => ({
+          ...item,
+          line: item.line ?? 1,
+        }));
+        return { ok: diagnostics.length === 0, diagnostics };
       },
     });
   }
   if (config.lint && (ci || present.length > 0)) {
-    tasks.push({ id: "lint", run: () => lintChanged(cwd, base, present, ci) });
+    tasks.push({ id: "lint", run: () => lintChanged(cwd, base, present, ci, annotate) });
   }
   for (const gate of ["size", "ratchet", "clones", "unused"] as const) {
     if (config[gate] && (!quick || (gate !== "clones" && gate !== "unused"))) {
@@ -335,7 +326,8 @@ function checkRegistry(
     tasks.push({
       id: "agents-docs",
       async run() {
-        return { findings: runAgentsDocs({ cwd }).findings, notes: [] };
+        const { ok, checked, findings } = runAgentsDocs({ cwd });
+        return { ok, diagnostics: agentDiagnostics(findings), summary: `${checked} files checked` };
       },
     });
   }
@@ -354,7 +346,8 @@ export async function runVerify(options: Options): Promise<number> {
   const present = changed.filter((file) =>
     statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile(),
   );
-  const tasks = checkRegistry(options, config, base, changed, present);
+  const annotate = format === "github" || (format === "text" && isGitHubActions());
+  const tasks = checkRegistry(options, config, base, changed, present, annotate);
   if (mode === "ci" && tasks.length === 0) {
     tasks.push({
       id: "setup",
@@ -373,34 +366,52 @@ export async function runVerify(options: Options): Promise<number> {
       ? 1
       : 0;
   const durationMs = Math.round(performance.now() - start);
-  const ok = exitCode === 0;
-  if (format === "json") {
-    printJson({
-      command: "verify",
+  if (format === "json" && exitCode !== 2) {
+    const report: VerifyReport = {
+      ok: exitCode === 0,
+      diagnostics: checks.flatMap((check) => check.diagnostics),
+      summary: `${checks.length} checks`,
       mode,
       base,
       changedFiles: present,
       checks,
-      ok,
       exitCode,
       durationMs,
-    });
+    };
+    printReport(report);
   } else {
-    printVerify(checks, ok, durationMs);
+    printVerify(checks, exitCode, durationMs, format, annotate);
   }
   return exitCode;
 }
 
-function printVerify(checks: Check[], ok: boolean, durationMs: number): void {
+function printVerify(
+  checks: Check[],
+  exitCode: number,
+  durationMs: number,
+  format: Format,
+  annotate: boolean,
+): void {
   for (const check of checks) {
-    const write =
-      check.status === "failed" || check.status === "error" ? console.error : console.log;
+    const write = !check.ok || format === "json" ? console.error : console.log;
     write(`${check.id}: ${check.status} (${check.durationMs} ms)`);
-    for (const note of check.notes) write(`  ${note}`);
-    for (const item of check.findings.slice(0, 20)) write(formatFinding(item));
-    if (check.findings.length > 20)
-      write(`  ${check.findings.length - 20} more findings. Use --json for all findings.`);
+    if (format !== "github") {
+      for (const note of check.notes ?? []) write(`  ${note}`);
+      for (const item of check.diagnostics.slice(0, 20))
+        reportDiagnostic(item, { annotate: false });
+      if (check.diagnostics.length > 20)
+        write(
+          `  ${check.diagnostics.length - 20} more diagnostics. Use --format json for all diagnostics.`,
+        );
+    }
+    if (annotate) {
+      if (check.annotations) {
+        for (const annotation of check.annotations) console.error(annotation);
+      } else {
+        for (const item of check.diagnostics) reportDiagnostic(item, { format: "github" });
+      }
+    }
   }
-  const write = ok ? console.log : console.error;
-  write(`od-harness verify: ${ok ? "OK" : "FAILED"} (${durationMs} ms)`);
+  const write = exitCode === 0 ? console.log : console.error;
+  write(`od-harness verify: ${exitCode === 0 ? "OK" : "FAILED"} (${durationMs} ms)`);
 }

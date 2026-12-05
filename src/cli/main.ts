@@ -1,7 +1,7 @@
 // od-harness CLI. Exit codes: 0 pass, 1 a check failed, 2 usage or environment error.
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { runAgentsDocs } from "./agents/docs.ts";
+import { agentDiagnostics, runAgentsDocs } from "./agents/docs.ts";
 import { runAgentsSize } from "./agents/size.ts";
 import { runAgentsSync } from "./agents/sync.ts";
 import { runBaselineMove } from "./baseline-move.ts";
@@ -11,31 +11,17 @@ import { diagnosticMessage } from "./diagnostic.ts";
 import { runDoctor } from "./doctor.ts";
 import { systemErrorLine } from "./fs-errors.ts";
 import { VERSION } from "../plugin/version.ts";
-import { print, printGate } from "./gate-output.ts";
-import {
-  BaseRefError,
-  EnvironmentError,
-  MOVE_SIMILARITY,
-  UsageError,
-  requireWorkTree,
-} from "./git.ts";
+import { formatOption, outputFormat, print, printGate } from "./gate-output.ts";
+import { EnvironmentError, MOVE_SIMILARITY, UsageError, requireWorkTree } from "./git.ts";
 import { runInit } from "./init.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
 import { runRatchet } from "./ratchet.ts";
-import {
-  commandDocs,
-  finding,
-  formatOption,
-  guidance,
-  outputFormat,
-  printJson,
-  printOutcome,
-} from "./reporter.ts";
 import { runSize } from "./size.ts";
 import { runUnused } from "./unused.ts";
 import { runVerify } from "./verify.ts";
 
-const HELP = `Usage: od-harness <command> [options]
+function help(includeVerify: boolean): string {
+  return `Usage: od-harness <command> [options]
 
 Commands:
   lint-scope                 Reject alternate lint configs, .eslintignore and ignored tracked files.
@@ -60,8 +46,7 @@ Commands:
                              --check  report drift without writing files
   agents docs [--json]       Check references in agent instruction files.
   agents size [--json]       Check expanded agent instruction sizes and AGENTS.md chains.
-  verify [--quick | --ci --base <ref>] [--json]  Run the repository checks together.
-  baseline move <from> <to>  After moving files (git mv, staged), move their entries in both
+${includeVerify ? "  verify [--quick | --ci]    Run the repository checks together. CI requires --base <ref>.\n" : ""}  baseline move <from> <to>  After moving files (git mv, staged), move their entries in both
                              baselines to the new paths. Each new file must be a rename git
                              sees (git diff -M${MOVE_SIMILARITY}% -l0), as ratchet requires.
                              --suppressions <path>  default: oxlint-suppressions.json
@@ -71,11 +56,18 @@ Commands:
   doctor                     Check the installed harness version and Codex hook trust.
 
 Options:
-  --format text|json         Output format (default: text).
+  --format text|json|github   Diagnostic output for lint-scope, size, ratchet, clones, unused,
+                             ${includeVerify ? "agents docs, agents size and verify" : "agents docs and agents size"} (default: text).
+  --json                     Print the legacy findings array for agents docs or agents size.
+                             Use either --json or --format.
   --version                  Print the version of od-harness.
   --help                     Print this help.
 
 Run from the repository root.`;
+}
+
+const VERIFY_USAGE =
+  "Usage: od-harness verify [--quick | --ci] [--base <ref>] [--skip lint-scope] [--json | --format text|json|github]";
 
 /** An option's value, which must not be empty. */
 function nonEmpty(option: string, value: string): string {
@@ -97,12 +89,7 @@ const REPOSITORY_COMMANDS = [
 ] as const;
 type SynchronousRepositoryCommand = Exclude<(typeof REPOSITORY_COMMANDS)[number], "doctor">;
 
-function run(
-  command: string | undefined,
-  rest: string[],
-  cwd: string,
-  cli: string,
-): number | Promise<number> {
+function run(command: string | undefined, rest: string[], cwd: string): number | Promise<number> {
   if (command === "--version" || command === "-v") {
     console.log(VERSION);
     return 0;
@@ -129,7 +116,17 @@ function run(
   if (command === "agents") {
     const [sub, ...args] = rest;
     if (sub === "docs" || sub === "size") {
-      const { values } = parseArgs({ args, options: { json: { type: "boolean" } }, strict: true });
+      const { values } = parseArgs({
+        args,
+        options: { json: { type: "boolean" }, format: formatOption },
+        strict: true,
+      });
+      if (values.json && values.format !== undefined) {
+        throw new UsageError(
+          "use either --json or --format (--json prints the legacy findings array)",
+        );
+      }
+      const format = outputFormat(values.format);
       const result = sub === "docs" ? runAgentsDocs({ cwd }) : runAgentsSize({ cwd });
       if (values.json) {
         console.log(JSON.stringify(result.findings));
@@ -139,22 +136,18 @@ function run(
         ({ file, line, target, message, fix }) =>
           `${file}:${line}: ${target}: ${message} Fix: ${fix}`,
       );
-      return printOutcome(
+      const diagnostics = agentDiagnostics(result.findings);
+      return printGate(
         `agents ${sub}`,
-        { ...result, errors, notes: [] },
+        { ok: result.ok, errors, diagnostics, notes: [] },
         `${result.checked} files checked`,
-        "text",
+        format,
       );
     }
     if (sub !== "sync") throw new UsageError(`unknown agents command "${sub ?? ""}"`);
     const { values } = parseArgs({ args, options: { check: { type: "boolean" } }, strict: true });
     const result = runAgentsSync({ cwd, check: values.check ?? false });
-    return printOutcome(
-      "agents sync",
-      { ...result, findings: [] },
-      `${result.bytes} B managed block`,
-      "text",
-    );
+    return print("agents sync", result, `${result.bytes} B managed block`);
   }
   if (command === "init") {
     const { values } = parseArgs({
@@ -168,46 +161,6 @@ function run(
     parseArgs({ args: rest, strict: true });
     return runDoctor(cwd).then((result) => print(command, result, ""));
   }
-  if (command === "verify") {
-    const { values } = parseArgs({
-      args: rest,
-      options: {
-        quick: { type: "boolean" },
-        ci: { type: "boolean" },
-        base: { type: "string" },
-        skip: { type: "string" },
-        json: { type: "boolean" },
-        format: formatOption,
-        help: { type: "boolean" },
-      },
-    });
-    if (values.help) {
-      console.log(
-        "Usage: od-harness verify [--quick | --ci --base <ref>] [--base <ref>] [--skip lint-scope] [--json | --format text|json]",
-      );
-      return 0;
-    }
-    requireWorkTree(cwd);
-    if (values.quick && values.ci) throw new UsageError("use either --quick or --ci");
-    if (values.skip !== undefined && values.skip !== "lint-scope") {
-      throw new UsageError("--skip accepts lint-scope");
-    }
-    const skipLintScope = values.skip === "lint-scope";
-    const base = values.base === undefined ? undefined : nonEmpty("--base", values.base);
-    const format = outputFormat(values.format, values.json);
-    if (values.ci) {
-      if (base === undefined) throw new UsageError("verify --ci requires --base <ref>");
-      return runVerify({ cwd, cli, mode: "ci", base, format, skipLintScope });
-    }
-    return runVerify({
-      cwd,
-      cli,
-      mode: values.quick ? "quick" : "default",
-      base,
-      format,
-      skipLintScope,
-    });
-  }
   if (command === "size") {
     const { values } = parseArgs({
       args: rest,
@@ -217,7 +170,7 @@ function run(
     if (values.update && values.init) throw new UsageError("use either --update or --init");
     const format = outputFormat(values.format);
     const result = runSize({ cwd, update: values.update ?? false, init: values.init ?? false });
-    return printOutcome("size", result, `${result.checked} files checked`, format);
+    return printGate("size", result, `${result.checked} files checked`, format, cwd);
   }
   if (command === "ratchet") {
     const { values } = parseArgs({
@@ -239,42 +192,25 @@ function run(
     if (values.suppressions) options.suppressions = values.suppressions;
     if (values["lint-config"]) options.lintConfig = values["lint-config"];
     const format = outputFormat(values.format);
-    const result = runRatchet(options);
-    if (result.skipped !== undefined) {
-      const note = `skipped: ${result.skipped}.`;
-      if (format === "json") {
-        printJson({
-          command: "ratchet",
-          ok: true,
-          exitCode: 0,
-          summary: "",
-          notes: [note],
-          findings: [],
-          skipped: result.skipped,
-        });
-      } else {
-        console.warn(`od-harness ratchet: ${note}`);
-      }
-      return 0;
-    }
-    return printOutcome("ratchet", result, "", format);
+    return printGate("ratchet", runRatchet(options), "", format, cwd);
   }
   if (command === "clones" || command === "unused") {
     const { values } = parseArgs({
       args: rest,
       options: { base: { type: "string" }, format: formatOption },
+      strict: true,
     });
     const format = outputFormat(values.format);
-    const runner = command === "clones" ? runClones : runUnused;
-    const result = runner({ cwd, base: values.base ?? "" });
-    return printOutcome(command, result, result.summary, format);
+    const options = { cwd, base: values.base ?? "" };
+    const result = command === "clones" ? runClones(options) : runUnused(options);
+    return printGate(command, result, result.summary, format, cwd);
   }
   if (command === "baseline") {
     const [sub, ...args] = rest;
     if (sub !== "move") throw new UsageError(`unknown baseline command "${sub ?? ""}"`);
     const { values, positionals } = parseArgs({
       args,
-      options: { suppressions: { type: "string" }, base: { type: "string" }, format: formatOption },
+      options: { suppressions: { type: "string" }, base: { type: "string" } },
       allowPositionals: true,
       strict: true,
     });
@@ -285,14 +221,56 @@ function run(
     const options: Parameters<typeof runBaselineMove>[0] = { cwd, from, to };
     if (values.suppressions) options.suppressions = values.suppressions;
     if (values.base) options.base = values.base;
-    const format = outputFormat(values.format);
-    return printOutcome("baseline move", runBaselineMove(options), "", format);
+    return print("baseline move", runBaselineMove(options), "");
   }
   if (command === undefined || command === "help" || command === "--help" || command === "-h") {
-    console.log(HELP);
+    console.log(help(true));
     return command === undefined ? 2 : 0;
   }
   throw new UsageError(`unknown command "${command}"`);
+}
+
+function verify(rest: string[], cwd: string, cli: string): number | Promise<number> {
+  const { values } = parseArgs({
+    args: rest,
+    options: {
+      quick: { type: "boolean" },
+      ci: { type: "boolean" },
+      base: { type: "string" },
+      skip: { type: "string" },
+      json: { type: "boolean" },
+      format: formatOption,
+      help: { type: "boolean" },
+    },
+  });
+  if (values.help) {
+    console.log(VERIFY_USAGE);
+    return 0;
+  }
+  requireWorkTree(cwd);
+  if (values.quick && values.ci) throw new UsageError("use either --quick or --ci");
+  if (values.skip !== undefined && values.skip !== "lint-scope") {
+    throw new UsageError("--skip accepts lint-scope");
+  }
+  const skipLintScope = values.skip === "lint-scope";
+  const base = values.base === undefined ? undefined : nonEmpty("--base", values.base);
+  const requested = outputFormat(values.format);
+  if (values.json && values.format !== undefined && requested !== "json") {
+    throw new UsageError(`--json conflicts with --format ${requested}`);
+  }
+  const format = values.json ? "json" : requested;
+  if (values.ci) {
+    if (base === undefined) throw new UsageError("verify --ci requires --base <ref>");
+    return runVerify({ cwd, cli, mode: "ci", base, format, skipLintScope });
+  }
+  return runVerify({
+    cwd,
+    cli,
+    mode: values.quick ? "quick" : "default",
+    base,
+    format,
+    skipLintScope,
+  });
 }
 
 export function main(
@@ -307,21 +285,14 @@ export function main(
   cli: string = fileURLToPath(new URL("./index.ts", import.meta.url)),
 ): number | Promise<number> {
   const [command, ...rest] = argv;
-  const outputCommand = command === "baseline" && rest[0] === "move" ? "baseline move" : command;
   const onError = (error: unknown): number => {
-    if (
-      outputCommand &&
-      command !== "agents" &&
-      command !== "lint-scope" &&
-      jsonRequested(rest, command === "verify")
-    ) {
-      return printError(outputCommand, error);
-    }
     if (
       error instanceof UsageError ||
       (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")
     ) {
-      console.error(`od-harness: ${(error as Error).message}\n\n${HELP}`);
+      console.error(
+        `od-harness: ${(error as Error).message}\n\n${command === "verify" ? VERIFY_USAGE : help(false)}`,
+      );
       return 2;
     }
     const name = command === "baseline" ? "baseline move" : command;
@@ -339,65 +310,9 @@ export function main(
     return 2;
   };
   try {
-    const result = run(command, rest, cwd, cli);
+    const result = command === "verify" ? verify(rest, cwd, cli) : run(command, rest, cwd);
     return typeof result === "number" ? result : result.catch(onError);
   } catch (error) {
     return onError(error);
   }
-}
-
-function jsonRequested(args: string[], hasAlias: boolean): boolean {
-  const end = args.indexOf("--");
-  const length = end === -1 ? args.length : end;
-  let format: string | undefined;
-  for (let i = 0; i < length; i++) {
-    const arg = args[i];
-    if (hasAlias && arg === "--json") return true;
-    if (arg === "--format") {
-      format = args[++i];
-    } else if (arg?.startsWith("--format=")) {
-      format = arg.slice("--format=".length);
-    } else if (
-      arg === "--base" ||
-      arg === "--merge-base" ||
-      (hasAlias && arg === "--skip") ||
-      arg === "--suppressions" ||
-      arg === "--lint-config"
-    ) {
-      i++;
-    }
-  }
-  return format === "json";
-}
-
-function printError(command: string, error: unknown): number {
-  const text = error instanceof Error ? error.message : String(error);
-  const parts = guidance(text);
-  const fix =
-    error instanceof BaseRefError
-      ? "Fetch the base commit or use --base with an available ref."
-      : `Correct the reported configuration or invocation and rerun od-harness ${command}.`;
-  const findings = [
-    finding({
-      ruleId: `${command.replaceAll(" ", "-")}/setup`,
-      message: text,
-      fix: parts.get("Fix") ?? fix,
-      docs: commandDocs(command),
-    }),
-  ];
-  if (command === "verify") {
-    printJson({
-      command,
-      ok: false,
-      exitCode: 2,
-      mode: null,
-      base: null,
-      changedFiles: [],
-      durationMs: 0,
-      checks: [{ id: "setup", status: "error", durationMs: 0, findings, notes: [] }],
-    });
-  } else {
-    printJson({ command, ok: false, exitCode: 2, summary: "", notes: [], findings });
-  }
-  return 2;
 }

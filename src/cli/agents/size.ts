@@ -2,7 +2,6 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { readHarnessSettings } from "../config.ts";
 import { listFiles } from "../git.ts";
-import { finding, type Finding } from "../reporter.ts";
 import {
   AGENTS,
   CLAUDE,
@@ -33,6 +32,17 @@ const BUDGETS = {
     fix: "Remove repeated guidance from the chain and move workflows into a skill.",
   },
 };
+
+interface Finding {
+  file: string;
+  line: number;
+  kind: keyof typeof LIMITS;
+  target: string;
+  bytes: number;
+  limit: number;
+  message: string;
+  fix: string;
+}
 
 interface SizeResult {
   ok: boolean;
@@ -99,24 +109,20 @@ export function runAgentsSize({ cwd: directory }: { cwd: string }): SizeResult {
   }
 
   const findings: Finding[] = [];
-  function report(kind: keyof typeof LIMITS, file: string, bytes: number, target = file): void {
+  function report(kind: Finding["kind"], file: string, bytes: number, target = file): void {
     const limit = LIMITS[kind];
     if (bytes <= limit) return;
     const { label, fix } = BUDGETS[kind];
-    findings.push(
-      finding({
-        ruleId: `agents-size/${kind}`,
-        file,
-        line: 1,
-        kind,
-        target,
-        bytes,
-        limit,
-        fix,
-        message: `${label} is ${bytes} B (limit ${limit} B).`,
-        docs: "https://github.com/nexu-io/od-harness/blob/main/docs/agents.md#instruction-budgets",
-      }),
-    );
+    findings.push({
+      file,
+      line: 1,
+      kind,
+      target,
+      bytes,
+      limit,
+      fix,
+      message: `${label} is ${bytes} B (limit ${limit} B).`,
+    });
   }
 
   let checked = 0;

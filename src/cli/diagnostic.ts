@@ -1,12 +1,14 @@
 export interface Diagnostic {
   file: string;
   line?: number;
+  column?: number;
   kind: string;
   rule?: string;
   message: string;
   fix?: string;
   exemption?: string;
   docs?: string;
+  isNew?: boolean;
 }
 
 export interface DiagnosticReport {
@@ -14,6 +16,21 @@ export interface DiagnosticReport {
   diagnostics: (Diagnostic & { line: number })[];
   summary?: string;
   notes?: string[];
+}
+
+export interface VerifyCheck extends DiagnosticReport {
+  id: string;
+  status: "passed" | "failed" | "error" | "skipped";
+  durationMs: number;
+}
+
+export interface VerifyReport extends DiagnosticReport {
+  mode: "quick" | "default" | "ci";
+  base: string;
+  changedFiles: string[];
+  checks: VerifyCheck[];
+  exitCode: 0 | 1;
+  durationMs: number;
 }
 
 export interface TextOutcome {

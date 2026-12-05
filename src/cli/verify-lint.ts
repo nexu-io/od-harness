@@ -1,14 +1,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { docsUrl } from "../plugin/meta.ts";
-import { EnvironmentError, changedLines } from "./git.ts";
+import type { Diagnostic, DiagnosticReport } from "./diagnostic.ts";
+import { EnvironmentError, changedLines, repositoryPrefix } from "./git.ts";
+import { escapeAnnotationProperty } from "./github-annotation.ts";
 import { SCRIPT_EXTENSIONS, scriptPathspecs } from "./hiding.ts";
 import { oxlintBin } from "./lint-config.ts";
-import { commandDocs, finding, guidance, type Finding } from "./reporter.ts";
 import { SUPPRESSIONS, parseSuppressions } from "./suppressions.ts";
 import { commandOutput, invoke } from "./verify-process.ts";
 
-interface Diagnostic {
+interface OxlintDiagnostic {
   code?: string;
   message: string;
   help?: string;
@@ -17,65 +18,66 @@ interface Diagnostic {
   labels?: { span: { line: number; column: number } }[];
 }
 
-const DOCS = commandDocs("verify");
+const DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/verify.md";
 const SCRIPT = new RegExp(`\\.(?:${SCRIPT_EXTENSIONS.join("|")})$`);
 
-function lintFinding(diagnostic: Diagnostic, cwd: string): Finding {
-  const rule = diagnostic.code?.replace(/^([\w-]+)\((.+)\)$/, "$1/$2") ?? "lint/diagnostic";
+function lintDiagnostic(diagnostic: OxlintDiagnostic, cwd: string): Diagnostic {
+  const rule = diagnostic.code?.replace(/^([\w-]+)\((.+)\)$/, "$1/$2");
   const file = diagnostic.filename
     ? path.relative(cwd, path.resolve(cwd, diagnostic.filename)).split(path.sep).join("/")
-    : null;
+    : "";
   const span = diagnostic.labels?.[0]?.span;
-  const parts = guidance(diagnostic.message);
+  const [, message, fix, exemption, docs] =
+    /^Violation: (.*?) Fix: (.*?) Exemption: (.*?) Docs: (\S+)$/s.exec(diagnostic.message) ?? [];
   const stale = diagnostic.help?.includes("--prune-suppressions");
-  return finding({
-    ruleId: rule,
+  const item: Diagnostic = {
+    kind: "lint",
     file,
-    line: span && span.line > 0 ? span.line : null,
-    column: span && span.column > 0 ? span.column : null,
-    message: parts.get("Violation") ?? diagnostic.message,
+    message: message ?? diagnostic.message,
     fix:
-      parts.get("Fix") ??
+      fix ??
       (stale
         ? "Run oxlint --prune-suppressions and review the removed entries."
         : diagnostic.help && !diagnostic.help.includes("--suppress-all")
           ? diagnostic.help
           : "Fix the reported code or configuration and rerun od-harness verify."),
-    exemption: parts.get("Exemption") ?? "Review legitimate overrides with the repository owner.",
-    docs:
-      parts.get("Docs") ??
-      (rule.startsWith("od/") ? docsUrl(rule.slice(3)) : (diagnostic.url ?? DOCS)),
-  });
+    exemption: exemption ?? "Review legitimate overrides with the repository owner.",
+    docs: docs ?? (rule?.startsWith("od/") ? docsUrl(rule.slice(3)) : (diagnostic.url ?? DOCS)),
+  };
+  if (rule) item.rule = rule;
+  if (span && span.line > 0) item.line = span.line;
+  if (span && span.column > 0) item.column = span.column;
+  return item;
 }
 
-function addedFindings(cwd: string, base: string, findings: Finding[]): Finding[] {
+function markChangedLines(cwd: string, base: string, diagnostics: Diagnostic[]): Diagnostic[] {
   const diff = changedLines(cwd, base, scriptPathspecs(SCRIPT_EXTENSIONS));
   const suppressions = path.join(cwd, SUPPRESSIONS);
   const baseline = existsSync(suppressions)
     ? parseSuppressions(readFileSync(suppressions, "utf8"), SUPPRESSIONS)
     : {};
-  const byRule = new Map<string, { frozen: number; added: Finding[]; other: Finding[] }>();
-  const result: Finding[] = [];
-  for (const item of findings) {
+  const byRule = new Map<string, { frozen: number; added: Diagnostic[]; other: Diagnostic[] }>();
+  const result: Diagnostic[] = [];
+  for (const item of diagnostics) {
     if (!item.file) {
       result.push(item);
       continue;
     }
     const line = item.line;
     const ranges = diff.get(item.file);
-    item.isNew =
-      line === null ? null : (ranges ?? []).some(([start, end]) => start <= line && line <= end);
+    if (line !== undefined) {
+      item.isNew = (ranges ?? []).some(([start, end]) => start <= line && line <= end);
+    }
     const rules = baseline[item.file];
-    const short = item.ruleId.slice(item.ruleId.indexOf("/") + 1);
+    const rule = item.rule ?? "";
+    const short = rule.slice(rule.indexOf("/") + 1);
     const frozen =
-      rules?.[item.ruleId]?.count ??
-      (item.ruleId.startsWith("od/") ? undefined : rules?.[short]?.count) ??
-      0;
+      rules?.[rule]?.count ?? (rule.startsWith("od/") ? undefined : rules?.[short]?.count) ?? 0;
     if (frozen === 0) {
       result.push(item);
       continue;
     }
-    const key = JSON.stringify([item.file, item.ruleId]);
+    const key = JSON.stringify([item.file, rule]);
     const group = byRule.get(key) ?? { frozen, added: [], other: [] };
     (item.isNew ? group.added : group.other).push(item);
     byRule.set(key, group);
@@ -89,13 +91,14 @@ function addedFindings(cwd: string, base: string, findings: Finding[]): Finding[
     result.push(...added);
     const first = other[0];
     if (first) {
-      result.push({
+      const grouped = {
         ...first,
-        line: null,
-        column: null,
-        isNew: null,
         message: `Frozen at ${frozen} violation(s), found ${total} including ${added.length} on changed lines. ${first.message}`,
-      });
+      };
+      delete grouped.line;
+      delete grouped.column;
+      delete grouped.isNew;
+      result.push(grouped);
     }
   }
   return result;
@@ -123,13 +126,14 @@ export async function lintChanged(
   base: string,
   files: string[],
   ci: boolean,
-): Promise<{ findings: Finding[]; notes: string[] }> {
+  annotate: boolean,
+): Promise<DiagnosticReport & { annotations?: string[] }> {
   const scripts = files.filter((file) => SCRIPT.test(file));
-  if (!ci && scripts.length === 0) return { findings: [], notes: [] };
+  if (!ci && scripts.length === 0) return { ok: true, diagnostics: [] };
   const bin = oxlintBin(cwd);
   if (!bin)
     throw new EnvironmentError("Install the repository dependencies to make Oxlint available.");
-  const diagnostics: Diagnostic[] = [];
+  const raw: OxlintDiagnostic[] = [];
   let failed = false;
   for (const batch of batches(ci ? [] : scripts)) {
     const args = ["--deny-warnings", "--format", "json"];
@@ -139,9 +143,9 @@ export async function lintChanged(
     }
     const output = await invoke(cwd, base, process.execPath, [bin, ...args]);
     if (output.code === 0) continue;
-    let rows: Diagnostic[];
+    let rows: OxlintDiagnostic[];
     try {
-      const report = JSON.parse(output.stdout) as { diagnostics?: Diagnostic[] };
+      const report = JSON.parse(output.stdout) as { diagnostics?: OxlintDiagnostic[] };
       if (!Array.isArray(report.diagnostics)) throw new TypeError("missing diagnostics");
       rows = report.diagnostics;
     } catch {
@@ -150,21 +154,49 @@ export async function lintChanged(
       );
     }
     failed = true;
-    diagnostics.push(...rows);
+    raw.push(...rows);
   }
-  if (!failed) return { findings: [], notes: [] };
-  const rows = diagnostics.filter(
-    (item) => !item.help?.includes("--suppress-all") || item.filename,
-  );
-  const findings = addedFindings(
+  if (!failed) return { ok: true, diagnostics: [] };
+  const rows = raw.filter((item) => !item.help?.includes("--suppress-all") || item.filename);
+  const diagnostics = markChangedLines(
     cwd,
     base,
-    (rows.length ? rows : diagnostics).map((item) => lintFinding(item, cwd)),
+    (rows.length ? rows : raw).map((item) => lintDiagnostic(item, cwd)),
   );
-  if (!findings.length) {
+  if (!diagnostics.length) {
     throw new EnvironmentError(
       "Oxlint failed without diagnostics. Run oxlint --deny-warnings to inspect the failure.",
     );
   }
-  return { findings, notes: [] };
+  const prefix = repositoryPrefix(cwd);
+  const annotations = ci && annotate ? await nativeAnnotations(cwd, base, bin, prefix) : undefined;
+  return {
+    ok: false,
+    diagnostics: diagnostics.map((item) => ({
+      ...item,
+      file: item.file ? path.posix.join(prefix, item.file) : "",
+      line: item.line ?? 1,
+    })),
+    ...(annotations ? { annotations } : {}),
+  };
+}
+
+async function nativeAnnotations(
+  cwd: string,
+  base: string,
+  bin: string,
+  prefix: string,
+): Promise<string[] | undefined> {
+  const output = await invoke(cwd, base, process.execPath, [
+    bin,
+    "--deny-warnings",
+    "--format",
+    "github",
+  ]);
+  const property = escapeAnnotationProperty(prefix);
+  const annotations = output.stdout
+    .split(/\r?\n/)
+    .filter((line) => /^::(?:error|warning|notice) (?:file|title)=/.test(line))
+    .map((line) => line.replace(/^::(?:error|warning|notice) file=/, (start) => start + property));
+  return annotations.length > 0 ? annotations : undefined;
 }
