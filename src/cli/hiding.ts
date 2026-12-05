@@ -3,7 +3,7 @@
 // comments with which knip never reports an export, and tracked files that ignore rules keep away
 // from the tools. Markers count anywhere in a line's text, as jscpd reads them; tags only in
 // comments, as the parser knip uses reads them (`scriptComments`).
-import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 import { type Comment, parseSync } from "oxc-parser";
 import { changedPaths, ignoredTrackedFiles, listFiles } from "./git.ts";
@@ -30,8 +30,21 @@ export const JSCPD_EXTENSIONS: string[] = [...SCRIPT_EXTENSIONS, "es", "es6"];
  */
 const NODE_SHEBANG = /^#![^\n]*node/;
 
-/** The first line of `file` up to `\n`, however long, when it starts with `#!`; otherwise "". */
+/**
+ * Whether `file` (relative to `cwd`) is a regular file or a symbolic link to one. statSync returns
+ * undefined when it is missing or a parent is not a directory.
+ */
+function isFile(cwd: string, file: string): boolean {
+  return statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile() ?? false;
+}
+
+/**
+ * The first line of `file` up to `\n`, however long, when it starts with `#!`; otherwise "". Also
+ * "" when `file` is not a regular file (deleted in the working tree, a submodule): jscpd cannot
+ * scan it either. Other read errors fail the command.
+ */
 function readFirstLine(cwd: string, file: string): string {
+  if (!isFile(cwd, file)) return "";
   let fd: number | undefined;
   try {
     fd = openSync(path.join(cwd, file), "r");
@@ -47,8 +60,6 @@ function readFirstLine(cwd: string, file: string): string {
       position += bytes;
     }
     return Buffer.concat(chunks).toString("utf8");
-  } catch {
-    return "";
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
@@ -89,12 +100,12 @@ export function scriptPathspecs(
 const touches = (ranges: [number, number][] | undefined, start: number, end: number): boolean =>
   (ranges ?? []).some(([from, to]) => from <= end && to >= start);
 
+/**
+ * The text of `file`, or null when it is not a regular file (deleted in the working tree, a
+ * submodule): there is nothing in it to scan. Other read errors fail the command.
+ */
 function read(cwd: string, file: string): string | null {
-  try {
-    return readFileSync(path.join(cwd, file), "utf8");
-  } catch {
-    return null;
-  }
+  return isFile(cwd, file) ? readFileSync(path.join(cwd, file), "utf8") : null;
 }
 
 /**

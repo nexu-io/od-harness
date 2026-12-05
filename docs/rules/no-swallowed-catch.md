@@ -4,13 +4,20 @@ Preset: `base`
 
 ## What it reports
 
-- An empty `catch` block. Comments, `;` and empty blocks do not count as handling.
-- A rejection handler, `.catch(handler)` or the second argument of `.then(onFulfilled, handler)`, that has an empty body or only produces a constant: a literal (`null`, `false`, `0`, `""`, `"none"`), `undefined`, `void …`, a template literal without expressions, `{}` or `[]`, or no value at all (`return;`).
+- A `catch` block that is empty or only returns a constant. Comments, `;` and empty blocks do not count as handling.
+- A rejection handler, `.catch(handler)` or the second argument of `.then(onFulfilled, handler)`, that has an empty body or only produces a constant.
+
+A constant is a value that carries nothing about the error: a literal (`null`, `false`, `0`, `""`, `"none"`), `undefined`, `void …`, a template literal without expressions, `{}` or `[]`, or no value at all (`return;`).
 
 ```ts
 try {
   await save();
 } catch {}
+try {
+  return JSON.parse(text);
+} catch {
+  return null;
+}
 const state = await readState().catch(() => null);
 const config = await load().then(parse, () => ({}));
 ```
@@ -18,7 +25,7 @@ const config = await load().then(parse, () => ({}));
 Not reported:
 
 - a `try` block that only calls cleanup functions (`close`, `cancel`, `abort`, `destroy`, `dispose`, `release`, `rm`, `unlink`, `removeItem`, …), and `.catch()` / `.then()` on such a call: `body.cancel().catch(() => {})`;
-- handlers that use the error or return a real fallback value (`.catch(() => defaultConfig)`);
+- catch blocks and handlers that use the error or return a real fallback value (`.catch(() => defaultConfig)`, `catch (e) { return toResult(e); }`);
 - a handler marked with a `// fail-open: <reason>` comment inside it, or on the line of (or just above) the `catch`.
 
 ## Why

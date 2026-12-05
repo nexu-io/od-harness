@@ -1,7 +1,7 @@
 // Baseline moves: a file or directory whose baseline entries follow it to a new path
 // (`od-harness baseline move`). `od-harness ratchet` accepts entries under a new path only when git
 // sees the rename (`movesSince` in git.ts); no declaration of a move counts.
-import { readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { UsageError } from "./git.ts";
 
@@ -13,13 +13,10 @@ import { UsageError } from "./git.ts";
 export function existsExactly(cwd: string, file: string): boolean {
   let dir = cwd;
   for (const part of file.split("/")) {
-    let names: string[];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      return false;
-    }
-    if (!names.includes(part)) return false;
+    // A parent that is missing or not a directory holds no such file; other errors (a directory
+    // that cannot be read) fail the command rather than make the old path look gone.
+    if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false;
+    if (!readdirSync(dir).includes(part)) return false;
     dir = path.join(dir, part);
   }
   return true;

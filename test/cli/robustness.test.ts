@@ -102,6 +102,20 @@ describe("od-harness size", () => {
 });
 
 describe("od-harness ratchet", () => {
+  it("exits 2 with one line when package.json is not valid JSON", () => {
+    repo.write(
+      "package.json",
+      JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.1.0" } }),
+    );
+    repo.commit();
+    repo.write("package.json", "{ devDependencies: ");
+    expectOneLine(
+      ["ratchet", "--base", "HEAD"],
+      repo.dir,
+      /^od-harness ratchet: package\.json is not valid JSON/,
+    );
+  });
+
   it("exits 2 with one line when a file in the baseline maps to null", () => {
     repo.write("src/a.ts", "export const a = 1;\n");
     repo.write(SUPPRESSIONS, json({ "src/a.ts": { "no-console": { count: 1 } } }));

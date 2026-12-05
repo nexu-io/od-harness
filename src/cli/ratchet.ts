@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
+  EnvironmentError,
   MOVE_SIMILARITY,
   UsageError,
   listFilesAt,
@@ -77,14 +78,20 @@ function readWorking(cwd: string, file: string): string | null {
   return existsSync(abs) ? readFileSync(abs, "utf8") : null;
 }
 
-function harnessVersion(packageJson: string | null): string | null {
+/**
+ * The harness version `package.json` (`origin` names it) depends on, or null. A file that is not
+ * valid JSON fails the command: read as "no harness", it would look like an adoption or an upgrade
+ * and admit what only those may.
+ */
+function harnessVersion(packageJson: string | null, origin: string): string | null {
   if (packageJson === null) return null;
+  let pkg: Record<string, Record<string, string> | undefined>;
   try {
-    const pkg = JSON.parse(packageJson) as Record<string, Record<string, string> | undefined>;
-    return pkg.devDependencies?.[HARNESS_PACKAGE] ?? pkg.dependencies?.[HARNESS_PACKAGE] ?? null;
-  } catch {
-    return null;
+    pkg = JSON.parse(packageJson) as typeof pkg;
+  } catch (error) {
+    throw new EnvironmentError(`${origin} is not valid JSON: ${String(error)}`);
   }
+  return pkg.devDependencies?.[HARNESS_PACKAGE] ?? pkg.dependencies?.[HARNESS_PACKAGE] ?? null;
 }
 
 /** The nearest pnpm-workspace.yaml from `cwd` up to the repository root, relative to `cwd`. */
@@ -125,8 +132,11 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
   const notes: string[] = [];
   if (options.mergeBase) notes.push(`comparing with ${at}`);
 
-  const harnessBefore = harnessVersion(showFile(cwd, commit, "package.json"));
-  const harnessAfter = harnessVersion(readWorking(cwd, "package.json"));
+  const harnessBefore = harnessVersion(
+    showFile(cwd, commit, "package.json"),
+    `package.json@${ref}`,
+  );
+  const harnessAfter = harnessVersion(readWorking(cwd, "package.json"), "package.json");
   // A new rule ID may enter an existing baseline only together with an owner-reviewed change that
   // enabled it: an upgrade of the harness (any new rule ID), or a change to the lint config that
   // turns that rule on (see lint-config.ts; read only when needed).

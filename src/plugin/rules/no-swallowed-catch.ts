@@ -1,7 +1,7 @@
-// od/no-swallowed-catch: errors that disappear without a trace: an empty `catch {}` block, or a
-// rejection handler that only produces a constant (`.catch(() => null)`, `.then(ok, () => false)`).
-// Cleanup calls (close, cancel, rm, …) may fail silently, and `// fail-open: <reason>` marks a
-// deliberate, explained exception.
+// od/no-swallowed-catch: errors that disappear without a trace: a `catch` block that is empty or
+// only returns a constant (`catch { return null; }`), or a rejection handler that only produces
+// one (`.catch(() => null)`, `.then(ok, () => false)`). Cleanup calls (close, cancel, rm, …) may
+// fail silently, and `// fail-open: <reason>` marks a deliberate, explained exception.
 import type { TSESTree } from "@typescript-eslint/types";
 import { docsUrl, message } from "../meta.ts";
 import type { Comment, Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
@@ -154,7 +154,8 @@ export const noSwallowedCatch: RuleModule = {
 
     return {
       CatchClause(node: TSESTree.CatchClause) {
-        if (swallows(node.body) !== "empty") return;
+        const kind = swallows(node.body);
+        if (kind === null) return;
         const tryStatement = node.parent;
         if (
           tryStatement?.type === "TryStatement" &&
@@ -166,7 +167,11 @@ export const noSwallowedCatch: RuleModule = {
           return;
         }
         if (hasFailOpen(node.body, node.loc.start.line)) return;
-        context.report({ node, messageId: "swallowed", data: { what: "this empty catch block" } });
+        const what =
+          kind === "empty"
+            ? "this empty catch block"
+            : "this catch block, which only returns a constant,";
+        context.report({ node, messageId: "swallowed", data: { what } });
       },
       CallExpression(node: TSESTree.CallExpression) {
         const found = rejectionHandler(node);

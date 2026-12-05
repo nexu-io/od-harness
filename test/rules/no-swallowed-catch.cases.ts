@@ -2,6 +2,7 @@ import { invalid, type RuleCases } from "./case-helpers.ts";
 
 const M = "swallowed";
 const block = { what: "this empty catch block" };
+const constant = { what: "this catch block, which only returns a constant," };
 const handler = { what: "this .catch() handler" };
 const then = { what: "this .then() rejection handler" };
 
@@ -18,6 +19,10 @@ export const cases: RuleCases = {
     "p.catch(() => {\n  return defaultConfig;\n});",
     "p.catch(() => {\n  // fail-open: the preview is decorative\n  return null;\n});",
     "try { a(); } catch {\n  ;\n  // fail-open: the cache is optional\n}",
+    "function f() { try { return a(); } catch (e) { return fallback(e); } }",
+    "function f() { try { return a(); } catch (e) { report(e); return null; } }",
+    "function f() {\n  try {\n    return a();\n  } catch {\n    // fail-open: the badge is optional\n    return null;\n  }\n}",
+    "function f() { try { fs.unlinkSync(p); } catch { return false; } return true; }",
     "p.then(ok, (e) => report(e));",
     "p.then(ok);",
     "p.then(() => null);",
@@ -43,6 +48,19 @@ export const cases: RuleCases = {
     }),
     invalid("try { a(); } catch { ; }", [["catch", M, block]]),
     invalid("try { a(); } catch { ;; {} }", [["catch", M, block]]),
+    invalid("function f() { try { return a(); } catch { return null; } }", [
+      ["catch", M, constant],
+    ]),
+    invalid("function f() { try { return a(); } catch (e) { return; } }", [["catch", M, constant]]),
+    invalid("function f() { try { return a(); } catch { ; return false; } }", [
+      ["catch", M, constant],
+    ]),
+    invalid("function f() { try { return a(); } catch { return 0; } }", [["catch", M, constant]]),
+    invalid("function f() { try { return a(); } catch { return ''; } }", [["catch", M, constant]]),
+    invalid("function f() { try { return a(); } catch { return -1; } }", [["catch", M, constant]]),
+    invalid("function f() { try { return a(); } catch { return `none`; } }", [
+      ["catch", M, constant],
+    ]),
     invalid("p.catch(() => 0);", [["() =>", M, handler]]),
     invalid("p.catch(() => '');", [["() =>", M, handler]]),
     invalid("p.catch(() => {\n  return `none`;\n});", [["() =>", M, handler]]),
