@@ -8,6 +8,7 @@ import {
   compileRegExp,
   definitionOf,
   findVariable,
+  isSimpleDeclarator,
   propertyName,
   someNode,
   staticString,
@@ -17,6 +18,8 @@ import {
 const RULE = "no-locale-branch";
 const DEFAULT_ALIAS_PATTERN = "^is(Zh|Chinese|Cn|CN|En|English)$";
 const PREDICATE_METHODS = new Set(["startsWith", "endsWith", "includes"]);
+/** Matches whose result is a position, so they only become a test in a comparison. */
+const INDEX_METHODS = new Set(["indexOf"]);
 const EQ_OPS = new Set(["===", "!==", "==", "!="]);
 /** Names written as constants: `DEFAULT_LOCALE`, and enum-like objects such as `Locale.ZhCN`. */
 const CONSTANT_NAME = /^[A-Z][A-Z0-9_]*$/;
@@ -25,6 +28,24 @@ const TYPE_NAME = /^[A-Z]/;
 interface Options {
   trackAliases?: boolean;
   aliasPattern?: string;
+}
+
+type MethodCall = TSESTree.CallExpression & { callee: TSESTree.MemberExpression };
+
+/** A call written `x.method(…)` of one of `methods`. */
+function isCallOf(node: Node, methods: ReadonlySet<string>): node is MethodCall {
+  return (
+    node.type === "CallExpression" &&
+    node.callee.type === "MemberExpression" &&
+    !node.callee.computed &&
+    node.callee.property.type === "Identifier" &&
+    methods.has(node.callee.property.name)
+  );
+}
+
+function isNullLiteral(input: Node): boolean {
+  const node = unwrap(input);
+  return node?.type === "Literal" && node.raw === "null";
 }
 
 function isStringish(node: Node): boolean {
@@ -104,6 +125,15 @@ export const noLocaleBranch: RuleModule = {
       return false;
     }
 
+    /** The initializer of the same-file `const` an identifier resolves to. */
+    function constInit(node: TSESTree.Identifier): Node | null {
+      const def = findVariable(context, node, node.name)?.defs[0];
+      if (!def || !isSimpleDeclarator(def.node)) return null;
+      const declaration = def.node.parent;
+      if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") return null;
+      return def.node.init;
+    }
+
     /**
      * A fixed value to compare the locale with: a literal, a static template, a constant name
      * (`DEFAULT_LOCALE`, `Locale.ZhCN`), an imported binding or member on one (`zhCN`,
@@ -123,15 +153,50 @@ export const noLocaleBranch: RuleModule = {
         );
       }
       if (node.type !== "Identifier") return false;
-      if (CONSTANT_NAME.test(node.name)) return true;
-      const def = findVariable(context, node, node.name)?.defs[0];
-      if (def?.node.type !== "VariableDeclarator") return false;
-      const declaration = def.node.parent;
-      return (
-        declaration?.type === "VariableDeclaration" &&
-        declaration.kind === "const" &&
-        staticString(def.node.init) !== null
-      );
+      return CONSTANT_NAME.test(node.name) || staticString(constInit(node)) !== null;
+    }
+
+    /**
+     * A list that can be read in this file: a string, an array of fixed values, or a same-file
+     * `const` bound to either. What an imported or computed list holds is unknown, and asking
+     * whether the locale is in one (`SUPPORTED.includes(locale)`) is validation.
+     */
+    function isWrittenList(input: Node): boolean {
+      let node = unwrap(input);
+      if (node?.type === "Identifier") node = unwrap(constInit(node));
+      if (node?.type === "ArrayExpression") {
+        return node.elements.length > 0 && node.elements.every((e) => e !== null && isFixed(e));
+      }
+      return Boolean(staticString(node));
+    }
+
+    /**
+     * `locale.startsWith("zh")` or `["zh-CN", "zh-TW"].includes(locale)` match the locale with
+     * something fixed. `supported.includes(locale)` and `locale.startsWith(prefix)` match one
+     * value with another, which picks no language.
+     */
+    function matchesFixed(call: MethodCall): boolean {
+      const receiver = call.callee.object;
+      const argument = call.arguments[0];
+      if (!argument) return false;
+      if (!mentionsLocale(receiver)) return mentionsLocale(argument) && isWrittenList(receiver);
+      return !mentionsLocale(argument) && isFixed(argument);
+    }
+
+    /**
+     * Whether comparing `input`, which mentions the locale, with `other` can ask which locale it
+     * is. `typeof locale` and `locale.length` ask what kind of value it is; `""` and `null` ask
+     * whether there is one (a call may return null for "no match": `locale.match(/^zh/)`); and
+     * `indexOf` is a match like `includes`.
+     */
+    function asksWhichLocale(input: Node, other: Node): boolean {
+      const subject = unwrap(input);
+      if (!subject) return false;
+      if (subject.type === "UnaryExpression" && subject.operator === "typeof") return false;
+      if (subject.type === "MemberExpression" && propertyName(subject) === "length") return false;
+      if (staticString(other) === "") return false;
+      if (isNullLiteral(other)) return subject.type === "CallExpression";
+      return !isCallOf(subject, INDEX_METHODS) || matchesFixed(subject);
     }
 
     /**
@@ -141,14 +206,14 @@ export const noLocaleBranch: RuleModule = {
     function comparesWithFixed(node: TSESTree.BinaryExpression): boolean {
       const left = node.left as Node;
       const leftMentions = mentionsLocale(left);
-      const rightMentions = mentionsLocale(node.right);
-      if (leftMentions === rightMentions) return false;
-      return isFixed(leftMentions ? node.right : left);
+      if (leftMentions === mentionsLocale(node.right)) return false;
+      const [subject, other] = leftMentions ? [left, node.right] : [node.right, left];
+      return isFixed(other) && asksWhichLocale(subject, other);
     }
 
     // `!`, `&&`, `||`, parentheses and TS wrappers are looked through. A bare mention such as
     // `/re/.test(locale)` does not count: only comparisons with a fixed value and
-    // startsWith/endsWith/includes.
+    // startsWith/endsWith/includes against one.
     function isLocaleTest(input: Node | null | undefined): boolean {
       const node = unwrap(input);
       if (!node) return false;
@@ -164,13 +229,7 @@ export const noLocaleBranch: RuleModule = {
       if (node.type === "BinaryExpression") {
         return EQ_OPS.has(node.operator) && comparesWithFixed(node);
       }
-      const shaped =
-        node.type === "CallExpression" &&
-        node.callee.type === "MemberExpression" &&
-        !node.callee.computed &&
-        node.callee.property.type === "Identifier" &&
-        PREDICATE_METHODS.has(node.callee.property.name);
-      return shaped && mentionsLocale(node);
+      return isCallOf(node, PREDICATE_METHODS) && matchesFixed(node);
     }
 
     const declarators: TSESTree.VariableDeclarator[] = [];
