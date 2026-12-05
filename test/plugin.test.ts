@@ -120,12 +120,22 @@ describe("presets", () => {
     expect(base.rules["react/exhaustive-deps"]).toBe("error");
   });
 
-  it("base turns the React Compiler rules off; the react-compiler preset turns exactly those on", () => {
+  it("base turns off selected React Compiler rules and the opt-in preset enables the compiler checks", () => {
     const base = readJson<{ rules: Record<string, unknown> }>("presets/rules/base.json");
-    for (const id of REACT_COMPILER_RULES) expect(base.rules[id], id).toBe("off");
+    for (const id of [
+      ...REACT_COMPILER_RULES,
+      "react/exhaustive-effect-dependencies",
+      "react/hooks",
+      "react/memo-dependencies",
+    ]) {
+      expect(base.rules[id], id).toBe("off");
+    }
+    expect(base.rules).not.toHaveProperty("react/capitalized-calls");
     expect(readJson("presets/react-compiler.json")).toEqual({
       plugins: ["react"],
-      rules: Object.fromEntries(REACT_COMPILER_RULES.map((id) => [id, "error"])),
+      rules: Object.fromEntries(
+        [...REACT_COMPILER_RULES, "react/unsupported-syntax"].map((id) => [id, "error"]),
+      ),
     });
   });
 

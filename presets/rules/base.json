@@ -25,6 +25,9 @@
     "react/use-memo": "off",
     "react/incompatible-library": "off",
     "react/static-components": "off",
+    "react/exhaustive-effect-dependencies": "off",
+    "react/hooks": "off",
+    "react/memo-dependencies": "off",
     "unicorn/no-abusive-eslint-disable": "error",
     "eslint-comments/no-restricted-disable": [
       "error",

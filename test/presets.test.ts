@@ -3,7 +3,7 @@
 // react-compiler preset. (scripts/smoke-pack.ts repeats this against the packed tarball, where
 // presets/base.json loads dist/plugin.mjs and dist/eslint-comments.mjs.)
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -214,6 +214,11 @@ export function StaticComponents() {
   return <Inner />;
 }
 
+export function UnsupportedSyntax() {
+  eval("0");
+  return <div />;
+}
+
 type Props = { agents: Agent[]; onChanged: (next: number) => void };
 
 export function PreserveManualMemoization({ agents, onChanged }: Props) {
@@ -236,13 +241,48 @@ export function PreserveManualMemoization({ agents, onChanged }: Props) {
   return <div onClick={() => accept(chat)}>{efforts.length}</div>;
 }
 `;
-const COMPILER_CODES = Object.keys(
-  (
-    JSON.parse(readFileSync(path.join(root, "presets/react-compiler.json"), "utf8")) as {
-      rules: Record<string, unknown>;
-    }
-  ).rules,
-).map((id) => id.replace(/^react\/(.+)$/, "react($1)"));
+const COMPILER_CODES = [
+  "react(refs)",
+  "react(set-state-in-effect)",
+  "react(immutability)",
+  "react(preserve-manual-memoization)",
+  "react(purity)",
+  "react(use-memo)",
+  "react(incompatible-library)",
+  "react(static-components)",
+  "react(unsupported-syntax)",
+];
+
+const SUSPICIOUS_FILE = "studio/src/compiler/Suspicious.tsx";
+const SUSPICIOUS_SOURCE = `import { useEffect, useMemo } from "react";
+import Child from "./Child";
+
+export function EffectDependencies({ value, trigger }: { value: number; trigger: boolean }) {
+  useEffect(() => {
+    console.log(value);
+  }, [value, trigger]);
+  return null;
+}
+
+export function useConditional(condition: boolean) {
+  if (condition) useEffect(() => {}, []);
+}
+
+export function MemoDependencies({ value, trigger }: { value: number; trigger: boolean }) {
+  const doubled = useMemo(() => value * 2, [value, trigger]);
+  return <div>{doubled}</div>;
+}
+
+export function DirectComponentCall() {
+  return <>{Child()}</>;
+}
+`;
+const SUSPICIOUS_CODES = [
+  "react(capitalized-calls)",
+  "react(exhaustive-effect-dependencies)",
+  "react(hooks)",
+  "react(memo-dependencies)",
+];
 
 // The 8 bypasses found against a consumer that extends only presets/rules/base.json (B18, B19,
 // C05, D07-D10, E04), plus a glued `--` description on a native protected rule.
@@ -397,7 +437,9 @@ interface Diagnostic {
 let dir = "";
 let diagnostics: Diagnostic[] = [];
 let exitCode = 0;
-let compilerCodes: string[] = [];
+let compilerDiagnostics: Diagnostic[] = [];
+let suspiciousCodes: string[] = [];
+let baseSuspiciousCodes: string[] = [];
 let warnRun = { status: 0, codes: [] as string[] };
 const bypassRuns = new Map<string, { status: number; diagnostics: Diagnostic[] }>();
 const malformedRuns = new Map<string, { status: number; diagnostics: Diagnostic[] }>();
@@ -422,6 +464,7 @@ beforeAll(() => {
   }
   mkdirSync(path.join(dir, path.dirname(COMPILER_FILE)), { recursive: true });
   writeFileSync(path.join(dir, COMPILER_FILE), COMPILER_SOURCE);
+  writeFileSync(path.join(dir, SUSPICIOUS_FILE), SUSPICIOUS_SOURCE);
   mkdirSync(path.join(dir, "studio/src/disable"), { recursive: true });
   for (const c of DISABLE_CASES) writeFileSync(path.join(dir, c.file), c.text);
   mkdirSync(path.join(dir, path.dirname(WARN_FILE)), { recursive: true });
@@ -432,15 +475,22 @@ beforeAll(() => {
   }
   const rel = (p: string): string => path.relative(dir, path.join(root, p));
   // A consumer extending only the base preset (no platform-boundary or product presets).
+  const baseConfig = {
+    extends: [rel("presets/rules/base.json")],
+    jsPlugins: [
+      { name: "od", specifier: path.join(root, "src/plugin/index.ts") },
+      { name: "eslint-comments", specifier: path.join(root, "src/eslint-comments/index.ts") },
+    ],
+  };
+  writeFileSync(path.join(dir, "base.oxlintrc.json"), JSON.stringify(baseConfig));
+  const categories = { suspicious: "error" };
   writeFileSync(
-    path.join(dir, "base.oxlintrc.json"),
-    JSON.stringify({
-      extends: [rel("presets/rules/base.json")],
-      jsPlugins: [
-        { name: "od", specifier: path.join(root, "src/plugin/index.ts") },
-        { name: "eslint-comments", specifier: path.join(root, "src/eslint-comments/index.ts") },
-      ],
-    }),
+    path.join(dir, "suspicious.oxlintrc.json"),
+    JSON.stringify({ plugins: ["react"], categories }),
+  );
+  writeFileSync(
+    path.join(dir, "base-suspicious.oxlintrc.json"),
+    JSON.stringify({ ...baseConfig, categories }),
   );
   // The root config does not set options.reportUnusedDisableDirectives: the base rule set does.
   const config = (extra: string[]): string =>
@@ -484,9 +534,19 @@ beforeAll(() => {
   exitCode = all.status;
   diagnostics = (JSON.parse(all.stdout) as { diagnostics: Diagnostic[] }).diagnostics;
   const compiler = lint(["-c", "react-compiler.oxlintrc.json", COMPILER_FILE]);
-  compilerCodes = (JSON.parse(compiler.stdout) as { diagnostics: Diagnostic[] }).diagnostics
-    .filter((d) => d.filename === COMPILER_FILE)
-    .map((d) => d.code ?? "");
+  compilerDiagnostics = (
+    JSON.parse(compiler.stdout) as { diagnostics: Diagnostic[] }
+  ).diagnostics.filter((d) => d.filename === COMPILER_FILE);
+  const lintSuspicious = (configFile: string): string[] => {
+    const { stdout } = lint(["-c", configFile, SUSPICIOUS_FILE]);
+    return (JSON.parse(stdout) as { diagnostics: Diagnostic[] }).diagnostics
+      .filter((d) => d.filename === SUSPICIOUS_FILE)
+      .map((d) => d.code ?? "")
+      .filter((code) => SUSPICIOUS_CODES.includes(code))
+      .toSorted();
+  };
+  suspiciousCodes = lintSuspicious("suspicious.oxlintrc.json");
+  baseSuspiciousCodes = lintSuspicious("base-suspicious.oxlintrc.json");
   const warn = lint(["-c", "warn.oxlintrc.json", WARN_FILE]);
   warnRun = {
     status: warn.status,
@@ -665,16 +725,25 @@ describe("warnings", () => {
 });
 
 describe("React Compiler rules", () => {
-  it("the fixture covers every rule of the react-compiler preset", () => {
-    expect(COMPILER_CODES).toHaveLength(8);
-  });
-
   it("base, platform-boundary and product report none of them", () => {
     const codes = inFile(COMPILER_FILE).map((line) => line.split(" ").slice(1).join(" "));
     for (const code of COMPILER_CODES) expect(codes, code).not.toContain(code);
   });
 
-  it.each(COMPILER_CODES)("the react-compiler preset, extended after base, reports %s", (code) => {
-    expect(compilerCodes).toContain(code);
+  it.each(COMPILER_CODES)(
+    "the react-compiler preset, extended after base, reports %s as an error",
+    (code) => {
+      expect(compilerDiagnostics).toContainEqual(
+        expect.objectContaining({ code, severity: "error" }),
+      );
+    },
+  );
+
+  it("suspicious reports all four React Compiler rules without base", () => {
+    expect(suspiciousCodes).toEqual(SUSPICIOUS_CODES);
+  });
+
+  it("base keeps only capitalized-calls active when the consumer enables suspicious", () => {
+    expect(baseSuspiciousCodes).toEqual(["react(capitalized-calls)"]);
   });
 });
