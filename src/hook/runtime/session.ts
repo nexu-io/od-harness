@@ -370,14 +370,18 @@ export async function preInvocation(io: HookIO, input: NormalizedHookInput): Pro
 }
 
 function catalogVersion(root: string, pkg: string, name: string): string | undefined {
-  const text = readOptional(path.join(root, "pnpm-workspace.yaml"));
-  if (text === undefined) return undefined;
   try {
-    const workspace = parse(text) as {
+    const text = readOptional(path.join(root, "pnpm-workspace.yaml"));
+    if (text === undefined) return undefined;
+    const workspace = parse(text, { logLevel: "silent" }) as {
       catalog?: Record<string, unknown>;
       catalogs?: Record<string, Record<string, unknown>>;
     } | null;
-    const version = (name ? workspace?.catalogs?.[name] : workspace?.catalog)?.[pkg];
+    const catalog =
+      !name || name === "default"
+        ? (workspace?.catalog ?? workspace?.catalogs?.["default"])
+        : workspace?.catalogs?.[name];
+    const version = catalog?.[pkg];
     return typeof version === "string" ? version : undefined;
   } catch {
     // fail-open: A catalog we cannot parse provides no version to compare.

@@ -489,12 +489,19 @@ describe("wiring review regressions", () => {
     expect(hookCommand(agent, "stop").timeout).toBe(60);
   });
 
-  it("E14 blocks Stop for Claude Code after a 4.5 second check fails", () => {
-    dirtyForStop("setTimeout(() => { console.error('slow finding'); process.exitCode = 1 }, 4500)");
-    const result = invoke("cc", "stop", stop("cc"));
-    expect(decision(result)).toBe("block");
-    expect(result.output["reason"]).toContain("slow finding");
-  }, 10_000);
+  it.each(["cc", "agy"] as const)(
+    "E14 blocks Stop for %s after a 4.5 second check fails",
+    (agent) => {
+      dirtyForStop(
+        "setTimeout(() => { console.error('slow finding'); process.exitCode = 1 }, 4500)",
+        agent,
+      );
+      const result = invoke(agent, "stop", stop(agent));
+      expect(decision(result)).toBe(agent === "agy" ? "continue" : "block");
+      expect(result.output["reason"]).toContain("slow finding");
+    },
+    10_000,
+  );
 
   it("E16 allows pre-bash while Stop runs and after the Stop hook is killed", async () => {
     dirtyForStop("require('node:fs').writeFileSync('running', ''); setTimeout(() => {}, 2500)");
@@ -611,6 +618,8 @@ describe("wiring review regressions", () => {
       `catalog: { '${pkgName}': '1.0.0' }\ncatalogs:\n  preview:\n    '${pkgName}': 2.0.0\n`,
     );
     expect(invoke("cc", "session-start", session).output).toEqual({});
+    write("package.json", JSON.stringify({ devDependencies: { [pkgName]: "catalog:default" } }));
+    expect(invoke("cc", "session-start", session).output).toEqual({});
     write("package.json", JSON.stringify({ devDependencies: { [pkgName]: "catalog:preview" } }));
     expect(invoke("cc", "session-start", session).output["systemMessage"]).toContain(
       "version differs",
@@ -628,8 +637,8 @@ describe("wiring review regressions", () => {
   });
 });
 
-function dirtyForStop(script: string): void {
+function dirtyForStop(script: string, agent: AgentKind = "cc"): void {
   hooks({ stopCommand: [process.execPath, "-e", script] });
   write("src/example.ts", "export const version = 2;\n");
-  invoke("cc", "post-tool", edit("cc"));
+  invoke(agent, "post-tool", edit(agent));
 }
