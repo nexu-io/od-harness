@@ -1,6 +1,8 @@
-// The environment of the git processes od-harness starts with extra variables: the parent's
-// environment plus those. The one module in src/ that reads process.env (exempted from
-// od/no-process-env in .oxlintrc.json): od-harness declares no variables of its own.
+// The CLI reads process.env here under the env registry exemption in .oxlintrc.json.
 export function childEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   return { ...process.env, ...extra };
+}
+
+export function isGitHubActions(): boolean {
+  return process.env.GITHUB_ACTIONS === "true";
 }

@@ -9,8 +9,8 @@
 #
 # The job checks out the caller with full history, picks the package manager from the lockfile
 # (pnpm-lock.yaml → pnpm, package-lock.json → npm ci), sets up Node from .node-version, installs,
-# then runs the gates: by default `oxlint --deny-warnings`, `od-harness size` and, against the base
-# commit, `od-harness ratchet --base "$HARNESS_BASE_REF"`. `od-harness clones` (new duplicated
+# then runs the gates: by default `od-harness lint-scope`, `oxlint --deny-warnings --format github`,
+# `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"`. `od-harness clones` (new duplicated
 # code) and `od-harness unused` (new unused files, exports and dependencies) run, with the same
 # `--base`, only when the caller sets `clones: true` and `unused: true`: they are off by default
 # in v1, and a caller turns them on in the change that upgrades the harness to a version that has
@@ -18,6 +18,7 @@
 # order. Every command runs even if an earlier one failed, so one CI round shows all failures; the
 # job fails if any command failed. Turning a gate off (`lint: false`, ...) or on is a change to the
 # caller's workflow, which the owner reviews.
+# Under the README version policy, the default-on lint-scope gate ships with a new tag and v1 stays on its current revision.
 #
 # Commands see HARNESS_BASE_REF: the PR base commit, the merge-queue base, or the previous commit
 # of a push (HEAD when none exists, e.g. a new branch or workflow_dispatch).
@@ -26,8 +27,12 @@ name: harness-gates
 on:
   workflow_call:
     inputs:
+      lint-scope:
+        description: Run `od-harness lint-scope` to protect the repository's lint scope.
+        type: boolean
+        default: true
       lint:
-        description: Run `oxlint --deny-warnings` with the repository's .oxlintrc.json.
+        description: Run `oxlint --deny-warnings --format github` with the repository's .oxlintrc.json.
         type: boolean
         default: true
       size:
@@ -151,6 +156,7 @@ jobs:
       - name: Run gates
         env:
           MANAGER: ${{ steps.pm.outputs.manager }}
+          HARNESS_LINT_SCOPE: ${{ inputs.lint-scope }}
           HARNESS_LINT: ${{ inputs.lint }}
           HARNESS_SIZE: ${{ inputs.size }}
           HARNESS_RATCHET: ${{ inputs.ratchet }}
@@ -159,8 +165,33 @@ jobs:
           HARNESS_COMMANDS: ${{ inputs.commands }}
         run: |
           if [ "$MANAGER" = pnpm ]; then run_bin="pnpm exec"; else run_bin="npx --no-install"; fi
+          prefix_lint_annotations() {
+            local line
+            while IFS= read -r line || [ -n "$line" ]; do
+              if [[ "$line" =~ ^(::(error|warning|notice)\ file=)(.*)$ ]]; then
+                printf '%s%s%s\n' "${BASH_REMATCH[1]}" "$HARNESS_LINT_PREFIX" "${BASH_REMATCH[3]}"
+              else
+                printf '%s\n' "$line"
+              fi
+            done
+          }
           commands=()
-          if [ "$HARNESS_LINT" = true ]; then commands+=("$run_bin oxlint --deny-warnings"); fi
+          if [ "$HARNESS_LINT_SCOPE" = true ]; then commands+=("$run_bin od-harness lint-scope"); fi
+          if [ "$HARNESS_LINT" = true ]; then
+            lint_command="$run_bin oxlint --deny-warnings --format github"
+            # Oxlint paths are relative to working-directory; GitHub expects workspace paths.
+            lint_prefix="$(git rev-parse --show-prefix)"
+            if [ -n "$lint_prefix" ]; then
+              lint_prefix="${lint_prefix//%/%25}"
+              lint_prefix="${lint_prefix//$'\r'/%0D}"
+              lint_prefix="${lint_prefix//$'\n'/%0A}"
+              lint_prefix="${lint_prefix//:/%3A}"
+              export HARNESS_LINT_PREFIX="${lint_prefix//,/%2C}"
+              export -f prefix_lint_annotations
+              lint_command+=" | prefix_lint_annotations"
+            fi
+            commands+=("$lint_command")
+          fi
           if [ "$HARNESS_SIZE" = true ]; then commands+=("$run_bin od-harness size"); fi
           if [ "$HARNESS_RATCHET" = true ]; then
             commands+=("$run_bin od-harness ratchet --base \"\$HARNESS_BASE_REF\"")

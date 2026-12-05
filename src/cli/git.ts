@@ -57,6 +57,10 @@ export function requireWorkTree(cwd: string): void {
   }
 }
 
+export function repositoryRoot(cwd: string): string {
+  return git(cwd, ["rev-parse", "--show-toplevel"]).replace(/\r?\n$/, "");
+}
+
 /**
  * Tracked files plus untracked files that are not ignored, relative to `cwd` with forward
  * slashes, limited to `pathspecs` when given.

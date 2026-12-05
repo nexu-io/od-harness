@@ -45,8 +45,8 @@ describe("gates.yml", () => {
     expect(inputs["fetch-depth"]?.default).toBe(0);
   });
 
-  it("runs lint, size and ratchet by default, clones and unused only when turned on; commands are optional extras", () => {
-    for (const gate of ["lint", "size", "ratchet"]) {
+  it("runs lint-scope, lint, size and ratchet by default, with clones and unused opt-in", () => {
+    for (const gate of ["lint-scope", "lint", "size", "ratchet"]) {
       expect(inputs[gate], gate).toMatchObject({ type: "boolean", default: true });
     }
     // Off in v1: callers turn them on when they upgrade; on by default is for v2.
@@ -89,16 +89,24 @@ describe("gates.yml gate script", () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   // Stub package managers as exported bash functions (they win over PATH, so the real pnpm never
   // runs): log the command line, fail when it contains the word in $FAIL.
-  const STUBS = `stub() { echo "$*" >> "$LOG"; case " $* " in *" $FAIL "*) return 3;; esac; }
+  const STUBS = `stub() {
+  echo "$*" >> "$LOG"
+  case " $* " in *" oxlint "*) echo "::error file=index.ts,line=2::Lint failure";; esac
+  case " $* " in *" $FAIL "*) return 3;; esac
+}
 pnpm() { stub pnpm "$@"; }
 npx() { stub npx "$@"; }
 export -f stub pnpm npx
 `;
 
-  function runGates(env: Record<string, string>): {
+  function runGates(
+    env: Record<string, string>,
+    cwd = root,
+  ): {
     status: number;
     log: string[];
     summary: string;
+    output: string;
   } {
     const id = String(Math.random()).slice(2);
     const log = path.join(dir, `log-${id}`);
@@ -106,6 +114,7 @@ export -f stub pnpm npx
     writeFileSync(log, "");
     writeFileSync(summary, "");
     const result = spawnSync("bash", ["-e", "-c", `${STUBS}${script}`], {
+      cwd,
       encoding: "utf8",
       env: {
         PATH: "/usr/bin:/bin",
@@ -114,6 +123,7 @@ export -f stub pnpm npx
         GITHUB_STEP_SUMMARY: summary,
         HARNESS_BASE_REF: "abc123",
         MANAGER: "pnpm",
+        HARNESS_LINT_SCOPE: "true",
         HARNESS_LINT: "true",
         HARNESS_SIZE: "true",
         HARNESS_RATCHET: "true",
@@ -127,14 +137,16 @@ export -f stub pnpm npx
       status: result.status ?? 1,
       log: readFileSync(log, "utf8").trim().split("\n").filter(Boolean),
       summary: readFileSync(summary, "utf8"),
+      output: result.stdout,
     };
   }
 
-  it("runs the five gates through pnpm exec, then the extra commands", () => {
+  it("runs the six gates through pnpm exec, then the extra commands", () => {
     const result = runGates({ HARNESS_COMMANDS: "# comment\n\n  pnpm test\n" });
     expect(result.status).toBe(0);
     expect(result.log).toEqual([
-      "pnpm exec oxlint --deny-warnings",
+      "pnpm exec od-harness lint-scope",
+      "pnpm exec oxlint --deny-warnings --format github",
       "pnpm exec od-harness size",
       "pnpm exec od-harness ratchet --base abc123",
       "pnpm exec od-harness clones --base abc123",
@@ -147,26 +159,35 @@ export -f stub pnpm npx
   it("uses npx --no-install for npm and skips gates that are turned off", () => {
     const result = runGates({
       MANAGER: "npm",
-      HARNESS_LINT: "false",
+      HARNESS_LINT_SCOPE: "false",
       HARNESS_SIZE: "false",
       HARNESS_CLONES: "false",
     });
     expect(result.log).toEqual([
+      "npx --no-install oxlint --deny-warnings --format github",
       "npx --no-install od-harness ratchet --base abc123",
       "npx --no-install od-harness unused --base abc123",
     ]);
   });
 
   it("keeps going after a failure and fails the job, listing every failed command", () => {
-    const result = runGates({ FAIL: "size", HARNESS_COMMANDS: "pnpm test" });
+    const result = runGates({ FAIL: "lint-scope", HARNESS_COMMANDS: "pnpm test" });
     expect(result.status).not.toBe(0);
-    expect(result.log).toHaveLength(6);
-    expect(result.summary).toContain("- `pnpm exec od-harness size`");
+    expect(result.log).toHaveLength(7);
+    expect(result.summary).toContain("- `pnpm exec od-harness lint-scope`");
     expect(result.summary).not.toContain("ratchet");
+  });
+
+  it("annotates repository-relative paths and preserves lint failures from a working directory", () => {
+    const result = runGates({ FAIL: "oxlint" }, path.join(root, "test"));
+    expect(result.output).toContain("::error file=test/index.ts,line=2::Lint failure");
+    expect(result.status).toBe(1);
+    expect(result.log).toContain("pnpm exec od-harness size");
   });
 
   it("fails when nothing is left to run", () => {
     const result = runGates({
+      HARNESS_LINT_SCOPE: "false",
       HARNESS_LINT: "false",
       HARNESS_SIZE: "false",
       HARNESS_RATCHET: "false",
@@ -199,8 +220,15 @@ describe("ci.yml", () => {
     };
     const gate = ci.jobs["harness-gates"];
     expect(gate?.uses).toBe("./.github/workflows/gates.yml");
-    expect(gate?.with).toMatchObject({ size: false, ratchet: false, clones: false, unused: false });
+    expect(gate?.with).toMatchObject({
+      "lint-scope": false,
+      size: false,
+      ratchet: false,
+      clones: false,
+      unused: false,
+    });
     expect(gate?.with.commands).toContain("pnpm check");
+    expect(gate?.with.commands).toContain("node dist/cli.mjs lint-scope");
     for (const command of ["ratchet", "clones", "unused"]) {
       expect(gate?.with.commands).toContain(
         `node dist/cli.mjs ${command} --base "$HARNESS_BASE_REF"`,

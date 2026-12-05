@@ -9,7 +9,7 @@ Machine-checked rules for OpenDesign repositories (od-platform, openmotion, open
 
 - **`od/*` lint rules** written in ESLint plugin format and run by [Oxlint](https://oxc.rs/docs/guide/usage/linter) through `jsPlugins` ([decision record](docs/decisions/0001-oxlint.md));
 - **presets** (`base`, `platform-boundary`, `product`, and the opt-in `react-compiler`) that a repository extends from its `.oxlintrc.json`;
-- **`od-harness` CLI**: a file size budget (`size`), a baseline ratchet (`ratchet`), incremental duplication and unused-code checks (`clones` with jscpd, `unused` with knip), and `baseline move` for files that move;
+- **`od-harness` CLI**: a lint scope check (`lint-scope`), a file size budget (`size`), a baseline ratchet (`ratchet`), incremental duplication and unused-code checks (`clones` with jscpd, `unused` with knip), and `baseline move` for files that move;
 - **a reusable `harness-gates` workflow** (`.github/workflows/gates.yml`) that runs a repository's gate commands in CI.
 
 Existing debt is frozen in baselines (`oxlint-suppressions.json`, `.harness/size-baseline.json`); new violations fail, and the baselines may only shrink. Duplicated code and unused files, exports and dependencies need no baseline: `clones` and `unused` compare a change with its base commit and fail on what it adds. Error messages are written for coding agents: what was violated, the correct way, and the legitimate exemption, plus a link to the rule's page.
@@ -68,6 +68,7 @@ Oxlint resolves `extends` as file paths, so the `./node_modules/…` prefix is r
 ## CLI
 
 ```text
+od-harness lint-scope                reject alternate lint configs and ignored tracked files
 od-harness size [--update | --init]   file size budget (800 lines; tests and CSS 1,500)
 od-harness ratchet --base <ref>       baselines may only shrink relative to <ref>
                  --merge-base <ref>   … relative to `git merge-base HEAD <ref>` (local runs)
@@ -77,7 +78,7 @@ od-harness baseline move <from> <to>  move baseline entries along with moved fil
 od-harness --version                  print the version
 ```
 
-See [docs/size.md](docs/size.md), [docs/ratchet.md](docs/ratchet.md), [docs/clones.md](docs/clones.md), [docs/unused.md](docs/unused.md) and [docs/baseline-move.md](docs/baseline-move.md).
+See the [lint scope policy](docs/adopting.md#lint-scope) and the command guides for [size](docs/size.md), [ratchet](docs/ratchet.md), [clones](docs/clones.md), [unused](docs/unused.md) and [baseline move](docs/baseline-move.md).
 
 ## CI
 
@@ -89,7 +90,9 @@ jobs:
       commands: pnpm test # optional: extra commands after the gates
 ```
 
-The workflow picks pnpm or npm from the lockfile, sets up Node from `.node-version`, installs with the frozen lockfile and runs the gates itself: `oxlint --deny-warnings`, `od-harness size`, then `od-harness ratchet`, `clones` and `unused` with `--base "$HARNESS_BASE_REF"` (through `pnpm exec` or `npx --no-install`), then each line of `commands`, reporting every failure. Each gate is a boolean input: `lint`, `size` and `ratchet` default to on; `clones` and `unused` are off by default in `v1`, and a caller turns them on (`clones: true`, `unused: true`) in the change that upgrades the harness to a version that has them. Full walkthrough: [docs/adopting.md](docs/adopting.md).
+The workflow picks pnpm or npm from the lockfile, sets up Node from `.node-version` and installs with the frozen lockfile. It runs `od-harness lint-scope`, `oxlint --deny-warnings --format github`, `od-harness size`, then `od-harness ratchet`, `clones` and `unused` with `--base "$HARNESS_BASE_REF"`. It uses `pnpm exec` or `npx --no-install`, then runs each line of `commands` and reports every failure. Oxlint and lint-scope annotate offending files on GitHub pull requests.
+
+In workflow revisions with the lint scope gate, `lint-scope` defaults to `true` and can be disabled independently with `lint-scope: false`. `lint`, `size` and `ratchet` also default to `true`. `clones` and `unused` are opt-in in `v1`. Adopting lint-scope requires a package version that provides the command and a matching workflow ref. [Adoption guide](docs/adopting.md#5-call-the-gate-in-ci)
 
 This repository's own workflows are linted by `.github/workflows/workflow-lint.yml` (actionlint with shellcheck, and zizmor; known findings are listed in `.github/zizmor.yml`), and Dependabot (`.github/dependabot.yml`) proposes updates of the pinned action SHAs once a week; the actionlint image digest and the zizmor version are updated by hand.
 
@@ -128,7 +131,7 @@ pnpm hit-compare <snapshot-dir>...  # ESLint vs Oxlint hits on real code (after 
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `src/plugin/`             | the `od` plugin: one file per rule in `rules/`, shared helpers in `utils/`                                                  |
 | `src/eslint-comments/`    | the eslint-comments plugin as the presets load it (bundled into dist): upstream rules with the Oxlint fixes of `wrapper.ts` |
-| `src/cli/`                | `od-harness size`, `ratchet`, `clones`, `unused` and `baseline move`                                                        |
+| `src/cli/`                | `od-harness lint-scope`, `size`, `ratchet`, `clones`, `unused` and `baseline move`                                          |
 | `presets/`                | consumer presets; `presets/rules/` holds the rule sets without the plugin binding                                           |
 | `test/`                   | RuleTester cases (`test/rules/*.cases.ts`), Oxlint conformance, CLI, presets, workflow tests                                |
 | `docs/`                   | rule pages, adoption guide, decision records; upstream issue drafts (`docs/upstream/`, not packed)                          |

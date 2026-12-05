@@ -76,6 +76,18 @@ Add scripts:
 
 The scripts also tell knip that `oxlint` and `@opendesignai/harness` are in use, so `od-harness unused` does not report the two new devDependencies in the adoption change.
 
+### Lint scope
+
+Run `pnpm exec od-harness lint-scope` or `npx --no-install od-harness lint-scope` with a harness version that provides the command. It checks the entire Git working tree and allows only the repository-root `.oxlintrc.json`, even when invoked from a package directory.
+
+- Keep the Oxlint configuration in the root `.oxlintrc.json`. Remove other `.oxlintrc*` and `oxlint.config.*` files and move needed settings into the root file.
+- Remove `.eslintignore` files. Ask the repository owner to review a scoped `overrides` or `ignorePatterns` entry in the root `.oxlintrc.json` for any justified exception. Document the reason in the repository's harness documentation.
+- Keep tracked files out of Git ignore rules. The gate uses `git ls-files -ci --exclude-standard`, which includes `.gitignore`, `.git/info/exclude` and global Git excludes. Run `git check-ignore -v --no-index -- <path>` to find the rule. Narrow its pattern, or untrack an artifact that should only be generated locally or in CI. If Oxlint needs to skip a file that stays tracked, remove its Git ignore match and ask the repository owner to review an `ignorePatterns` entry in the root configuration. Document the reason.
+
+The gate checks tracked lint configuration files and untracked ones that Git does not ignore. Ignored untracked files such as dependency installs and build artifacts are allowed.
+
+With a non-root `working-directory` in `gates.yml`, keep `.oxlintrc.json` at the repository root and keep the baselines in the working directory. The built-in `ratchet` step looks for the lint configuration relative to the working directory and has no input for `--lint-config`. If `ratchet` needs to recognize rule changes in the root config, set `ratchet: false` and run it in `commands` with the path to the root config relative to the working directory. For example, with `working-directory: packages/web`, use `pnpm exec od-harness ratchet --base "$HARNESS_BASE_REF" --lint-config ../../.oxlintrc.json` (or use `npx --no-install` for npm). Have the repository owner review the workflow change.
+
 ## 3. Clean up what cannot be baselined
 
 Unused disable directives are reported as errors but cannot go into `oxlint-suppressions.json` (opengame had 44, openmotion 43). Run `oxlint --fix` (removes some) and delete the remaining reported comments by hand. This includes disable comments for rules the presets turn off, such as `oxlint-disable-line react/refs` without the `react-compiler` preset (3 in each of the two).
@@ -202,12 +214,13 @@ jobs:
 Set `clones: true` and `unused: true` in the change that adopts or upgrades to a version of `@opendesignai/harness` that has these gates, together with the configuration of step 3a.
 
 - The workflow picks pnpm (`pnpm-lock.yaml`) or `npm ci` (`package-lock.json`), sets up Node from `.node-version` and checks out the full history so `ratchet` can read the base commit.
-- It runs the gates that are on, in this order: `oxlint --deny-warnings`, `od-harness size`, then `od-harness ratchet`, `od-harness clones` and `od-harness unused`, each with `--base "$HARNESS_BASE_REF"`, through `pnpm exec` or `npx --no-install`. Then it runs each line of `commands` (for example `pnpm test`, or `npm test` with npm). Every command runs even after a failure, and the job fails if any failed. The install step comes first, so knip can load the repository's tool configurations.
+- Workflow revisions with lint-scope run `od-harness lint-scope` before `oxlint --deny-warnings --format github`. Both produce file annotations on GitHub pull requests. The workflow then runs `od-harness size` and runs `ratchet`, `clones` and `unused` with `--base "$HARNESS_BASE_REF"`. It runs enabled gates through `pnpm exec` or `npx --no-install`, then runs each line of `commands`. Every command runs even after a failure, and the job fails if any failed.
 - `HARNESS_BASE_REF` is the PR base, the merge-queue base, or the previous commit on push.
-- Inputs: `lint`, `size` and `ratchet` (booleans, default `true`); `clones` and `unused` (booleans, default `false` in `v1`, turned on as above; turning them on by default takes a new tag, `v2`); `commands` (default empty), `working-directory`, `node-version-file`, `fetch-depth` (keep `0`: `ratchet`, `clones` and `unused` read the base commit, and fail with exit code 2 when it is missing), `timeout-minutes`, `runs-on`. Turning a gate on or off is a change to this workflow file and goes through owner review.
-- Do not repeat `pnpm lint` or any `od-harness` gate in `commands`: the gates already run them, from one definition in od-harness.
+- `lint`, `size` and `ratchet` default to `true`. `clones` and `unused` default to `false` in `v1`. In revisions with lint-scope, `lint-scope` defaults to `true` and can be disabled independently with `lint-scope: false`. Turning a gate on or off goes through owner review.
+- Other inputs are `commands` (default empty), `working-directory`, `node-version-file`, `fetch-depth`, `timeout-minutes` and `runs-on`. For a non-root working directory, see [Lint scope](#lint-scope) for the root configuration and `ratchet` setup. Keep `fetch-depth` at `0` so `ratchet`, `clones` and `unused` can read the base commit. They exit with code 2 when it is missing.
+- Use `commands` for checks that the enabled gates do not already run.
 - Make the check `harness-gates / harness-gates` required in the branch ruleset.
-- Reference the workflow by the git tag `v1` (`gates.yml@v1`), as above.
+- Reference the workflow by the git tag `v1` (`gates.yml@v1`), as above. To adopt lint-scope, upgrade to a package version and workflow ref that both include it. The workflow versioning policy keeps new default-on gates out of `v1`.
 
 ## Day to day
 
