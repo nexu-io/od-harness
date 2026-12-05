@@ -5,6 +5,7 @@
 #     harness-gates:
 #       uses: nexu-io/od-harness/.github/workflows/gates.yml@v1
 #       with:
+#         use-verify: true        # optional: requires harness 0.3.0-alpha.0 or newer
 #         commands: pnpm test        # optional: extra commands after the gates
 #
 # The job checks out the caller with full history, picks the package manager from the lockfile
@@ -19,6 +20,9 @@
 # job fails if any command failed. Turning a gate off (`lint: false`, ...) or on is a change to the
 # caller's workflow, which the owner reviews.
 # Under the README version policy, the default-on lint-scope gate ships with a new tag and v1 stays on its current revision.
+#
+# Set use-verify: true to run `od-harness verify --ci --base "$HARNESS_BASE_REF"` with
+# .harness/config.json, followed by commands. Individual gate inputs are ignored in this mode.
 #
 # Commands see HARNESS_BASE_REF: the PR base commit, the merge-queue base, or the previous commit
 # of a push (HEAD when none exists, e.g. a new branch or workflow_dispatch).
@@ -49,6 +53,10 @@ on:
         default: false
       unused:
         description: Run `od-harness unused --base "$HARNESS_BASE_REF"` (no new unused files, exports or dependencies, knip). Off by default in v1; the caller turns it on.
+        type: boolean
+        default: false
+      use-verify:
+        description: Run `od-harness verify --ci` with .harness/config.json in place of the individual gates. Requires harness 0.3.0-alpha.0 or newer.
         type: boolean
         default: false
       commands:
@@ -156,6 +164,7 @@ jobs:
       - name: Run gates
         env:
           MANAGER: ${{ steps.pm.outputs.manager }}
+          HARNESS_USE_VERIFY: ${{ inputs.use-verify }}
           HARNESS_LINT_SCOPE: ${{ inputs.lint-scope }}
           HARNESS_LINT: ${{ inputs.lint }}
           HARNESS_SIZE: ${{ inputs.size }}
@@ -176,31 +185,56 @@ jobs:
             done
           }
           commands=()
-          if [ "$HARNESS_LINT_SCOPE" = true ]; then commands+=("$run_bin od-harness lint-scope"); fi
-          if [ "$HARNESS_LINT" = true ]; then
-            lint_command="$run_bin oxlint --deny-warnings --format github"
-            # Oxlint paths are relative to working-directory; GitHub expects workspace paths.
-            lint_prefix="$(git rev-parse --show-prefix)"
-            if [ -n "$lint_prefix" ]; then
-              lint_prefix="${lint_prefix//%/%25}"
-              lint_prefix="${lint_prefix//$'\r'/%0D}"
-              lint_prefix="${lint_prefix//$'\n'/%0A}"
-              lint_prefix="${lint_prefix//:/%3A}"
-              export HARNESS_LINT_PREFIX="${lint_prefix//,/%2C}"
-              export -f prefix_lint_annotations
-              lint_command+=" | prefix_lint_annotations"
+          if [ "$HARNESS_USE_VERIFY" = true ]; then
+            if ! version=$(bash -eo pipefail -c "$run_bin od-harness --version") || ! node -e '
+              const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(process.argv[1]);
+              if (!match) process.exit(1);
+              const [major, minor, patch] = match.slice(1, 4).map(Number);
+              const prerelease = match[4]?.split(".") ?? [];
+              if (prerelease.some((part) => /^0\d+$/.test(part))) process.exit(1);
+              const [label, next] = prerelease;
+              const meetsPrerelease = !label || (/[a-zA-Z-]/.test(label) && (label > "alpha" || (label === "alpha" && next !== undefined)));
+              const supported = major > 0 || minor > 3 || (minor === 3 && (patch > 0 || meetsPrerelease));
+              process.exit(supported ? 0 : 1);
+            ' -- "$version"; then
+              echo "::error title=harness-gates::use-verify requires @opendesignai/harness 0.3.0-alpha.0 or newer. Upgrade the pinned dependency and lockfile, or set use-verify to false."
+              exit 1
             fi
-            commands+=("$lint_command")
-          fi
-          if [ "$HARNESS_SIZE" = true ]; then commands+=("$run_bin od-harness size"); fi
-          if [ "$HARNESS_RATCHET" = true ]; then
-            commands+=("$run_bin od-harness ratchet --base \"\$HARNESS_BASE_REF\"")
-          fi
-          if [ "$HARNESS_CLONES" = true ]; then
-            commands+=("$run_bin od-harness clones --base \"\$HARNESS_BASE_REF\"")
-          fi
-          if [ "$HARNESS_UNUSED" = true ]; then
-            commands+=("$run_bin od-harness unused --base \"\$HARNESS_BASE_REF\"")
+            for entry in "lint-scope:$HARNESS_LINT_SCOPE:true" "lint:$HARNESS_LINT:true" "size:$HARNESS_SIZE:true" \
+                         "ratchet:$HARNESS_RATCHET:true" "clones:$HARNESS_CLONES:false" "unused:$HARNESS_UNUSED:false"; do
+              IFS=: read -r gate value default <<< "$entry"
+              if [ "$value" != "$default" ]; then
+                echo "::warning title=harness-gates::The $gate input is ignored with use-verify. See the od-harness verify guide for check configuration."
+              fi
+            done
+            commands+=("$run_bin od-harness verify --ci --base \"\$HARNESS_BASE_REF\"")
+          else
+            if [ "$HARNESS_LINT_SCOPE" = true ]; then commands+=("$run_bin od-harness lint-scope"); fi
+            if [ "$HARNESS_LINT" = true ]; then
+              lint_command="$run_bin oxlint --deny-warnings --format github"
+              # Oxlint paths are relative to working-directory; GitHub expects workspace paths.
+              lint_prefix="$(git rev-parse --show-prefix)"
+              if [ -n "$lint_prefix" ]; then
+                lint_prefix="${lint_prefix//%/%25}"
+                lint_prefix="${lint_prefix//$'\r'/%0D}"
+                lint_prefix="${lint_prefix//$'\n'/%0A}"
+                lint_prefix="${lint_prefix//:/%3A}"
+                export HARNESS_LINT_PREFIX="${lint_prefix//,/%2C}"
+                export -f prefix_lint_annotations
+                lint_command+=" | prefix_lint_annotations"
+              fi
+              commands+=("$lint_command")
+            fi
+            if [ "$HARNESS_SIZE" = true ]; then commands+=("$run_bin od-harness size"); fi
+            if [ "$HARNESS_RATCHET" = true ]; then
+              commands+=("$run_bin od-harness ratchet --base \"\$HARNESS_BASE_REF\"")
+            fi
+            if [ "$HARNESS_CLONES" = true ]; then
+              commands+=("$run_bin od-harness clones --base \"\$HARNESS_BASE_REF\"")
+            fi
+            if [ "$HARNESS_UNUSED" = true ]; then
+              commands+=("$run_bin od-harness unused --base \"\$HARNESS_BASE_REF\"")
+            fi
           fi
           while IFS= read -r command || [ -n "$command" ]; do
             trimmed="${command#"${command%%[![:space:]]*}"}"

@@ -57,6 +57,13 @@ describe("gates.yml", () => {
     expect(inputs.commands?.required).not.toBe(true);
   });
 
+  it("opts into verify without changing the default gates", () => {
+    expect(inputs["use-verify"]).toMatchObject({ type: "boolean", default: false });
+    expect(job?.steps.find((step) => step.name === "Run gates")?.env?.HARNESS_USE_VERIFY).toBe(
+      "${{ inputs.use-verify }}",
+    );
+  });
+
   it("checks out, picks the package manager from the lockfile, sets up Node, installs, runs", () => {
     const steps = job?.steps ?? [];
     expect(steps[0]?.uses).toMatch(/^actions\/checkout@/);
@@ -93,6 +100,7 @@ describe("gates.yml gate script", () => {
   echo "$*" >> "$LOG"
   case " $* " in *" oxlint "*) echo "::error file=index.ts,line=2::Lint failure";; esac
   case " $* " in *" $FAIL "*) return 3;; esac
+  if [ "\${*: -1}" = --version ]; then printf '%s\\n' "$HARNESS_VERSION"; fi
 }
 pnpm() { stub pnpm "$@"; }
 npx() { stub npx "$@"; }
@@ -117,7 +125,7 @@ export -f stub pnpm npx
       cwd,
       encoding: "utf8",
       env: {
-        PATH: "/usr/bin:/bin",
+        PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
         LOG: log,
         FAIL: "no-such-tool",
         GITHUB_STEP_SUMMARY: summary,
@@ -130,6 +138,7 @@ export -f stub pnpm npx
         HARNESS_CLONES: "true",
         HARNESS_UNUSED: "true",
         HARNESS_COMMANDS: "",
+        HARNESS_VERSION: "0.3.0-alpha.0",
         ...env,
       },
     });
@@ -168,6 +177,82 @@ export -f stub pnpm npx
       "npx --no-install od-harness ratchet --base abc123",
       "npx --no-install od-harness unused --base abc123",
     ]);
+  });
+
+  it("runs the legacy defaults without probing the harness version", () => {
+    const result = runGates({
+      HARNESS_USE_VERIFY: "false",
+      HARNESS_CLONES: "false",
+      HARNESS_UNUSED: "false",
+      FAIL: "--version",
+      HARNESS_COMMANDS: "pnpm test",
+    });
+    expect(result.status).toBe(0);
+    expect(result.log).toEqual([
+      "pnpm exec od-harness lint-scope",
+      "pnpm exec oxlint --deny-warnings --format github",
+      "pnpm exec od-harness size",
+      "pnpm exec od-harness ratchet --base abc123",
+      "pnpm test",
+    ]);
+  });
+
+  it.each(["pnpm", "npm"])("runs verify before commands through %s", (manager) => {
+    const result = runGates({
+      MANAGER: manager,
+      HARNESS_USE_VERIFY: "true",
+      HARNESS_LINT_SCOPE: "false",
+      HARNESS_LINT: "false",
+      HARNESS_SIZE: "false",
+      HARNESS_RATCHET: "false",
+      HARNESS_BASE_REF: "a base ref",
+      HARNESS_COMMANDS: "pnpm test",
+    });
+    const exec = manager === "pnpm" ? "pnpm exec" : "npx --no-install";
+    expect(result.status).toBe(0);
+    expect(result.log).toEqual([
+      `${exec} od-harness --version`,
+      `${exec} od-harness verify --ci --base a base ref`,
+      "pnpm test",
+    ]);
+    for (const gate of ["lint-scope", "lint", "size", "ratchet", "clones", "unused"]) {
+      expect(result.output).toMatch(new RegExp(`^::warning[^\n]*The ${gate} input`, "m"));
+    }
+  });
+
+  it("skips warnings for default legacy inputs and runs commands even if verify fails", () => {
+    const result = runGates({
+      HARNESS_USE_VERIFY: "true",
+      HARNESS_CLONES: "false",
+      HARNESS_UNUSED: "false",
+      HARNESS_COMMANDS: "pnpm test",
+      FAIL: "verify",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.output).not.toContain("::warning");
+    expect(result.log.at(-1)).toBe("pnpm test");
+    expect(result.summary).toContain("verify --ci");
+  });
+
+  it.each(["0.1.0-alpha.0", "0.2.0", "0.3.0-alpha", "0.3.0-1", "garbage", ""])(
+    "reports the minimum version when preflight sees %j",
+    (version) => {
+      const result = runGates({
+        HARNESS_USE_VERIFY: "true",
+        HARNESS_VERSION: version,
+        HARNESS_COMMANDS: "pnpm test",
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.output).toMatch(/::error.*0\.3\.0-alpha\.0/);
+      expect(result.log).toEqual(["pnpm exec od-harness --version"]);
+    },
+  );
+
+  it("reports the minimum version if the harness cannot print its version", () => {
+    const result = runGates({ HARNESS_USE_VERIFY: "true", FAIL: "--version" });
+    expect(result.status).not.toBe(0);
+    expect(result.output).toMatch(/::error.*0\.3\.0-alpha\.0/);
+    expect(result.log).toEqual(["pnpm exec od-harness --version"]);
   });
 
   it("keeps going after a failure and fails the job, listing every failed command", () => {
