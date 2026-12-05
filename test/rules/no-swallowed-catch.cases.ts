@@ -25,6 +25,9 @@ export const cases: RuleCases = {
     "function f() { try { fs.unlinkSync(p); } catch { return false; } return true; }",
     "function f() { try { process.kill(pid, 0); return true; } catch { return false; } }",
     "async function f() { try { await access(p); return true; } catch { return false; } }",
+    "async function f() { try { await access(path.join(dir, file)); return true; } catch { return false; } }",
+    "async function f() { try { await writeFile(p, data); return true; } catch { return false; } }",
+    "function f() { try { fs.writeFileSync(p, data); return true; } catch { return false; } }",
     'function f() { try { execFileSync("which", [cmd]); return true; } catch { return false; } }',
     "function f() { try { check(); return true as const; } catch { return false as const; } }",
     "function f() { try { check?.(); return (true); } catch (e) { return (false); } }",
@@ -74,13 +77,48 @@ export const cases: RuleCases = {
       ["catch", M, constant],
     ]),
     invalid(
-      "async function f() { try { await writeFile(p, data); return true; } catch { return false; } }",
+      "async function f() { try { const payload = encode(data); await writeFile(p, payload); return true; } catch { return false; } }",
       [["catch", M, constant]],
     ),
     invalid(
-      "function f() { try { fs.writeFileSync(p, data); return true; } catch { return false; } }",
+      "function f() { try { data = encode(data); fs.writeFileSync(p, data); return true; } catch { return false; } }",
       [["catch", M, constant]],
     ),
+    invalid("function f() { try { check(x = 1); return true; } catch { return false; } }", [
+      ["catch", M, constant],
+    ]),
+    invalid(
+      "function f() { try { ((x = check) as typeof check)(); return true; } catch { return false; } }",
+      [["catch", M, constant]],
+    ),
+    invalid("function f() { try { check(x++); return true; } catch { return false; } }", [
+      ["catch", M, constant],
+    ]),
+    invalid(
+      "function f() { try { check({ count: --x }); return true; } catch { return false; } }",
+      [["catch", M, constant]],
+    ),
+    invalid(
+      "function f() { try { check(function () {}); return true; } catch { return false; } }",
+      [["catch", M, constant]],
+    ),
+    invalid(
+      "function f() { try { (() => { a(); b(); })(); return true; } catch { return false; } }",
+      [["catch", M, constant]],
+    ),
+    invalid("function f() { try { a().b(); return true; } catch { return false; } }", [
+      ["catch", M, constant],
+    ]),
+    invalid(
+      "function f() { try { new URL(s).toString(); return true; } catch { return false; } }",
+      [["catch", M, constant]],
+    ),
+    invalid("function f() { try { check(a()?.b.c()); return true; } catch { return false; } }", [
+      ["catch", M, constant],
+    ]),
+    invalid("function f() { try { a()(); return true; } catch { return false; } }", [
+      ["catch", M, constant],
+    ]),
     invalid("function f() { try { a(); b(); return true; } catch { return false; } }", [
       ["catch", M, constant],
     ]),
