@@ -102,6 +102,8 @@ console.log(JSON.stringify(config, null, 2));
 
 After type-checking, run `node lint-config.mts > .oxlintrc.json` from the repository root and commit the JSON output. Both `lint-scope` and `ratchet` expect the root `.oxlintrc.json` by default. `lint-scope` rejects files named `oxlint.config.*`, and the fallback used by `ratchet --lint-config` when Oxlint cannot print a config reads JSON.
 
+If you also commit `lint-config.mts` and run `od-harness unused`, register the file as a knip entry point. Add `"lint:config": "node lint-config.mts > .oxlintrc.json"` under `scripts` in `package.json`, or add `lint-config.mts` to `entry` in `knip.json`. Without an entry point, `unused` reports the script as a new unused file.
+
 ### Type-aware linting
 
 Install the exact backend version as a direct dev dependency when opting in. The harness declares it as an optional peer. Oxlint exits with status 1 if it cannot find the backend executable. Oxlint 1.95 and 1.96 require tsgolint 7.0.2008 or later. Every harness PR that upgrades Oxlint must upgrade the tsgolint pin in the same PR.
