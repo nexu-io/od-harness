@@ -3,6 +3,7 @@ import { joinPaths, pathBasename } from "../paths.ts";
 import { collectGitNestedScripts } from "./git-argv.ts";
 import { isLongOption } from "./options.ts";
 import type { AnalyzedEnvAssignment, ResolvedArg, WrapperCollector, WrapperStep } from "./types.ts";
+import { consumeScript, skipOptions } from "./wrapper-options.ts";
 import { collectFindCommands } from "./wrappers-find.ts";
 import {
   consumeCorepack,
@@ -297,26 +298,8 @@ function consumeWrapper(
       return { nextIndex: i };
     }
 
-    case "stdbuf": {
-      const valueFlags = new Set(["-i", "-o", "-e", "--input", "--output", "--error"]);
-      while (i < rest.length) {
-        const v = rest[i]?.value;
-        if (v === "--") {
-          i++;
-          break;
-        }
-        if (v && valueFlags.has(v)) {
-          i += 2;
-          continue;
-        }
-        if (v?.startsWith("-")) {
-          i++;
-          continue;
-        }
-        break;
-      }
-      return { nextIndex: i };
-    }
+    case "stdbuf":
+      return skipOptions(rest, new Set(["-i", "-o", "-e", "--input", "--output", "--error"]));
 
     case "exec": {
       while (i < rest.length) {
@@ -398,34 +381,11 @@ function consumeWrapper(
 
     case "flock": {
       const valueFlags = new Set(["-w", "--timeout", "--wait", "-E", "--conflict-exit-code"]);
-      while (i < rest.length) {
-        const v = rest[i]?.value;
-        if (v === "--") {
-          i++;
-          break;
-        }
-        if (v === "-c" || v === "--command") {
-          const s = rest[i + 1];
-          sink.nestedScripts.push({ script: s?.isStatic ? s.value : null, raw: s?.raw ?? "" });
-          return { nextIndex: rest.length };
-        }
-        if (v && valueFlags.has(v)) {
-          i += 2;
-          continue;
-        }
-        if (v?.startsWith("-")) {
-          i++;
-          continue;
-        }
-        break;
-      }
+      const isScriptFlag = (v: string | null | undefined) => v === "-c" || v === "--command";
+      i = skipOptions(rest, valueFlags, { isScriptFlag, sink }).nextIndex;
       // Skip lockfile / fd positional arg
       if (i < rest.length) i++;
-      if (rest[i]?.value === "-c" || rest[i]?.value === "--command") {
-        const s = rest[i + 1];
-        sink.nestedScripts.push({ script: s?.isStatic ? s.value : null, raw: s?.raw ?? "" });
-        return { nextIndex: rest.length };
-      }
+      if (isScriptFlag(rest[i]?.value)) return consumeScript(rest, i + 1, sink);
       return { nextIndex: i };
     }
 
@@ -480,23 +440,7 @@ function consumeWrapper(
         "-R",
         "-S",
       ]);
-      while (i < rest.length) {
-        const v = rest[i]?.value;
-        if (v === "--") {
-          i++;
-          break;
-        }
-        if (v && valueFlags.has(v)) {
-          i += 2;
-          continue;
-        }
-        if (v?.startsWith("-")) {
-          i++;
-          continue;
-        }
-        break;
-      }
-      return { nextIndex: i };
+      return skipOptions(rest, valueFlags);
     }
 
     case "find":

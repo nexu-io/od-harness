@@ -1,6 +1,7 @@
 // Package-runner wrappers: npx, bunx, uvx, uv run, corepack, pnpm, npm and yarn (Plan 2.1.6).
 import { isLongOption } from "./options.ts";
 import type { ResolvedArg, WrapperCollector, WrapperStep } from "./types.ts";
+import { skipOptions } from "./wrapper-options.ts";
 
 /**
  * pnpm commands that are not binaries. Any other first argument makes pnpm run a package script of
@@ -197,29 +198,10 @@ function staticScript(args: readonly ResolvedArg[]): { script: string | null; ra
 /** `npx`, `bunx` and `uvx`: options, `-c`/`--call <script>`, then the binary. */
 export function consumeNpxLike(rest: readonly ResolvedArg[], sink: WrapperCollector): WrapperStep {
   const valueFlags = new Set(["-p", "--package", "--from", "--with", "--python"]);
-  let i = 0;
-  while (i < rest.length) {
-    const v = rest[i]?.value;
-    if (v === "--") {
-      i++;
-      break;
-    }
-    if (v === "-c" || isLongOption(v, "--call")) {
-      const s = rest[i + 1];
-      sink.nestedScripts.push({ script: s?.isStatic ? s.value : null, raw: s?.raw ?? "" });
-      return { nextIndex: rest.length };
-    }
-    if (v && valueFlags.has(v)) {
-      i += 2;
-      continue;
-    }
-    if (v?.startsWith("-")) {
-      i++;
-      continue;
-    }
-    break;
-  }
-  return { nextIndex: i };
+  return skipOptions(rest, valueFlags, {
+    isScriptFlag: (v) => v === "-c" || isLongOption(v, "--call"),
+    sink,
+  });
 }
 
 /** `uv run [options] <command>`; other `uv` subcommands are not wrappers. */
