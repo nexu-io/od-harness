@@ -374,16 +374,16 @@ console.log(JSON.stringify([Object.keys(lib).toSorted(), Object.keys(comments)])
     COMPILER_CODES.every((code) => compilerCodes.has(code)),
     [...compilerCodes].join(", "),
   );
-  const resolved = run(
-    process.execPath,
-    ["-p", 'require.resolve("@opendesignai/harness/presets/react-compiler.json")'],
-    app,
-  );
-  check(
-    "exports resolve @opendesignai/harness/presets/react-compiler.json",
-    resolved.status === 0 && resolved.stdout.trim().endsWith("presets/react-compiler.json"),
-    resolved.stdout.trim() || resolved.stderr.trim(),
-  );
+  for (const preset of ["react-compiler", "type-aware"]) {
+    const subpath = `presets/${preset}.json`;
+    const specifier = `@opendesignai/harness/${subpath}`;
+    const resolved = run(process.execPath, ["-p", `require.resolve("${specifier}")`], app);
+    check(
+      `exports resolve ${specifier}`,
+      resolved.status === 0 && resolved.stdout.trim().endsWith(subpath),
+      resolved.stdout.trim() || resolved.stderr.trim(),
+    );
+  }
   // Unused and rule-less directives are removed in the adoption change, not baselined.
   rmSync(path.join(app, "studio/src/Unused.ts"));
   rmSync(path.join(app, "studio/src/RuleLess.ts"));

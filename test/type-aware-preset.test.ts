@@ -60,12 +60,14 @@ beforeAll(() => {
     ],
   };
   writeFileSync(path.join(dir, "base.oxlintrc.json"), JSON.stringify(base));
+  const optIn = {
+    ...base,
+    extends: [...base.extends, rel("presets/type-aware.json")],
+  };
+  writeFileSync(path.join(dir, ".oxlintrc.json"), JSON.stringify(optIn));
   writeFileSync(
-    path.join(dir, ".oxlintrc.json"),
-    JSON.stringify({
-      ...base,
-      extends: [...base.extends, rel("presets/type-aware.json")],
-    }),
+    path.join(dir, "suspicious.oxlintrc.json"),
+    JSON.stringify({ ...optIn, categories: { suspicious: "error" } }),
   );
 });
 
@@ -99,6 +101,16 @@ describe("type-aware preset under Oxlint", () => {
     expect(Object.fromEntries(names.map((name) => [name, config.rules[name]]))).toEqual(
       Object.fromEntries(names.map((name) => [name, enabled.includes(name) ? "deny" : "allow"])),
     );
+  });
+
+  it("keeps the other 59 type-aware rules off with suspicious enabled at the root", () => {
+    const printed = oxlint("-c", "suspicious.oxlintrc.json", "--print-config");
+    expect(printed.status, printed.stderr || printed.stdout).toBe(0);
+    const { rules } = JSON.parse(printed.stdout) as { rules: Record<string, unknown> };
+    const disabled = Object.keys(preset.rules).filter((name) => !enabled.includes(name));
+    expect(disabled).toHaveLength(59);
+    expect(disabled.filter((name) => rules[name] !== "allow")).toEqual([]);
+    expect(rules["no-extend-native"]).toBe("deny");
   });
 
   it("uses the real backend to report all three errors only after opt-in, without a CLI flag", () => {
