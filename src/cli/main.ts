@@ -228,6 +228,7 @@ function run(
     }
     if (values.suppressions) options.suppressions = values.suppressions;
     if (values["lint-config"]) options.lintConfig = values["lint-config"];
+    const format = outputFormat(values.format);
     const result = runRatchet(options);
     if (result.skipped !== undefined) {
       const note = `skipped: ${result.skipped}.`;
@@ -246,7 +247,7 @@ function run(
       }
       return 0;
     }
-    return print("ratchet", result, "");
+    return printOutcome("ratchet", result, "", format);
   }
   if (command === "clones" || command === "unused") {
     const { values } = parseArgs({
