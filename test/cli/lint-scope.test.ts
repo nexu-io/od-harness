@@ -1,3 +1,4 @@
+import { symlinkSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main } from "../../src/cli/main.ts";
@@ -57,6 +58,35 @@ describe("od-harness lint-scope", () => {
     expect(main(["lint-scope"], repo.dir)).toBe(1);
     expect(console.error).toHaveBeenCalledWith(
       expect.stringMatching(/"src\/with space\.ts": Violation: .*tracked.* Fix: .*check-ignore/),
+    );
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /Exemption: Git ignore rules cannot exempt tracked files\..*remove the Git ignore match.*repository owner.*ignorePatterns.*root \.oxlintrc\.json.*Document the reason/,
+      ),
+    );
+  });
+
+  it("accepts an alternate config and an ignored tracked file removed without staging", () => {
+    repo.write("src/.oxlintrc.json", "{}\n");
+    repo.write("dist/output.js", "export const value = 1;\n");
+    repo.commit();
+    repo.write(".gitignore", "dist/\n");
+    repo.commit();
+    repo.remove("src/.oxlintrc.json");
+    repo.remove("dist/output.js");
+
+    expect(main(["lint-scope"], repo.dir)).toBe(0);
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("rejects a dangling symlink at an alternate config path", () => {
+    repo.write("src/keep.ts", "export const value = 1;\n");
+    symlinkSync("missing.json", path.join(repo.dir, "src/.oxlintrc.json"));
+    repo.commit();
+
+    expect(main(["lint-scope"], repo.dir)).toBe(1);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('"src/.oxlintrc.json": Violation:'),
     );
   });
 
