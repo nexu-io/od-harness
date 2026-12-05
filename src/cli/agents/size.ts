@@ -4,10 +4,13 @@ import { readHarnessSettings } from "../config.ts";
 import { listFiles } from "../git.ts";
 import {
   AGENTS,
+  CLAUDE,
+  CLAUDE_IMPORT,
   agentExclusion,
   ancestors,
   exactPathExists,
   fileInfo,
+  instructionFiles,
   objectSetting,
   readDocument,
   repositoryRoot,
@@ -56,13 +59,7 @@ export function runAgentsSize({ cwd: directory }: { cwd: string }): SizeResult {
   const cwd = repositoryRoot(directory);
   const settings = readHarnessSettings(cwd);
   const excluded = agentExclusion(objectSetting(settings.agents, "agents"));
-  const files = [
-    ...new Set(
-      listFiles(cwd, [":(glob)**/AGENTS.md", ":(glob)**/CLAUDE.md", ":(glob)**/SKILL.md"]),
-    ),
-  ]
-    .filter((file) => !excluded(file))
-    .toSorted();
+  const files = instructionFiles(listFiles(cwd), excluded);
   const exists = exactPathExists(cwd);
   const documents = new Map<string, Document | undefined>();
 
@@ -74,6 +71,8 @@ export function runAgentsSize({ cwd: directory }: { cwd: string }): SizeResult {
       return undefined;
     }
     const normalized = normalizeEol(text);
+    const bytes = Buffer.byteLength(normalized);
+    const stub = path.posix.basename(file) === CLAUDE && normalized === `${CLAUDE_IMPORT}\n`;
     const includes = [];
     for (const { value, includeBytes } of references(normalized)) {
       if (includeBytes === undefined) continue;
@@ -81,10 +80,10 @@ export function runAgentsSize({ cwd: directory }: { cwd: string }): SizeResult {
       if (target === undefined || excluded(target) || !exists(target)) continue;
       const absolute = path.join(cwd, target);
       if (fileInfo(absolute)?.isFile() && realpathSync(absolute) === absolute) {
-        includes.push({ file: target, bytes: includeBytes });
+        includes.push({ file: target, bytes: stub ? bytes : includeBytes });
       }
     }
-    const document = { bytes: Buffer.byteLength(normalized), includes };
+    const document = { bytes, includes };
     documents.set(file, document);
     return document;
   }

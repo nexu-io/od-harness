@@ -14,6 +14,13 @@ import { EnvironmentError } from "../git.ts";
 
 export const AGENTS = "AGENTS.md";
 export const CLAUDE = "CLAUDE.md";
+export const CLAUDE_IMPORT = `@${AGENTS}`;
+
+const DOCUMENT = /(?:^|\/)(?:AGENTS|CLAUDE)\.md$|^\.(?:agents|claude)\/skills\/.+\/SKILL\.md$/;
+
+export function instructionFiles(files: string[], excluded: (file: string) => boolean): string[] {
+  return [...new Set(files.filter((file) => DOCUMENT.test(file) && !excluded(file)))].toSorted();
+}
 
 export function agentExclusion(agents: Record<string, unknown>): (file: string) => boolean {
   const exclude = agents.exclude;

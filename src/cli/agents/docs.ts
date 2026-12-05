@@ -10,6 +10,7 @@ import {
   ancestors,
   exactPathExists,
   fileInfo,
+  instructionFiles,
   objectSetting,
   readDocument,
   readPackage,
@@ -17,7 +18,6 @@ import {
 } from "./files.ts";
 import { inRepo, localTarget, references, type Reference } from "./references.ts";
 
-const DOCUMENT = /(?:^|\/)(?:AGENTS|CLAUDE)\.md$|^\.(?:agents|claude)\/skills\/.+\/SKILL\.md$/;
 const GLOB = /[*?[]/;
 
 interface Finding {
@@ -130,7 +130,7 @@ export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
   const trackedLowercase = new Set(tracked.map((file) => file.toLowerCase()));
   const all: DocReference[] = [];
   let checked = 0;
-  for (const file of files.filter((name) => DOCUMENT.test(name) && !excluded(name)).toSorted()) {
+  for (const file of instructionFiles(files, excluded)) {
     const text = readDocument(cwd, file);
     if (text === undefined) continue;
     checked++;

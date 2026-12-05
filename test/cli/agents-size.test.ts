@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { main } from "../../src/cli/main.ts";
 import { createRepo, type TempRepo } from "./repo.ts";
@@ -44,6 +46,37 @@ it.each([
     });
   },
 );
+
+it("checks contributor skills and skips SKILL.md elsewhere", () => {
+  const oversized = "x".repeat(24_001);
+  repo.write("library/demo/SKILL.md", oversized);
+  repo.write("docs/SKILL.md", oversized);
+  repo.write(".agents/skills/group/demo/SKILL.md", oversized);
+  repo.write(".claude/skills/demo/SKILL.md", oversized);
+  expect(check()).toEqual({
+    status: 1,
+    findings: [
+      expect.objectContaining({ file: ".agents/skills/group/demo/SKILL.md", bytes: 24_001 }),
+      expect.objectContaining({ file: ".claude/skills/demo/SKILL.md", bytes: 24_001 }),
+    ],
+  });
+});
+
+it("counts a generated Claude stub at the same size as its adjacent instructions", () => {
+  const exact = "x".repeat(23_999) + "\n";
+  repo.write("sub/AGENTS.md", exact);
+  expect(main(["agents", "sync"], repo.dir)).toBe(0);
+  expect(readFileSync(path.join(repo.dir, "sub/CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n");
+  expect(check()).toEqual({ status: 0, findings: [] });
+  repo.write("sub/AGENTS.md", `x${exact}`);
+  expect(check()).toEqual({
+    status: 1,
+    findings: [
+      expect.objectContaining({ kind: "file", file: "sub/AGENTS.md", bytes: 24_001 }),
+      expect.objectContaining({ kind: "file", file: "sub/CLAUDE.md", bytes: 24_001 }),
+    ],
+  });
+});
 
 it("replaces local imports and inlines recursively and terminates on cyclic or missing targets", () => {
   repo.write("AGENTS.md", "@parts/a.md\n");

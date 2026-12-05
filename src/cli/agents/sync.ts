@@ -5,6 +5,7 @@ import { listFiles } from "../git.ts";
 import {
   AGENTS,
   CLAUDE,
+  CLAUDE_IMPORT,
   agentExclusion,
   objectSetting,
   readDocument,
@@ -132,11 +133,11 @@ export function runAgentsSync(options: { cwd: string; check: boolean }): SyncRes
   for (const [directory, document] of [["", original] as const, ...scoped]) {
     const file = path.posix.join(directory, CLAUDE);
     if (excluded(file) || excluded(path.posix.join(directory, AGENTS))) continue;
-    const stub = `@${AGENTS}${eolOf(document)}`;
+    const stub = `${CLAUDE_IMPORT}${eolOf(document)}`;
     const existing = readDocument(cwd, file);
     if (existing !== undefined && normalizeEol(existing) === normalizeEol(stub)) continue;
     const contents = existing?.trim();
-    if (contents && contents !== `@${AGENTS}`) {
+    if (contents && contents !== CLAUDE_IMPORT) {
       result.errors.push(
         `${file}: Move existing instructions into the adjacent ${AGENTS}, then replace this file with @${AGENTS}.`,
       );

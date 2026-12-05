@@ -11,6 +11,8 @@ Run these commands from a Git working tree. Paths in configuration and findings 
 
 `agents docs` and `agents size` return 0 on success, 1 when they report findings and 2 for usage or environment errors. `--json` prints a Finding array on stdout, including `[]` on success. Every finding includes `file`, `line`, `kind`, `target`, `message`, and `fix`. Size findings also include `bytes` and `limit`.
 
+Both checks scan `AGENTS.md` and `CLAUDE.md` at any depth and `SKILL.md` in skill directories under `.agents/skills/` and `.claude/skills/`.
+
 ## Configuration
 
 The repository owner reviews these settings in `.harness/config.json`.
@@ -35,4 +37,4 @@ The repository owner reviews these settings in `.harness/config.json`.
 | Each expanded `AGENTS.md`, `CLAUDE.md`, or `SKILL.md` | 24,000 B |
 | Each root-to-leaf chain of expanded `AGENTS.md` files | 28,672 B |
 
-Size uses UTF-8 bytes with LF line endings. The check recursively replaces local `@path` imports and `@[label](path)` inlines with their file contents. Missing, excluded, and cyclic targets leave the original reference text in the byte count. `agents docs` reports broken references. Each chain adds the instructions along one directory path. Sibling directories have separate chains.
+Size uses UTF-8 bytes with LF line endings. The check recursively replaces local `@path` imports and `@[label](path)` inlines with their file contents. Imports inside HTML comments also expand and count toward the budgets. A generated `CLAUDE.md` stub takes the expanded size of its adjacent `AGENTS.md`. Missing, excluded, and cyclic targets leave the original reference text in the byte count. `agents docs` reports broken references. Each chain adds the instructions along one directory path. Sibling directories have separate chains.
