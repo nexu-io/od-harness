@@ -1,6 +1,6 @@
 # CLI diagnostics
 
-`lint-scope`, `size`, `ratchet`, `clones`, `unused`, `agents docs`, and `agents size` accept `--format text|json|github`.
+`lint-scope`, `size`, `ratchet`, `clones`, `unused`, `agents docs`, `agents size`, and [`verify`](verify.md) accept `--format text|json|github`.
 
 | Format           | Output                                                                                                                   |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
@@ -14,7 +14,7 @@ Exit code 0 means the check passed or was skipped, 1 means the check reported fi
 
 `ok` and `diagnostics` are always present. A passing or skipped check has `ok: true` and an empty `diagnostics` array. A report can also include a `summary` string and a `notes` array of strings.
 
-Every diagnostic has a repository-relative `file`, a one-based `line`, a `kind` identifier, and a human-readable `message`. The line defaults to 1 when the check has no more precise location. Optional `rule`, `fix`, `exemption`, and `docs` fields are omitted when unavailable. Use the command and `kind` to group findings. `rule`, when present, identifies the underlying lint rule.
+Every diagnostic has a repository-relative `file` (empty for repository-wide diagnostics), a one-based `line`, a `kind` identifier, and a human-readable `message`. The line defaults to 1 when the check has no more precise location. Optional `rule`, `fix`, `exemption`, and `docs` fields are omitted when unavailable. Use the command and `kind` to group findings. `rule`, when present, identifies the underlying lint rule.
 
 For example, `od-harness size --format json` can produce this report:
 
@@ -39,7 +39,7 @@ For example, `od-harness size --format json` can produce this report:
 
 ## Use the reporter in repository scripts
 
-Import `reportDiagnostic` from `@opendesignai/harness/report`. The subpath also exports the TypeScript types `Diagnostic` and `DiagnosticReport`.
+Import `reportDiagnostic` from `@opendesignai/harness/report`. The subpath also exports the TypeScript types `Diagnostic`, `DiagnosticReport`, `VerifyReport` and `VerifyCheck`.
 
 ```js
 import { reportDiagnostic } from "@opendesignai/harness/report";

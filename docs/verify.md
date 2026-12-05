@@ -1,0 +1,80 @@
+# Verify a change
+
+Run `od-harness verify` from the repository root before sharing a change. Install the repository dependencies first.
+
+```sh
+od-harness verify --quick
+od-harness verify
+od-harness verify --format json
+od-harness verify --ci --base "$HARNESS_BASE_REF"
+```
+
+| Check               | Quick                                                                      | Default                                                | CI                           |
+| ------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------- |
+| Oxlint              | Changed JavaScript and TypeScript files                                    | Changed JavaScript and TypeScript files                | Entire repository            |
+| Lint scope          | Entire repository                                                          | Entire repository                                      | Entire repository            |
+| Size and ratchet    | Entire repository                                                          | Entire repository                                      | Entire repository            |
+| Typecheck           | Affected configured projects                                               | Affected configured projects                           | All configured projects      |
+| Agent instructions  | If instructions, manifests, ignore rules, config or reference paths change | Same as quick                                          | Every run                    |
+| Repository commands | Entries marked `quick: true` whose `when` matches                          | According to `when`                                    | All entries                  |
+| Clones and unused   | Skipped                                                                    | When enabled                                           | When enabled                 |
+| Tests               | Skipped                                                                    | Matching tests and changed tests for affected projects | All configured test projects |
+
+Quick and default mode compare the working tree with the merge base of `HEAD` and the selected ref. This includes committed, staged, unstaged and unignored untracked changes. Local lint runs on files that still exist. A deleted source file can trigger typecheck, surviving related tests and extras for its path. Verify skips a local test project if its only candidates are deleted and no matching tests survive. Deletions still participate in the ratchet and can trigger a check for broken instruction references. Git compares changed lines as text, including files marked `binary` or `-diff`. When Oxlint reports a rule above its frozen count, verify identifies diagnostics on changed lines and groups the other occurrences.
+
+The `lint-scope` check guards alternate lint configs and ignored tracked files in every mode. To omit it for a run, pass `--skip lint-scope`.
+
+The local base ref comes from `--base <ref>`, then a nonblank `OD_HARNESS_BASE`, then `verify.base`, then `origin/main`. For example, the pilot branch can commit `"verify": {"base": "origin/pilot/mfe"}` in `.harness/config.json`. An unavailable ref or history without a merge base exits 2 with a fetch hint. CI requires `--base <ref>` and compares directly with that commit, which must be available in the checkout.
+
+## Repository configuration
+
+Set repository-specific checks in the owner-reviewed `.harness/config.json`. A repository that only needs the built-in gates can omit `verify`.
+
+```json
+{
+  "verify": {
+    "base": "origin/main",
+    "clones": false,
+    "unused": false,
+    "prepare": [{ "run": "pnpm build", "when": "typecheck|tests" }],
+    "typecheck": [
+      { "id": "web", "run": "pnpm typecheck", "paths": ["apps/web/**", "packages/**"] }
+    ],
+    "tests": [
+      {
+        "id": "web",
+        "runner": "vitest",
+        "config": "apps/web/vitest.config.ts",
+        "paths": ["apps/web/**", "packages/**"],
+        "roots": ["apps/web/tests"]
+      },
+      {
+        "id": "backend",
+        "runner": "node-test",
+        "glob": "tests/backend/*.test.ts",
+        "paths": ["apps/backend/**", "tests/backend/**"],
+        "roots": ["tests/backend"]
+      }
+    ],
+    "agentsDocs": { "paths": ["docs/contributing/**"] },
+    "extra": [{ "id": "format", "run": "pnpm format:check", "when": ["docs/**", "src/**"] }]
+  }
+}
+```
+
+- `lint`, `size` and `ratchet` default to true. `clones` and `unused` default to false, matching the default workflow inputs. Set the booleans to match the gates enabled in CI.
+- `prepare` commands run in order before selected typechecks and tests. `when` accepts `typecheck`, `tests` and `typecheck|tests` (the default). CI runs all preparation commands.
+- `typecheck[].paths` and `tests[].paths` select affected projects locally and default to all paths. Patterns are repository-relative and accept `*`, `**` and `?`. CI selects all projects.
+- `tests[].roots` adds directories, searched recursively, to the source file's own directory. For each changed JavaScript or TypeScript source, verify takes the basename before the first dot and looks for `<stem>*.test.*`. For example `Dock.view.tsx` matches `DockTabs.test.tsx`. Changed tests must be in project paths or roots and match the glob when one is configured. Verify passes absolute paths to the runner so it can select files below a custom Vitest root. A project with a current test candidate and zero matched files fails, as does a runner that reports zero tests or files.
+- `tests[].config` selects a Vitest configuration. Verify looks for Vitest from the config directory, then from the repository root, then on `PATH`. Vitest evaluates its own include patterns relative to its configured root, which defaults to the repository root. `tests[].glob` filters both changed and discovered test files locally and supplies the CI file selection for the Node runner. Set `tests[].run` to use a specific repository command in CI. Otherwise verify runs the configured runner without the local changed-file selection.
+- Set `verify.agentsDocs` to `{}` to enable the same reference check as [`od-harness agents docs`](agents.md). Changes to instruction files, package manifests, root or nested `.gitignore` files, `.harness/config.json` or referenced paths trigger it locally. `verify.agentsDocs.paths` adds watched paths. Use `verify.extra` for custom repository documentation commands.
+- `extra[].when` is `"always"` by default. It also accepts a path pattern or array of patterns, matched against changed paths including deletions. Quick mode requires both a matching `when` and `quick: true`. CI runs all extras in their listed order.
+- Shell commands run from the repository root with Bash, local package binaries on `PATH`, and the resolved commit in `HARNESS_BASE_REF`. Verify runs at most three checks at a time.
+
+## Output
+
+Verify uses the [shared CLI diagnostic formats](diagnostics.md). Text is the default and shows up to 20 diagnostics per check. `--format github` prints annotations and check status. Text also emits annotations when `GITHUB_ACTIONS=true`. In CI mode, Oxlint annotations use Oxlint's GitHub formatter, matching the workflow.
+
+`--format json` writes one `VerifyReport` on stdout. `--json` is an alias and can be used with `--format json`. The report has the shared `ok`, `diagnostics` and `summary` fields, plus `mode`, `base` (commit SHA), `changedFiles`, `checks`, `exitCode` and `durationMs`. `changedFiles` lists changed files still present on disk. Each check includes the shared diagnostic fields plus `id`, `status` and `durationMs`. The top-level `diagnostics` includes every check's diagnostics in check order. The lint check can include `column` and `isNew` for a known source location and changed-line status. Diagnostics without a file use an empty `file` and line 1.
+
+Exit codes are 0 if all selected checks pass or skip, 1 if a check finds a violation and 2 for invalid usage or a check that cannot run. Exit code 2 writes errors to stderr, including when JSON was requested.

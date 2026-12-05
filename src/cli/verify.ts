@@ -1,0 +1,424 @@
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { compilePathPatterns } from "../plugin/utils/paths.ts";
+import { agentDiagnostics, instructionPathsChanged, runAgentsDocs } from "./agents/docs.ts";
+import { isGitHubActions } from "./child-env.ts";
+import type { DiagnosticReport, VerifyCheck, VerifyReport } from "./diagnostic.ts";
+import { type Format, printReport } from "./gate-output.ts";
+import { EnvironmentError, changedFiles, listFiles, repositoryPrefix, resolveRef } from "./git.ts";
+import { lintScopeViolations } from "./lint-scope.ts";
+import { reportDiagnostic } from "./report.ts";
+import {
+  readVerifyConfig,
+  verifyBase,
+  type TestProject,
+  type VerifyConfig,
+} from "./verify-config.ts";
+import { lintChanged } from "./verify-lint.ts";
+import {
+  commandOutput,
+  invoke,
+  type ProcessOutput,
+  shellCommand,
+  vitestBin,
+} from "./verify-process.ts";
+import { selectTests, testCandidates } from "./verify-tests.ts";
+
+const DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/verify.md";
+const NO_TESTS = /^(?:\s*(?:ℹ|#) tests 0\s*$|\s*No (?:test files|tests) found\b)/im;
+
+type Options = {
+  cwd: string;
+  cli: string;
+  format: Format;
+  skipLintScope: boolean;
+} & ({ mode: "ci"; base: string } | { mode: "quick" | "default"; base: string | undefined });
+
+type Status = VerifyCheck["status"];
+
+interface Result extends DiagnosticReport {
+  status?: Status;
+  annotations?: string[];
+}
+
+type Check = VerifyCheck & Pick<Result, "annotations">;
+
+interface Task {
+  id: string;
+  run(): Promise<Result>;
+  needs?: Task[];
+  after?: Task[];
+}
+
+function failedCheck(id: string, message: string, fix: string, status: Status = "failed"): Result {
+  return {
+    status,
+    ok: false,
+    diagnostics: [{ kind: id, file: "", line: 1, message, fix, docs: DOCS }],
+  };
+}
+
+function success(): Result {
+  return { ok: true, diagnostics: [] };
+}
+
+async function execute(task: Task): Promise<Check> {
+  const start = performance.now();
+  let result: Result;
+  try {
+    result = await task.run();
+  } catch (error) {
+    result = failedCheck(
+      task.id,
+      error instanceof Error ? error.message : String(error),
+      `Resolve the reported setup problem and rerun od-harness verify (${task.id}).`,
+      "error",
+    );
+  }
+  return {
+    id: task.id,
+    ...result,
+    status: result.status ?? (result.ok ? "passed" : "failed"),
+    durationMs: Math.round(performance.now() - start),
+  };
+}
+
+async function runTasks(tasks: Task[]): Promise<Check[]> {
+  const pending = new Set(tasks);
+  const active = new Map<Task, Promise<Task>>();
+  const finished = new Map<Task, Check>();
+  while (pending.size > 0 || active.size > 0) {
+    for (const task of pending) {
+      if (active.size >= 3) break;
+      if ([...(task.needs ?? []), ...(task.after ?? [])].some((dep) => !finished.has(dep)))
+        continue;
+      pending.delete(task);
+      const blocked = task.needs?.find((dep) => finished.get(dep)?.status !== "passed");
+      if (blocked) {
+        finished.set(task, {
+          id: task.id,
+          durationMs: 0,
+          status: "skipped",
+          ok: true,
+          diagnostics: [],
+          notes: [`Requires ${blocked.id} to pass.`],
+        });
+      } else {
+        active.set(
+          task,
+          execute(task).then((check) => {
+            finished.set(task, check);
+            return task;
+          }),
+        );
+      }
+    }
+    if (active.size > 0) active.delete(await Promise.race(active.values()));
+  }
+  return tasks.flatMap((task) => finished.get(task) ?? []);
+}
+
+function checkCommand(id: string, run: string, output: ProcessOutput): Result {
+  if (output.code === 0) return success();
+  const detail = commandOutput(output)
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .slice(-20)
+    .join("\n")
+    .slice(-8000);
+  const reason = output.problem ? "could not start" : `exited with status ${output.code}`;
+  const status = output.problem || output.code === 126 || output.code === 127 ? "error" : "failed";
+  return failedCheck(
+    id,
+    `${run} ${reason}.${detail ? `\n${detail}` : ""}`,
+    `Run \`${run}\`, address the reported errors, then rerun od-harness verify.`,
+    status,
+  );
+}
+
+async function harnessGate(
+  cwd: string,
+  cli: string,
+  base: string,
+  gate: string,
+  ref: string,
+): Promise<Result> {
+  const args = gate === "size" ? [] : ["--base", ref];
+  const output = await invoke(cwd, base, process.execPath, [
+    cli,
+    gate,
+    ...args,
+    "--format",
+    "json",
+  ]);
+  try {
+    const report = JSON.parse(output.stdout) as DiagnosticReport;
+    if (
+      !Array.isArray(report.diagnostics) ||
+      typeof report.ok !== "boolean" ||
+      (output.code !== 0 && output.code !== 1) ||
+      report.ok !== (output.code === 0)
+    ) {
+      throw new TypeError("invalid gate report");
+    }
+    return report;
+  } catch {
+    throw new EnvironmentError(
+      `Could not read ${gate} result: ${commandOutput(output) || output.problem || output.code}`,
+    );
+  }
+}
+
+function noTests(id: string, detail: string): Result {
+  return failedCheck(
+    id,
+    detail,
+    "Add or restore a matching <stem>*.test.* file, or correct the runner configuration and verify.tests paths or roots.",
+  );
+}
+
+async function runTests(
+  cwd: string,
+  base: string,
+  ci: boolean,
+  project: TestProject,
+  id: string,
+  files: string[],
+): Promise<Result> {
+  if (!ci && files.length === 0) return noTests(id, "No test files matched the changed files.");
+  if (ci && project.run) {
+    const output = await invoke(cwd, base, "bash", ["-eo", "pipefail", "-c", project.run]);
+    if (NO_TESTS.test(commandOutput(output)))
+      return noTests(id, "The full test command ran zero tests.");
+    return checkCommand(id, project.run, output);
+  }
+  if (project.runner === "node-test") {
+    const inputs = ci ? (project.glob ? [project.glob] : []) : files;
+    const args = ["--test", "--test-reporter=tap", ...inputs];
+    const output = await invoke(cwd, base, process.execPath, args);
+    if (NO_TESTS.test(commandOutput(output))) return noTests(id, "Node ran zero tests.");
+    return checkCommand(id, shellCommand("node", args), output);
+  }
+  const dir = mkdtempSync(path.join(tmpdir(), "od-harness-vitest-"));
+  const report = path.join(dir, "result.json");
+  try {
+    const args = ["run", "--reporter=json", "--outputFile", report];
+    if (project.config) args.push("--config", project.config);
+    args.push(...files);
+    const bin = vitestBin(cwd, project.config);
+    const output = bin
+      ? await invoke(cwd, base, process.execPath, [bin, ...args])
+      : await invoke(cwd, base, "vitest", args);
+    const rerunArgs = ["run", ...(project.config ? ["--config", project.config] : [])];
+    const rerun = shellCommand("vitest", rerunArgs);
+    try {
+      const { testResults } = JSON.parse(readFileSync(report, "utf8")) as {
+        testResults: { name: string; status: string; message?: string }[];
+      };
+      if (testResults.length === 0) return noTests(id, "Vitest ran zero test files.");
+      if (output.code !== 0) {
+        const failures = testResults.filter(({ status }) => status === "failed");
+        if (failures.length > 0) {
+          const prefix = repositoryPrefix(cwd);
+          return {
+            ok: false,
+            diagnostics: failures.map(({ name, message }) => ({
+              kind: id,
+              file: path.posix.join(prefix, path.relative(cwd, name).split(path.sep).join("/")),
+              line: 1,
+              message: message?.trim().slice(0, 2000) || "A Vitest suite failed.",
+              fix: `Run \`${shellCommand("vitest", [...rerunArgs, name])}\` and fix the reported failures.`,
+              docs: DOCS,
+            })),
+          };
+        }
+      }
+    } catch (error) {
+      if (NO_TESTS.test(commandOutput(output))) return noTests(id, "Vitest ran zero test files.");
+      if (output.code === 0)
+        throw new EnvironmentError(`Vitest produced no readable JSON report: ${String(error)}`);
+    }
+    return checkCommand(id, rerun, output);
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+}
+
+function commandTask(cwd: string, base: string, id: string, run: string): Task {
+  return {
+    id,
+    async run() {
+      return checkCommand(id, run, await invoke(cwd, base, "bash", ["-eo", "pipefail", "-c", run]));
+    },
+  };
+}
+
+function checkRegistry(
+  options: Options,
+  config: VerifyConfig,
+  base: string,
+  changed: string[],
+  present: string[],
+  annotate: boolean,
+): Task[] {
+  const { cwd, cli, mode } = options;
+  const ci = mode === "ci";
+  const quick = mode === "quick";
+  const touches = (globs: string[]): boolean => changed.some(compilePathPatterns(globs));
+  const tasks: Task[] = [];
+  if (!options.skipLintScope) {
+    tasks.push({
+      id: "lint-scope",
+      async run() {
+        const diagnostics = lintScopeViolations(cwd).map((item) => ({
+          ...item,
+          line: item.line ?? 1,
+        }));
+        return { ok: diagnostics.length === 0, diagnostics };
+      },
+    });
+  }
+  if (config.lint && (ci || present.length > 0)) {
+    tasks.push({ id: "lint", run: () => lintChanged(cwd, base, present, ci, annotate) });
+  }
+  for (const gate of ["size", "ratchet", "clones", "unused"] as const) {
+    if (config[gate] && (!quick || (gate !== "clones" && gate !== "unused"))) {
+      const ref = gate === "ratchet" && options.mode === "ci" ? options.base : base;
+      tasks.push({ id: gate, run: () => harnessGate(cwd, cli, base, gate, ref) });
+    }
+  }
+
+  const typecheck = config.typecheck
+    .filter((project) => ci || touches(project.paths))
+    .map((project) => commandTask(cwd, base, `typecheck/${project.id}`, project.run));
+  const tests: Task[] = [];
+  const presentFiles = new Set(present);
+  let files: string[] | undefined;
+  for (const project of quick ? [] : config.tests) {
+    const candidates = ci ? [] : testCandidates(changed, presentFiles, project);
+    if (!ci && candidates.length === 0) continue;
+    const selected = ci ? [] : selectTests(cwd, (files ??= listFiles(cwd)), candidates, project);
+    if (!ci && selected.length === 0 && candidates.every((file) => !presentFiles.has(file))) {
+      continue;
+    }
+    const id = `tests/${project.id}`;
+    tests.push({ id, run: () => runTests(cwd, base, ci, project, id, selected) });
+  }
+  const prepare = config.prepare
+    .filter(
+      ({ when }) =>
+        ci ||
+        (when.includes("typecheck") && typecheck.length > 0) ||
+        (when.includes("tests") && tests.length > 0),
+    )
+    .map(({ run }, i) => commandTask(cwd, base, `prepare/${i + 1}`, run));
+  for (const [i, task] of prepare.entries()) {
+    const previous = prepare[i - 1];
+    if (previous) task.needs = [previous];
+  }
+  for (const task of [...typecheck, ...tests]) task.needs = prepare;
+
+  const extra = config.extra
+    .filter(
+      ({ when, quick: fast }) => ci || ((!quick || fast) && (when === "always" || touches(when))),
+    )
+    .map(({ id, run }) => commandTask(cwd, base, `extra/${id}`, run));
+  for (const [i, task] of extra.entries()) {
+    const previous = extra[i - 1];
+    task.after = [...(ci ? prepare : []), ...(previous ? [previous] : [])];
+  }
+
+  if (config.agentsDocs && (ci || instructionPathsChanged(cwd, changed, config.agentsDocs.paths))) {
+    tasks.push({
+      id: "agents-docs",
+      async run() {
+        const { ok, checked, findings } = runAgentsDocs({ cwd });
+        return { ok, diagnostics: agentDiagnostics(findings), summary: `${checked} files checked` };
+      },
+    });
+  }
+  return [...tasks, ...prepare, ...typecheck, ...tests, ...extra];
+}
+
+export async function runVerify(options: Options): Promise<number> {
+  const { cwd, mode, format } = options;
+  const start = performance.now();
+  const config = readVerifyConfig(cwd);
+  const base =
+    options.mode === "ci"
+      ? resolveRef(cwd, options.base)
+      : verifyBase(cwd, options.base, config.base);
+  const changed = [...new Set(changedFiles(cwd, base, true))].toSorted();
+  const present = changed.filter((file) =>
+    statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile(),
+  );
+  const annotate = format === "github" || (format === "text" && isGitHubActions());
+  const tasks = checkRegistry(options, config, base, changed, present, annotate);
+  if (mode === "ci" && tasks.length === 0) {
+    tasks.push({
+      id: "setup",
+      run: async () =>
+        failedCheck(
+          "verify/no-checks",
+          "No CI checks are enabled.",
+          "Enable a gate or add a command to verify in .harness/config.json.",
+        ),
+    });
+  }
+  const checks = await runTasks(tasks);
+  const exitCode = checks.some(({ status }) => status === "error")
+    ? 2
+    : checks.some(({ status }) => status === "failed")
+      ? 1
+      : 0;
+  const durationMs = Math.round(performance.now() - start);
+  if (format === "json" && exitCode !== 2) {
+    const report: VerifyReport = {
+      ok: exitCode === 0,
+      diagnostics: checks.flatMap((check) => check.diagnostics),
+      summary: `${checks.length} checks`,
+      mode,
+      base,
+      changedFiles: present,
+      checks,
+      exitCode,
+      durationMs,
+    };
+    printReport(report);
+  } else {
+    printVerify(checks, exitCode, durationMs, format, annotate);
+  }
+  return exitCode;
+}
+
+function printVerify(
+  checks: Check[],
+  exitCode: number,
+  durationMs: number,
+  format: Format,
+  annotate: boolean,
+): void {
+  for (const check of checks) {
+    const write = !check.ok || format === "json" ? console.error : console.log;
+    write(`${check.id}: ${check.status} (${check.durationMs} ms)`);
+    if (format !== "github") {
+      for (const note of check.notes ?? []) write(`  ${note}`);
+      for (const item of check.diagnostics.slice(0, 20))
+        reportDiagnostic(item, { annotate: false });
+      if (check.diagnostics.length > 20)
+        write(
+          `  ${check.diagnostics.length - 20} more diagnostics. Use --format json for all diagnostics.`,
+        );
+    }
+    if (annotate) {
+      if (check.annotations) {
+        for (const annotation of check.annotations) console.error(annotation);
+      } else {
+        for (const item of check.diagnostics) reportDiagnostic(item, { format: "github" });
+      }
+    }
+  }
+  const write = exitCode === 0 ? console.log : console.error;
+  write(`od-harness verify: ${exitCode === 0 ? "OK" : "FAILED"} (${durationMs} ms)`);
+}

@@ -107,11 +107,12 @@ export function changedPaths(cwd: string, commit: string): string[] {
  * Paths, relative to `cwd`, that the working tree adds, changes, deletes or moves relative to
  * `commit` (a move counts under both paths), plus untracked files that are not ignored.
  */
-export function changedFiles(cwd: string, commit: string): string[] {
+export function changedFiles(cwd: string, commit: string, asText = false): string[] {
   const diff = git(cwd, [
     "diff",
     "--no-ext-diff",
     "--no-textconv",
+    ...(asText ? ["--text"] : []),
     "--name-only",
     "-z",
     "--no-renames",

@@ -1,6 +1,7 @@
 // od-harness CLI. Exit codes: 0 pass, 1 a check failed, 2 usage or environment error.
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { runAgentsDocs } from "./agents/docs.ts";
+import { agentDiagnostics, runAgentsDocs } from "./agents/docs.ts";
 import { runAgentsSize } from "./agents/size.ts";
 import { runAgentsSync } from "./agents/sync.ts";
 import { runBaselineMove } from "./baseline-move.ts";
@@ -17,8 +18,10 @@ import { lintScopeViolations } from "./lint-scope.ts";
 import { runRatchet } from "./ratchet.ts";
 import { runSize } from "./size.ts";
 import { runUnused } from "./unused.ts";
+import { runVerify } from "./verify.ts";
 
-const HELP = `Usage: od-harness <command> [options]
+function help(includeVerify: boolean): string {
+  return `Usage: od-harness <command> [options]
 
 Commands:
   lint-scope                 Reject alternate lint configs, .eslintignore and ignored tracked files.
@@ -43,7 +46,7 @@ Commands:
                              --check  report drift without writing files
   agents docs [--json]       Check references in agent instruction files.
   agents size [--json]       Check expanded agent instruction sizes and AGENTS.md chains.
-  baseline move <from> <to>  After moving files (git mv, staged), move their entries in both
+${includeVerify ? "  verify [--quick | --ci]    Run the repository checks together. CI requires --base <ref>.\n" : ""}  baseline move <from> <to>  After moving files (git mv, staged), move their entries in both
                              baselines to the new paths. Each new file must be a rename git
                              sees (git diff -M${MOVE_SIMILARITY}% -l0), as ratchet requires.
                              --suppressions <path>  default: oxlint-suppressions.json
@@ -54,13 +57,17 @@ Commands:
 
 Options:
   --format text|json|github   Diagnostic output for lint-scope, size, ratchet, clones, unused,
-                             agents docs and agents size (default: text).
+                             ${includeVerify ? "agents docs, agents size and verify" : "agents docs and agents size"} (default: text).
   --json                     Print the legacy findings array for agents docs or agents size.
                              Use either --json or --format.
   --version                  Print the version of od-harness.
   --help                     Print this help.
 
 Run from the repository root.`;
+}
+
+const VERIFY_USAGE =
+  "Usage: od-harness verify [--quick | --ci] [--base <ref>] [--skip lint-scope] [--json | --format text|json|github]";
 
 /** An option's value, which must not be empty. */
 function nonEmpty(option: string, value: string): string {
@@ -129,15 +136,7 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
         ({ file, line, target, message, fix }) =>
           `${file}:${line}: ${target}: ${message} Fix: ${fix}`,
       );
-      const docs = "https://github.com/nexu-io/od-harness/blob/main/docs/agents.md";
-      const diagnostics = result.findings.map(({ file, line, kind, target, message, fix }) => ({
-        file,
-        line,
-        kind,
-        message: `${target}: ${message}`,
-        fix,
-        docs,
-      }));
+      const diagnostics = agentDiagnostics(result.findings);
       return printGate(
         `agents ${sub}`,
         { ok: result.ok, errors, diagnostics, notes: [] },
@@ -225,45 +224,95 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
     return print("baseline move", runBaselineMove(options), "");
   }
   if (command === undefined || command === "help" || command === "--help" || command === "-h") {
-    console.log(HELP);
+    console.log(help(true));
     return command === undefined ? 2 : 0;
   }
   throw new UsageError(`unknown command "${command}"`);
 }
 
-function printError(command: string | undefined, error: unknown): number {
-  if (
-    error instanceof UsageError ||
-    (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")
-  ) {
-    console.error(`od-harness: ${(error as Error).message}\n\n${HELP}`);
-    return 2;
+function verify(rest: string[], cwd: string, cli: string): number | Promise<number> {
+  const { values } = parseArgs({
+    args: rest,
+    options: {
+      quick: { type: "boolean" },
+      ci: { type: "boolean" },
+      base: { type: "string" },
+      skip: { type: "string" },
+      json: { type: "boolean" },
+      format: formatOption,
+      help: { type: "boolean" },
+    },
+  });
+  if (values.help) {
+    console.log(VERIFY_USAGE);
+    return 0;
   }
-  const name = command === "baseline" ? "baseline move" : command;
-  if (error instanceof EnvironmentError) {
-    const prefix = error instanceof HarnessConfigError ? "od-harness" : `od-harness ${name}`;
-    console.error(`${prefix}: ${error.message}`);
-    return 2;
+  requireWorkTree(cwd);
+  if (values.quick && values.ci) throw new UsageError("use either --quick or --ci");
+  if (values.skip !== undefined && values.skip !== "lint-scope") {
+    throw new UsageError("--skip accepts lint-scope");
   }
-  const systemError = systemErrorLine(error);
-  if (systemError !== null) {
-    console.error(`od-harness ${name}: ${systemError}`);
-    return 2;
+  const skipLintScope = values.skip === "lint-scope";
+  const base = values.base === undefined ? undefined : nonEmpty("--base", values.base);
+  const requested = outputFormat(values.format);
+  if (values.json && values.format !== undefined && requested !== "json") {
+    throw new UsageError(`--json conflicts with --format ${requested}`);
   }
-  console.error(`od-harness: ${(error as Error).stack ?? String(error)}`);
-  return 2;
+  const format = values.json ? "json" : requested;
+  if (values.ci) {
+    if (base === undefined) throw new UsageError("verify --ci requires --base <ref>");
+    return runVerify({ cwd, cli, mode: "ci", base, format, skipLintScope });
+  }
+  return runVerify({
+    cwd,
+    cli,
+    mode: values.quick ? "quick" : "default",
+    base,
+    format,
+    skipLintScope,
+  });
 }
 
-export function main(argv: [SynchronousRepositoryCommand, ...string[]], cwd?: string): number;
-export function main(argv: string[], cwd?: string): number | Promise<number>;
-export function main(argv: string[], cwd: string = process.cwd()): number | Promise<number> {
+export function main(
+  argv: [SynchronousRepositoryCommand, ...string[]],
+  cwd?: string,
+  cli?: string,
+): number;
+export function main(argv: string[], cwd?: string, cli?: string): number | Promise<number>;
+export function main(
+  argv: string[],
+  cwd: string = process.cwd(),
+  cli: string = fileURLToPath(new URL("./index.ts", import.meta.url)),
+): number | Promise<number> {
   const [command, ...rest] = argv;
+  const onError = (error: unknown): number => {
+    if (
+      error instanceof UsageError ||
+      (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")
+    ) {
+      console.error(
+        `od-harness: ${(error as Error).message}\n\n${command === "verify" ? VERIFY_USAGE : help(false)}`,
+      );
+      return 2;
+    }
+    const name = command === "baseline" ? "baseline move" : command;
+    if (error instanceof EnvironmentError) {
+      const prefix = error instanceof HarnessConfigError ? "od-harness" : `od-harness ${name}`;
+      console.error(`${prefix}: ${error.message}`);
+      return 2;
+    }
+    const systemError = systemErrorLine(error);
+    if (systemError !== null) {
+      console.error(`od-harness ${name}: ${systemError}`);
+      return 2;
+    }
+    console.error(`od-harness: ${(error as Error).stack ?? String(error)}`);
+    return 2;
+  };
   try {
-    const result = run(command, rest, cwd);
-    return typeof result === "number"
-      ? result
-      : result.catch((error) => printError(command, error));
+    const result = command === "verify" ? verify(rest, cwd, cli) : run(command, rest, cwd);
+    return typeof result === "number" ? result : result.catch(onError);
   } catch (error) {
-    return printError(command, error);
+    return onError(error);
   }
 }

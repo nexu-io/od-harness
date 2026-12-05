@@ -83,16 +83,19 @@ od-harness unused --base <ref>        no unused files, exports, dependencies tha
 od-harness baseline move <from> <to>  move baseline entries along with moved files
 od-harness init [--check]             generate or check repository agent configuration
 od-harness doctor                     check the installed harness version and Codex hook trust
+od-harness verify [--quick | --ci --base <ref>] [--skip lint-scope] [--format text|json|github]
 od-harness --version                  print the version
 ```
 
-See the [lint scope policy](docs/adopting.md#lint-scope) and the command guides for [size](docs/size.md), [ratchet](docs/ratchet.md), [clones](docs/clones.md), [unused](docs/unused.md) and [baseline move](docs/baseline-move.md).
+See the [lint scope policy](docs/adopting.md#lint-scope) and the command guides for [size](docs/size.md), [ratchet](docs/ratchet.md), [clones](docs/clones.md), [unused](docs/unused.md), [baseline move](docs/baseline-move.md) and [verify](docs/verify.md).
 
 Manage and check agent instructions with [the `agents` commands](docs/agents.md).
 
 File-based checks support `--format text|json|github`. Consumer scripts can reuse the reporter from `@opendesignai/harness/report`. [CLI diagnostics](docs/diagnostics.md)
 
 Generate and check repository hook configuration with [the agent setup commands](docs/agent-setup.md).
+
+Run `od-harness verify` to check a change locally. It includes the lint scope gate by default and can run the agent reference check when configured. [Verify guide](docs/verify.md)
 
 ## CI
 

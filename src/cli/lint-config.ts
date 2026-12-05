@@ -64,7 +64,7 @@ const settingsOf = (view: RuleView, rule: string): string =>
   ]);
 
 /** Oxlint's CLI script: the repository's own install first, else the peer of od-harness. */
-function oxlintBin(cwd: string): string | null {
+export function oxlintBin(cwd: string): string | null {
   for (const from of [path.join(cwd, "package.json"), import.meta.url]) {
     try {
       const manifest = createRequire(from).resolve("oxlint/package.json");
