@@ -2,6 +2,45 @@
 import { joinPaths, pathBasename } from "../paths.ts";
 import type { AnalyzedWriteTarget, ResolvedArg } from "./types.ts";
 
+const RSYNC_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "-e",
+  "--rsh",
+  "-f",
+  "--filter",
+  "--exclude",
+  "--include",
+  "--exclude-from",
+  "--include-from",
+  "--files-from",
+  "-T",
+  "--temp-dir",
+  "--backup-dir",
+  "--suffix",
+  "--chmod",
+  "--chown",
+  "--usermap",
+  "--groupmap",
+  "--log-file",
+  "--partial-dir",
+  "--compare-dest",
+  "--copy-dest",
+  "--link-dest",
+  "-B",
+  "--block-size",
+  "-M",
+  "--remote-option",
+  "--rsync-path",
+  "--out-format",
+  "--password-file",
+  "--port",
+  "--timeout",
+  "--max-size",
+  "--min-size",
+  "--max-delete",
+]);
+
+const DITTO_VALUE_FLAGS: ReadonlySet<string> = new Set(["--arch", "--bom", "--password"]);
+
 /** Extract write targets and inline code payloads from known file-writing commands. */
 export function extractCommandWriteTargets(
   cmdName: string,
@@ -21,6 +60,7 @@ export function extractCommandWriteTargets(
       cwdUnknown,
       ...(recursiveRemovalOrMove ? { recursiveRemovalOrMove: true } : {}),
       sourceCommand: rawCommand,
+      ...(arg.provenance ? { provenance: arg.provenance } : {}),
     });
   };
 
@@ -174,6 +214,44 @@ export function extractCommandWriteTargets(
                 cpRecursive,
               );
             }
+          }
+        }
+      }
+      break;
+    }
+
+    case "rsync":
+    case "ditto": {
+      // Copy tools whose last operand is the destination (a file or a directory).
+      const valueFlags = cmdName === "rsync" ? RSYNC_VALUE_FLAGS : DITTO_VALUE_FLAGS;
+      const positionals: ResolvedArg[] = [];
+      let removeSources = false;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        const v = a?.value;
+        if (!a) continue;
+        if (v === "--") {
+          positionals.push(...args.slice(i + 1));
+          break;
+        }
+        if (v && valueFlags.has(v)) {
+          i++;
+          continue;
+        }
+        if (v === "--remove-source-files") removeSources = true;
+        if (v?.startsWith("-")) continue;
+        positionals.push(a);
+      }
+      const dst = positionals.length >= 2 ? positionals[positionals.length - 1] : undefined;
+      if (dst) {
+        pushTarget(dst, true);
+        for (const src of positionals.slice(0, -1)) {
+          if (removeSources) pushTarget(src, true);
+          if (dst.isStatic && dst.value !== null && src.isStatic && src.value !== null) {
+            // `rsync -a dir/ dst` copies the contents of dir; `rsync -a file dst/` lands in dst/file.
+            if (src.value.endsWith("/")) continue;
+            const combined = joinPaths(dst.value, pathBasename(src.value));
+            pushTarget({ value: combined, raw: `${dst.raw}/${src.raw}`, isStatic: true }, true);
           }
         }
       }
@@ -508,6 +586,15 @@ export function extractCommandWriteTargets(
           if (v === "-W" || v === "-X") {
             i++;
             continue;
+          }
+          if (v === "-m") {
+            // `python -m json.tool <infile> <outfile>` writes <outfile>.
+            if (args[i + 1]?.value === "json.tool") {
+              const files = args.slice(i + 2).filter((a) => !a.value?.startsWith("-"));
+              const outFile = files.length >= 2 ? files[1] : undefined;
+              if (outFile) pushTarget(outFile);
+            }
+            break;
           }
           if (
             v === "-c" ||

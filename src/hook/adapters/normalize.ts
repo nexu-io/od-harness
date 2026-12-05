@@ -71,6 +71,20 @@ function extractCcEditTargets(toolName: string, toolInput: JsonRecord): EditTarg
     const content = asString(toolInput["content"]) ?? "";
     return [{ path: filePath, contentHint: content, fullOverwrite: true }];
   }
+  if (toolName === "MultiEdit") {
+    // Legacy Claude Code tool: one file, several old/new string pairs.
+    const filePath = asString(toolInput["file_path"]);
+    if (!filePath) return [];
+    const snippets: string[] = [];
+    const edits = toolInput["edits"];
+    if (Array.isArray(edits)) {
+      for (const item of edits) {
+        if (!isRecord(item)) continue;
+        snippets.push(asString(item["old_string"]) ?? "", asString(item["new_string"]) ?? "");
+      }
+    }
+    return [{ path: filePath, contentHint: snippets.join("\n"), fullOverwrite: false }];
+  }
   if (toolName === "NotebookEdit") {
     const nbPath = asString(toolInput["notebook_path"]) ?? asString(toolInput["file_path"]);
     if (!nbPath) return [];
@@ -120,8 +134,8 @@ function extractCcOrCodexToolResult(rawResponse: unknown): string | null {
   return null;
 }
 
-const CC_EDIT_TOOLS = new Set(["Edit", "Write", "NotebookEdit"]);
-const CODEX_EDIT_TOOLS = new Set(["apply_patch", "Edit", "Write"]);
+const CC_EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+const CODEX_EDIT_TOOLS = new Set(["apply_patch", "Edit", "Write", "MultiEdit"]);
 const AGY_EDIT_TOOLS = new Set(["write_file", "edit_file"]);
 
 function normalizeCcPayload(event: HookEventKind, payload: JsonRecord): NormalizedHookInput {
@@ -148,7 +162,7 @@ function normalizeCcPayload(event: HookEventKind, payload: JsonRecord): Normaliz
     editTargets = extractCcEditTargets(toolName, toolInput);
   }
 
-  if (event === "pre-bash" && toolName === "Bash" && command === null) {
+  if (isPreToolEvent(event) && toolName === "Bash" && command === null) {
     throw new HookPayloadError(
       "MISSING_FIELD",
       "Claude Code PreToolUse(Bash) payload is missing 'tool_input.command'.",
@@ -156,7 +170,7 @@ function normalizeCcPayload(event: HookEventKind, payload: JsonRecord): Normaliz
   }
 
   if (
-    event === "pre-edit" &&
+    isPreToolEvent(event) &&
     toolName !== null &&
     CC_EDIT_TOOLS.has(toolName) &&
     editTargets.length === 0
@@ -222,7 +236,7 @@ function normalizeCodexPayload(event: HookEventKind, payload: JsonRecord): Norma
     editTargets = extractCcEditTargets(toolName, toolInput);
   }
 
-  if (event === "pre-bash" && toolName === "Bash" && command === null) {
+  if (isPreToolEvent(event) && toolName === "Bash" && command === null) {
     throw new HookPayloadError(
       "MISSING_FIELD",
       "Codex PreToolUse(Bash) payload is missing 'tool_input.command'.",
@@ -230,7 +244,7 @@ function normalizeCodexPayload(event: HookEventKind, payload: JsonRecord): Norma
   }
 
   if (
-    event === "pre-edit" &&
+    isPreToolEvent(event) &&
     toolName !== null &&
     CODEX_EDIT_TOOLS.has(toolName) &&
     editTargets.length === 0
@@ -290,7 +304,7 @@ function normalizeAgyPayload(event: HookEventKind, payload: JsonRecord): Normali
     editTargets = extractAgyEditTargets(toolName, toolArgs);
   }
 
-  if (event === "pre-bash" && toolName === "run_command" && command === null) {
+  if (isPreToolEvent(event) && toolName === "run_command" && command === null) {
     throw new HookPayloadError(
       "MISSING_FIELD",
       "Antigravity PreToolUse(run_command) payload is missing 'toolCall.args.CommandLine'.",
@@ -298,7 +312,7 @@ function normalizeAgyPayload(event: HookEventKind, payload: JsonRecord): Normali
   }
 
   if (
-    event === "pre-edit" &&
+    isPreToolEvent(event) &&
     toolName !== null &&
     AGY_EDIT_TOOLS.has(toolName) &&
     editTargets.length === 0

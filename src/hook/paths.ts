@@ -18,6 +18,11 @@ export const D_CLASS_PATTERNS: readonly string[] = [
   "node_modules/@opendesignai/harness",
   "**/node_modules/@opendesignai/harness/**",
   "**/node_modules/@opendesignai/harness",
+  // pnpm keeps the package itself in its virtual store; `node_modules/@opendesignai/harness` links to it.
+  "node_modules/.pnpm/@opendesignai+harness@*/**",
+  "node_modules/.pnpm/@opendesignai+harness@*",
+  "**/node_modules/.pnpm/@opendesignai+harness@*/**",
+  "**/node_modules/.pnpm/@opendesignai+harness@*",
 ];
 
 export const G_CLASS_PATTERNS: readonly string[] = [
@@ -103,6 +108,7 @@ export const PROTECTED_LITERAL_FRAGMENTS: readonly string[] = [
   "pnpm-workspace.yaml",
   "AGENTS.md",
   "node_modules/@opendesignai/harness",
+  "@opendesignai+harness",
 ];
 
 export const MANAGED_BLOCK_BEGIN_MARKER = "od-harness:begin";

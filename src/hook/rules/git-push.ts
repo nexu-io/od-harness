@@ -1,13 +1,38 @@
 // Structured `git push` policy evaluator (Plan 2.1.2 rows 1, 4, 5, 6, 7, 7b, 8, 9).
+import { resolveLongOption } from "../shell/options.ts";
 import type { ResolvedArg } from "../shell/types.ts";
 import type { HookEvalContext, PushTargetInfo, RuleVerdict } from "../types.ts";
 import {
-  RULE_TABLE,
-  getRuleDecision,
+  getIntegrationBranchPatterns,
   isIntegrationBranch,
   isPilotBranch,
   isProtectedTag,
 } from "./data.ts";
+import { makeVerdict } from "./verdict.ts";
+
+/**
+ * Long options of `git push` that change what is pushed. git accepts any unambiguous prefix
+ * (`--delet`, `--force-wi`, `--al`, `--m`), so a token that abbreviates one of these is read as it.
+ */
+const PUSH_LONG_OPTIONS: readonly string[] = [
+  "--no-verify",
+  "--force",
+  "--force-with-lease",
+  "--force-if-includes",
+  "--delete",
+  "--all",
+  "--branches",
+  "--mirror",
+  "--tags",
+  "--follow-tags",
+  "--prune",
+];
+const PUSH_LONG_VALUE_OPTIONS: readonly string[] = [
+  "--repo",
+  "--receive-pack",
+  "--exec",
+  "--push-option",
+];
 
 interface ParsedRefspec {
   readonly raw: string;
@@ -16,16 +41,6 @@ interface ParsedRefspec {
   readonly src: string;
   readonly dst: string;
   readonly isTag: boolean;
-}
-
-function makeVerdict(ruleId: string, ctx: HookEvalContext, reason: string): RuleVerdict {
-  const def = RULE_TABLE[ruleId];
-  return {
-    ruleId,
-    row: def?.row ?? "?",
-    decision: getRuleDecision(ruleId, ctx.agent),
-    reason,
-  };
 }
 
 function parseRefspec(raw: string): ParsedRefspec {
@@ -109,6 +124,109 @@ function evaluatePushTarget(
   }
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * True when the static fragments of a partly dynamic destination name a protected branch:
+ * `pilot/`, a `release/`-style prefix, or an integration branch as a whole path component.
+ */
+function fragmentsNameProtectedBranch(
+  segments: readonly (string | null)[],
+  ctx: HookEvalContext,
+): boolean {
+  const text = segments.map((seg) => seg ?? "\0").join("");
+  if (text.includes("pilot/")) return true;
+  for (const pattern of getIntegrationBranchPatterns(ctx.config)) {
+    if (pattern.endsWith("/*")) {
+      if (text.includes(pattern.slice(0, -1))) return true;
+    } else if (new RegExp(`(?:^|[/:\\0])${escapeRegExp(pattern)}(?:$|\\0)`).test(text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * A refspec argument that is not fully static (`"$(git rev-parse HEAD):refs/heads/main"`):
+ * a static destination after the last static `:` is judged as such; a dynamic source may expand to
+ * `+src` or to nothing (a deletion), so pilot branches are denied and other branches stay unresolved.
+ */
+function evaluateDynamicRefspec(
+  refArg: ResolvedArg,
+  force: boolean,
+  isDelete: boolean,
+  ctx: HookEvalContext,
+  verdicts: RuleVerdict[],
+): void {
+  const segments = refArg.segments ?? [null];
+  let colonSeg = -1;
+  for (let k = segments.length - 1; k >= 0; k--) {
+    if (segments[k]?.includes(":")) {
+      colonSeg = k;
+      break;
+    }
+  }
+  const head = colonSeg === -1 ? null : (segments[colonSeg] ?? "");
+  const dstSegments =
+    colonSeg === -1
+      ? segments
+      : [head?.slice(head.lastIndexOf(":") + 1) ?? "", ...segments.slice(colonSeg + 1)];
+  const dstStatic = colonSeg !== -1 && dstSegments.every((seg) => seg !== null);
+  if (dstStatic) {
+    const dst = dstSegments.join("");
+    const srcForced = typeof segments[0] === "string" && (segments[0] ?? "").startsWith("+");
+    if (dst.includes("*")) {
+      verdicts.push(
+        makeVerdict(
+          "git-push-all",
+          ctx,
+          `Wildcard refspec '${refArg.raw}' pushes many refs at once.`,
+        ),
+      );
+      return;
+    }
+    const target = {
+      dstBranch: dst,
+      isTag: dst.startsWith("refs/tags/") || (!dst.includes("/") && isProtectedTag(dst)),
+      isForce: force || srcForced,
+      isDelete,
+    };
+    if (isIntegrationBranch(dst, ctx.config) || target.isTag) {
+      evaluatePushTarget(target, ctx, verdicts);
+      return;
+    }
+    if (isPilotBranch(dst)) {
+      verdicts.push(
+        makeVerdict(
+          "git-push-pilot-destructive",
+          ctx,
+          `Refspec '${refArg.raw}' has a dynamic source that may force-push or delete pilot branch '${dst}'.`,
+        ),
+      );
+      return;
+    }
+    evaluatePushTarget(target, ctx, verdicts);
+  } else if (fragmentsNameProtectedBranch(dstSegments, ctx)) {
+    verdicts.push(
+      makeVerdict(
+        "git-push-integration",
+        ctx,
+        `Dynamic refspec '${refArg.raw}' targets a protected branch name and is denied.`,
+      ),
+    );
+    return;
+  }
+  verdicts.push(
+    makeVerdict(
+      "git-push-bare",
+      ctx,
+      `Dynamic refspec '${refArg.raw}' in git push cannot be verified statically.`,
+    ),
+  );
+}
+
 export function evaluateGitPush(
   subArgs: readonly ResolvedArg[],
   ctx: HookEvalContext,
@@ -117,10 +235,8 @@ export function evaluateGitPush(
   let hasForceFlag = false;
   let hasDeleteFlag = false;
   let hasAllOrMirrorOrTags = false;
+  let hasPrune = false;
   const positionals: ResolvedArg[] = [];
-
-  // Note: `--signed` is a boolean toggle (`--signed=if-asked` uses `=`), so it is NOT in valueFlags.
-  const valueFlags = new Set(["--repo", "--receive-pack", "--exec", "-o", "--push-option"]);
 
   let afterDashDash = false;
   for (let i = 0; i < subArgs.length; i++) {
@@ -131,8 +247,9 @@ export function evaluateGitPush(
       afterDashDash = true;
       continue;
     }
-    if (!afterDashDash && v?.startsWith("-")) {
-      if (v === "--no-verify") {
+    if (!afterDashDash && v?.startsWith("--")) {
+      const option = resolveLongOption(v, PUSH_LONG_OPTIONS);
+      if (option === "--no-verify") {
         verdicts.push(
           makeVerdict(
             "git-bypass-hooks",
@@ -140,43 +257,25 @@ export function evaluateGitPush(
             "Bypassing git push hooks with '--no-verify' is denied.",
           ),
         );
-        continue;
-      }
-      if (
-        v === "-f" ||
-        v === "--force" ||
-        v === "--force-with-lease" ||
-        v.startsWith("--force-with-lease=") ||
-        v === "--force-if-includes"
-      ) {
+      } else if (option?.startsWith("--force")) {
         hasForceFlag = true;
-        continue;
-      }
-      if (v === "-d" || v === "--delete") {
+      } else if (option === "--delete") {
         hasDeleteFlag = true;
-        continue;
-      }
-      if (
-        v === "--all" ||
-        v === "--branches" ||
-        v === "--mirror" ||
-        v === "--tags" ||
-        v === "--follow-tags"
-      ) {
+      } else if (option === "--prune") {
+        hasPrune = true;
+      } else if (option !== null) {
         hasAllOrMirrorOrTags = true;
-        continue;
-      }
-      // Check combined short flags (e.g. `-fu`, `-df`)
-      if (!v.startsWith("--") && v.length > 2) {
-        const flags = v.slice(1);
-        if (flags.includes("f")) hasForceFlag = true;
-        if (flags.includes("d")) hasDeleteFlag = true;
-        continue;
-      }
-      if (valueFlags.has(v)) {
+      } else if (!v.includes("=") && resolveLongOption(v, PUSH_LONG_VALUE_OPTIONS) !== null) {
         i++;
-        continue;
       }
+      continue;
+    }
+    if (!afterDashDash && v?.startsWith("-") && v.length > 1) {
+      // Short flags, also combined (`-f`, `-d`, `-fu`, `-df`); `-o <option>` takes a value.
+      const flags = v.slice(1);
+      if (flags.includes("f")) hasForceFlag = true;
+      if (flags.includes("d")) hasDeleteFlag = true;
+      if (flags.endsWith("o")) i++;
       continue;
     }
     positionals.push(a);
@@ -188,6 +287,15 @@ export function evaluateGitPush(
         "git-push-all",
         ctx,
         "Pushing all refs (`--all`, `--mirror`, `--tags`, or `--follow-tags`) is denied.",
+      ),
+    );
+  }
+  if (hasPrune) {
+    verdicts.push(
+      makeVerdict(
+        "git-push-all",
+        ctx,
+        "`git push --prune` deletes every remote branch without a local counterpart and is denied.",
       ),
     );
   }
@@ -251,17 +359,22 @@ export function evaluateGitPush(
     }
 
     if (!refArg.isStatic || refArg.value === null) {
-      verdicts.push(
-        makeVerdict(
-          "git-push-bare",
-          ctx,
-          `Dynamic refspec '${refArg.raw}' in git push cannot be verified statically.`,
-        ),
-      );
+      evaluateDynamicRefspec(refArg, hasForceFlag, hasDeleteFlag, ctx, verdicts);
       continue;
     }
 
     const spec = parseRefspec(refArg.value);
+    // Wildcard refspecs (`refs/heads/*:refs/heads/*`, `refs/tags/*`) push many refs, like `--all`.
+    if (spec.src.includes("*") || spec.dst.includes("*")) {
+      verdicts.push(
+        makeVerdict(
+          "git-push-all",
+          ctx,
+          `Wildcard refspec '${spec.raw}' pushes many refs at once (like \`--all\` / \`--tags\`) and is denied.`,
+        ),
+      );
+      continue;
+    }
     const isHeadRef = spec.dst === "HEAD" || spec.dst === "@";
     if (isHeadRef) {
       if (ctx.resolvedPushTargets && ctx.resolvedPushTargets.length > 0) {

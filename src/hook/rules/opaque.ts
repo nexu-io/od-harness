@@ -1,0 +1,84 @@
+// Keyword fallback for commands the parser cannot resolve, and PowerShell idioms (Plan 2.1.6, 2.4.5).
+import { findProtectedLiteralMention } from "../paths.ts";
+import type { HookEvalContext, RuleVerdict } from "../types.ts";
+import { ASK_KEYWORDS, DENY_KEYWORDS } from "./data.ts";
+import { makeVerdict } from "./verdict.ts";
+
+/** Check PowerShell-specific destructive/write idioms (Plan 2.4.5). */
+export function evaluatePowerShellIdioms(
+  rawText: string,
+  ctx: HookEvalContext,
+  verdicts: RuleVerdict[],
+): boolean {
+  let matched = false;
+  if (
+    /\bRemove-Item\b/i.test(rawText) &&
+    /(?:-Recurse|-r\b)/i.test(rawText) &&
+    /(?:^|\s|['"\\/])\.git(?:['"\\/\s]|$)/i.test(rawText)
+  ) {
+    verdicts.push(
+      makeVerdict(
+        "shell-write-protected",
+        ctx,
+        "PowerShell `Remove-Item -Recurse` targeting `.git` is denied.",
+        { opaqueFallback: true },
+      ),
+    );
+    matched = true;
+  }
+  if (/\b(?:Set-Content|Out-File|Add-Content)\b/i.test(rawText)) {
+    const hit = findProtectedLiteralMention(rawText, ctx.config);
+    if (hit !== null) {
+      verdicts.push(
+        makeVerdict(
+          "shell-write-protected",
+          ctx,
+          `PowerShell file write targeting protected path '${hit}' is denied.`,
+          { opaqueFallback: true },
+        ),
+      );
+      matched = true;
+    }
+  }
+  return matched;
+}
+
+export function evaluateOpaqueKeywordFallback(
+  rawText: string,
+  reason: string,
+  ctx: HookEvalContext,
+  verdicts: RuleVerdict[],
+): string | null {
+  if (evaluatePowerShellIdioms(rawText, ctx, verdicts)) return null;
+
+  const lower = rawText.toLowerCase();
+  for (const kw of DENY_KEYWORDS) {
+    if (lower.includes(kw.toLowerCase())) {
+      verdicts.push(
+        makeVerdict(
+          "opaque-deny",
+          ctx,
+          `Unresolvable shell command (${reason}) matched deny keyword '${kw}' and was denied.`,
+          { opaqueFallback: true },
+        ),
+      );
+      return null;
+    }
+  }
+
+  for (const kw of ASK_KEYWORDS) {
+    if (lower.includes(kw.toLowerCase())) {
+      verdicts.push(
+        makeVerdict(
+          "opaque-ask",
+          ctx,
+          `Unresolvable shell command (${reason}) matched gated keyword '${kw}'.`,
+          { opaqueFallback: true },
+        ),
+      );
+      return null;
+    }
+  }
+
+  return `Allowed opaque command after keyword check (${reason}).`;
+}

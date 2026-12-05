@@ -251,44 +251,34 @@ export function defineHook(spec: HookHandlerSpec): DefinedHook {
   };
 }
 
+/**
+ * PreToolUse policy for one tool call, chosen by the tool rather than by the event it was routed to:
+ * a shell tool (`Bash`, `run_command`) is evaluated as a command and an edit tool (`Write`,
+ * `MultiEdit`, `apply_patch`, `write_file`, ...) by its targets, whether the agent's configuration
+ * sent it to `pre-bash` or `pre-edit`. Other tools are allowed (explicitly on Antigravity).
+ */
+function evaluatePreToolCall(input: NormalizedHookInput, ctx: HookRuntimeContext): HookOutcome {
+  const evalCtx: HookEvalContext = {
+    agent: ctx.agent,
+    repoRoot: ctx.repoRoot,
+    cwd: input.cwd,
+    ...(ctx.platform ? { platform: ctx.platform } : {}),
+    ...(ctx.config ? { config: ctx.config } : {}),
+    ...(ctx.resolvedPushTargets ? { resolvedPushTargets: ctx.resolvedPushTargets } : {}),
+  };
+  if (input.command !== null) {
+    return verdictToOutcome(evaluateShellCommand(input.command, evalCtx).verdict);
+  }
+  if (input.editTargets.length > 0) {
+    return verdictToOutcome(evaluateEditTool(input.editTargets, evalCtx));
+  }
+  return { decision: "allow" };
+}
+
 /** Create the default stateless A4-1a hook registry with all handlers wrapped by `defineHook`. */
 export function createCoreHookRegistry(): HookRegistry {
-  const preBash = defineHook({
-    event: "pre-bash",
-    handler(input, ctx) {
-      if (input.command === null) {
-        return { decision: "allow" };
-      }
-      const evalCtx: HookEvalContext = {
-        agent: ctx.agent,
-        repoRoot: ctx.repoRoot,
-        cwd: input.cwd,
-        ...(ctx.platform ? { platform: ctx.platform } : {}),
-        ...(ctx.config ? { config: ctx.config } : {}),
-        ...(ctx.resolvedPushTargets ? { resolvedPushTargets: ctx.resolvedPushTargets } : {}),
-      };
-      const result = evaluateShellCommand(input.command, evalCtx);
-      return verdictToOutcome(result.verdict);
-    },
-  });
-
-  const preEdit = defineHook({
-    event: "pre-edit",
-    handler(input, ctx) {
-      if (input.editTargets.length === 0) {
-        return { decision: "allow" };
-      }
-      const evalCtx: HookEvalContext = {
-        agent: ctx.agent,
-        repoRoot: ctx.repoRoot,
-        cwd: input.cwd,
-        ...(ctx.platform ? { platform: ctx.platform } : {}),
-        ...(ctx.config ? { config: ctx.config } : {}),
-      };
-      const verdict = evaluateEditTool(input.editTargets, evalCtx);
-      return verdictToOutcome(verdict);
-    },
-  });
+  const preBash = defineHook({ event: "pre-bash", handler: evaluatePreToolCall });
+  const preEdit = defineHook({ event: "pre-edit", handler: evaluatePreToolCall });
 
   const postTool = defineHook({
     event: "post-tool",

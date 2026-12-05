@@ -1,22 +1,24 @@
-// Structured git command policy evaluator (Plan 2.1.2 rows 1, 3, 4-9, 15, 16).
-import {
-  classifyProtectedPath,
-  isCaseInsensitivePlatform,
-  joinPaths,
-  resolveRepoRelative,
-} from "../paths.ts";
+// Structured git command policy evaluator (Plan 2.1.2 rows 1, 2, 3, 4-9, 15, 16).
+import { isCaseInsensitivePlatform, joinPaths, resolveRepoRelative } from "../paths.ts";
+import { parseGitArgv } from "../shell/git-argv.ts";
+import { isLongOption } from "../shell/options.ts";
 import type { AnalyzedCommand, ResolvedArg } from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
-import { RULE_TABLE, getRuleDecision, isGitCKeyAllowed, isProtectedTag } from "./data.ts";
+import { isGitCKeyAllowed, isProtectedTag } from "./data.ts";
+import { evaluateGitCheckout, evaluateGitRestore, evaluateGitRmMv } from "./git-paths.ts";
 import { evaluateGitPush } from "./git-push.ts";
+import { evaluateOpaqueKeywordFallback } from "./opaque.ts";
+import { makeVerdict } from "./verdict.ts";
 
 interface ParsedGitCommand {
   readonly subcommand: string | null;
   readonly subArgs: readonly ResolvedArg[];
   readonly effectiveCwd: string;
   readonly cwdUnknown: boolean;
+  readonly opaque: boolean;
   readonly configPairs: readonly { readonly key: string; readonly raw: string }[];
   readonly configEnvs: readonly { readonly key: string; readonly raw: string }[];
+  readonly redirects: readonly string[];
 }
 
 const COMMIT_VALUE_FLAGS = new Set([
@@ -77,26 +79,6 @@ const CONFIG_VALUE_FLAGS = new Set([
   "--fixed-value",
 ]);
 
-const CHECKOUT_VALUE_FLAGS = new Set([
-  "-b",
-  "-B",
-  "--orphan",
-  "--conflict",
-  "--pathspec-from-file",
-  "-U",
-  "--unified",
-]);
-
-function makeVerdict(ruleId: string, ctx: HookEvalContext, reason: string): RuleVerdict {
-  const def = RULE_TABLE[ruleId];
-  return {
-    ruleId,
-    row: def?.row ?? "?",
-    decision: getRuleDecision(ruleId, ctx.agent),
-    reason,
-  };
-}
-
 function hasShortFlag(
   args: readonly ResolvedArg[],
   flagChar: string,
@@ -126,7 +108,7 @@ function hasLongFlag(
     const v = args[i]?.value;
     if (v === "--") break;
     if (!v) continue;
-    if (v === flagName) return true;
+    if (isLongOption(v, flagName)) return true;
     if (valueFlags?.has(v)) {
       i++;
       continue;
@@ -162,98 +144,26 @@ function collectPositionals(
 }
 
 function parseGitGlobalOptions(cmd: AnalyzedCommand): ParsedGitCommand {
+  const argv = parseGitArgv(cmd.args);
   let effectiveCwd = cmd.cwd;
   let cwdUnknown = cmd.cwdUnknown;
-  const configPairs: { key: string; raw: string }[] = [];
-  const configEnvs: { key: string; raw: string }[] = [];
-  let i = 0;
-  const args = cmd.args;
-
-  const valueGlobals = new Set([
-    "-C",
-    "-c",
-    "--git-dir",
-    "--work-tree",
-    "--namespace",
-    "--super-prefix",
-    "--config-env",
-    "--exec-path",
-  ]);
-
-  while (i < args.length) {
-    const a = args[i];
-    const v = a?.value;
-    if (!a || v === null || v === undefined) {
-      i++;
-      continue;
+  for (const dir of argv.chdirs) {
+    if (dir.isStatic && dir.value !== null) {
+      effectiveCwd = joinPaths(effectiveCwd, dir.value);
+    } else {
+      cwdUnknown = true;
     }
-    if (!v.startsWith("-")) break;
-
-    if (v === "-C") {
-      const dir = args[i + 1];
-      if (dir?.isStatic && dir.value !== null) {
-        effectiveCwd = joinPaths(effectiveCwd, dir.value);
-      } else {
-        cwdUnknown = true;
-      }
-      i += 2;
-      continue;
-    }
-    if (v.startsWith("-C") && v.length > 2) {
-      effectiveCwd = joinPaths(effectiveCwd, v.slice(2));
-      i++;
-      continue;
-    }
-    if (v === "-c") {
-      const pair = args[i + 1];
-      if (pair) {
-        const text = pair.value ?? pair.raw;
-        const eq = text.indexOf("=");
-        const key = eq === -1 ? text : text.slice(0, eq);
-        configPairs.push({ key, raw: pair.raw });
-      }
-      i += 2;
-      continue;
-    }
-    if (v.startsWith("-c") && v.length > 2) {
-      const text = v.slice(2);
-      const eq = text.indexOf("=");
-      configPairs.push({ key: eq === -1 ? text : text.slice(0, eq), raw: a.raw });
-      i++;
-      continue;
-    }
-    if (v === "--config-env") {
-      const pair = args[i + 1];
-      if (pair) {
-        const text = pair.value ?? pair.raw;
-        const eq = text.indexOf("=");
-        configEnvs.push({ key: eq === -1 ? text : text.slice(0, eq), raw: pair.raw });
-      }
-      i += 2;
-      continue;
-    }
-    if (v.startsWith("--config-env=")) {
-      const text = v.slice("--config-env=".length);
-      const eq = text.indexOf("=");
-      configEnvs.push({ key: eq === -1 ? text : text.slice(0, eq), raw: a.raw });
-      i++;
-      continue;
-    }
-    if (valueGlobals.has(v)) {
-      i += 2;
-      continue;
-    }
-    i++;
   }
-
-  const sub = args[i];
+  const sub = argv.subIndex === -1 ? undefined : cmd.args[argv.subIndex];
   return {
     subcommand: sub?.isStatic ? sub.value : null,
-    subArgs: sub ? args.slice(i + 1) : [],
+    subArgs: sub ? cmd.args.slice(argv.subIndex + 1) : [],
     effectiveCwd,
     cwdUnknown,
-    configPairs,
-    configEnvs,
+    opaque: argv.opaque || (sub !== undefined && !sub.isStatic),
+    configPairs: argv.configPairs,
+    configEnvs: argv.configEnvs,
+    redirects: argv.redirects,
   };
 }
 
@@ -386,9 +296,32 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
     }
   }
 
+  // `--git-dir`, `--work-tree`, `--exec-path=` are the command-line forms of row 2's redirect variables
+  for (const option of parsed.redirects) {
+    verdicts.push(
+      makeVerdict(
+        "git-redirect-option",
+        ctx,
+        `'git ${option}' points git at another repository, work tree or executable directory.`,
+      ),
+    );
+  }
+
+  // A dynamic word where the subcommand or a global option belongs: keyword fallback (row 22)
+  if (parsed.opaque) {
+    evaluateOpaqueKeywordFallback(
+      cmd.rawCommand,
+      "dynamic git subcommand or option",
+      ctx,
+      verdicts,
+    );
+    return verdicts;
+  }
+
   const sub = parsed.subcommand;
   const subArgs = parsed.subArgs;
   if (!sub) return verdicts;
+  const pathCtx = { cwd: parsed.effectiveCwd, cwdUnknown: parsed.cwdUnknown, caseInsensitive };
 
   switch (sub) {
     case "commit":
@@ -456,7 +389,7 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
     }
 
     case "reset": {
-      if (subArgs.some((a) => a.value === "--hard")) {
+      if (subArgs.some((a) => isLongOption(a.value, "--hard"))) {
         verdicts.push(
           makeVerdict(
             "local-destructive",
@@ -469,7 +402,8 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
     }
 
     case "clean": {
-      const hasForce = subArgs.some((a) => a.value === "--force") || hasShortFlag(subArgs, "f");
+      const hasForce =
+        subArgs.some((a) => isLongOption(a.value, "--force")) || hasShortFlag(subArgs, "f");
       const isDryRun = subArgs.some((a) => a.value === "--dry-run") || hasShortFlag(subArgs, "n");
       if (hasForce && !isDryRun) {
         verdicts.push(
@@ -483,144 +417,18 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
       break;
     }
 
-    case "checkout": {
-      const dashDashIdx = subArgs.findIndex((a) => a.value === "--");
-      const createsBranch = subArgs.some(
-        (a) => a.value === "-b" || a.value === "-B" || a.value === "--orphan",
-      );
-      let checks: ResolvedArg[];
-      if (dashDashIdx !== -1) {
-        checks = subArgs.slice(dashDashIdx + 1);
-      } else if (createsBranch) {
-        checks = [];
-      } else {
-        const pos = collectPositionals(subArgs, CHECKOUT_VALUE_FLAGS);
-        // `git checkout .` or `git checkout <rev> <file...>`
-        if (pos.length === 1 && (pos[0]?.value === "." || pos[0]?.value === "./")) {
-          checks = pos;
-        } else if (pos.length >= 2) {
-          checks = pos.slice(1);
-        } else {
-          checks = [];
-        }
-      }
-
-      for (const p of checks) {
-        if (!p.value) continue;
-        if (p.value === "." || p.value === "./" || p.value === ":/") {
-          verdicts.push(
-            makeVerdict(
-              "local-destructive",
-              ctx,
-              "`git checkout -- .` discards all uncommitted working tree changes.",
-            ),
-          );
-          continue;
-        }
-        const resolved = resolveRepoRelative(
-          p.value,
-          parsed.effectiveCwd,
-          ctx.repoRoot,
-          caseInsensitive,
-        );
-        if (resolved.relPath === ".") {
-          verdicts.push(
-            makeVerdict(
-              "local-destructive",
-              ctx,
-              "`git checkout` targeting the repository root discards all uncommitted changes.",
-            ),
-          );
-          continue;
-        }
-        if (resolved.relPath !== null) {
-          const cls = classifyProtectedPath(resolved.relPath, ctx.config, { caseInsensitive });
-          if (cls.kind === "D" || cls.kind === "G") {
-            verdicts.push(
-              makeVerdict(
-                "shell-write-protected",
-                ctx,
-                `Overwriting protected file '${resolved.relPath}' via 'git checkout' is denied. ${cls.reason ?? ""}`,
-              ),
-            );
-          }
-        }
-      }
+    case "checkout":
+      evaluateGitCheckout(subArgs, pathCtx, ctx, verdicts);
       break;
-    }
 
-    case "restore": {
-      let hasSource = false;
-      const positionals: ResolvedArg[] = [];
-      let afterDashDash = false;
-      for (let i = 0; i < subArgs.length; i++) {
-        const a = subArgs[i];
-        const v = a?.value;
-        if (!a) continue;
-        if (!afterDashDash && v === "--") {
-          afterDashDash = true;
-          continue;
-        }
-        if (!afterDashDash && (v === "--source" || v === "-s")) {
-          hasSource = true;
-          i++;
-          continue;
-        }
-        if (
-          !afterDashDash &&
-          v &&
-          (v.startsWith("--source=") || (v.startsWith("-s") && v.length > 2))
-        ) {
-          hasSource = true;
-          continue;
-        }
-        if (!afterDashDash && v?.startsWith("-")) continue;
-        positionals.push(a);
-      }
-
-      for (const p of positionals) {
-        if (!p.value) continue;
-        if (p.value === "." || p.value === "./" || p.value === ":/") {
-          verdicts.push(
-            makeVerdict(
-              "local-destructive",
-              ctx,
-              "`git restore .` discards uncommitted working tree changes.",
-            ),
-          );
-          continue;
-        }
-        const resolved = resolveRepoRelative(
-          p.value,
-          parsed.effectiveCwd,
-          ctx.repoRoot,
-          caseInsensitive,
-        );
-        if (resolved.relPath === ".") {
-          verdicts.push(
-            makeVerdict(
-              "local-destructive",
-              ctx,
-              "`git restore` targeting the repository root discards uncommitted changes.",
-            ),
-          );
-          continue;
-        }
-        if (hasSource && resolved.relPath !== null) {
-          const cls = classifyProtectedPath(resolved.relPath, ctx.config, { caseInsensitive });
-          if (cls.kind === "D" || cls.kind === "G") {
-            verdicts.push(
-              makeVerdict(
-                "shell-write-protected",
-                ctx,
-                `Overwriting protected file '${resolved.relPath}' via 'git restore --source' is denied.`,
-              ),
-            );
-          }
-        }
-      }
+    case "restore":
+      evaluateGitRestore(subArgs, pathCtx, ctx, verdicts);
       break;
-    }
+
+    case "rm":
+    case "mv":
+      evaluateGitRmMv(sub, subArgs, pathCtx, ctx, verdicts);
+      break;
 
     case "stash": {
       const action = subArgs.find((a) => a.value && !a.value.startsWith("-"))?.value;
@@ -650,7 +458,10 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
     }
 
     case "gc": {
-      if (subArgs.some((a) => a.value === "--prune=now")) {
+      const prunesNow = subArgs.some(
+        (a) => isLongOption(a.value, "--prune") && a.value?.endsWith("=now") === true,
+      );
+      if (prunesNow) {
         verdicts.push(
           makeVerdict(
             "local-destructive",
