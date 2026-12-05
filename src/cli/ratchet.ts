@@ -122,7 +122,8 @@ function release(spec: string | null, workspace: string | null): string | null {
 export function runRatchet(options: RatchetOptions): RatchetResult {
   const { cwd } = options;
   const found = baseCommit(options);
-  if ("skip" in found) return { ok: true, errors: [], notes: [], findings: [], skipped: found.skip };
+  if ("skip" in found)
+    return { ok: true, errors: [], notes: [], findings: [], skipped: found.skip };
   // `ref` names the base in commands the messages suggest; `at` describes it.
   const { commit, ref, label: at } = found;
   const suppressionsPath = options.suppressions ?? SUPPRESSIONS;

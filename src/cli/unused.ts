@@ -26,7 +26,7 @@ import { SCRIPT_EXTENSIONS, changedIgnoredFiles, hidingTags, scriptPathspecs } f
 
 import {
   commandDocs,
-  finding,
+  finding as reportFinding,
   guidance,
   type Finding as ReportFinding,
   type Outcome,
@@ -145,7 +145,7 @@ function runKnip(dir: string, label: string): KnipFinding[] {
     for (const item of row.files ?? [])
       findings.push({ type: "files", file: item.name, name: item.name });
     for (const item of row.exports ?? []) {
-      findings.push({ type: "exports", file: row.file, name: item.name, ...line(item) });
+      findings.push({ type: "exports", file: row.file, name: item.name, ...lineOf(item) });
     }
     for (const field of DEPENDENCY_KEYS) {
       for (const item of row[field] ?? []) {
@@ -154,7 +154,7 @@ function runKnip(dir: string, label: string): KnipFinding[] {
           file: row.file,
           name: item.name,
           field,
-          ...line(item),
+          ...lineOf(item),
         });
       }
     }
@@ -162,7 +162,7 @@ function runKnip(dir: string, label: string): KnipFinding[] {
   return findings;
 }
 
-function line(item: KnipItem): { line?: number } {
+function lineOf(item: KnipItem): { line?: number } {
   return item.line === undefined ? {} : { line: item.line };
 }
 
@@ -333,7 +333,7 @@ export function runUnused(options: UnusedOptions): UnusedResult {
     const parts = guidance(GUIDANCE[type].fix);
     for (const item of ofType) {
       findings.push(
-        finding({
+        reportFinding({
           ruleId: `unused/${type}`,
           file: item.file,
           line: item.line ?? null,
@@ -356,7 +356,7 @@ export function runUnused(options: UnusedOptions): UnusedResult {
   const tagged = hidingTags(cwd, changed);
   for (const { file, line, tag } of tagged) {
     findings.push(
-      finding({
+      reportFinding({
         ruleId: "unused/hiding-tag",
         file,
         line,
@@ -382,7 +382,7 @@ export function runUnused(options: UnusedOptions): UnusedResult {
   const ignored = changedIgnoredFiles(cwd, commit, changed, scripts);
   for (const file of ignored) {
     findings.push(
-      finding({
+      reportFinding({
         ruleId: "unused/ignored-file",
         file,
         message: ".gitignore hides this changed tracked file from knip.",
