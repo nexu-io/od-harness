@@ -287,6 +287,7 @@ const REVIEW_CASES: readonly ReviewCase[] = [
     expected: ASK_DENY,
   },
   { id: "HD07", fix: null, command: "env NODE_ENV=production npm ci", expected: ASK_DENY },
+  { id: "FP01", fix: "FP01", command: 'git commit -m"fix: tighten hook"', expected: ALLOW_ALL },
   {
     id: "FP02",
     fix: null,
@@ -523,10 +524,10 @@ function renderedDecision(agent: AgentKind, stdout: string): string {
 }
 
 describe("independent review round 4, appendix A (126 cases)", () => {
-  it("lists 125 cases with unique ids", () => {
+  it("lists 126 cases with unique ids", () => {
     const ids = [...REVIEW_CASES, ...KNOWN_LIMIT_CASES].map((c) => c.id);
-    expect(ids.length).toBe(125);
-    expect(new Set(ids).size).toBe(125);
+    expect(ids.length).toBe(126);
+    expect(new Set(ids).size).toBe(126);
     expect(KNOWN_LIMIT_CASES.length).toBe(34);
   });
 

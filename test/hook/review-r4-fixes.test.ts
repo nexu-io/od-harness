@@ -7,6 +7,7 @@
 // - B5: brace expansion and pathname globs
 // - I1: inline code that writes through other file APIs
 // - I5: other ways to disable the harness
+// - FP01: a commit message attached to `-m`
 import { describe, expect, it } from "vitest";
 import {
   ALL_AGENTS,
@@ -493,6 +494,16 @@ const FIX_FIXTURES: readonly FixFixture[] = [
   },
   { id: "i5-34", fix: "I5", command: "(export NODE_ENV=production); npm ci", expected: ALLOW_ALL },
   { id: "i5-35", fix: "I5", command: "NODE_ENV=production; npm ci", expected: ALLOW_ALL },
+  { id: "fp01-01", fix: "FP01", command: 'git commit -m"fix: tighten hook"', expected: ALLOW_ALL },
+  { id: "fp01-02", fix: "FP01", command: 'git commit -am"wip on menu"', expected: ALLOW_ALL },
+  { id: "fp01-03", fix: "FP01", command: 'git commit -m"wip"', expected: ALLOW_ALL },
+  { id: "fp01-04", fix: "FP01", command: 'git commit -m "fix: tighten hook"', expected: ALLOW_ALL },
+  { id: "fp01-05", fix: "FP01", command: "git commit -nm wip", expected: DENY_ALL },
+  { id: "fp01-06", fix: "FP01", command: "git commit -mnope", expected: ALLOW_ALL },
+  { id: "fp01-07", fix: "FP01", command: "git commit -anm wip", expected: DENY_ALL },
+  { id: "fp01-08", fix: "FP01", command: "git commit -m wip -n", expected: DENY_ALL },
+  { id: "fp01-09", fix: "FP01", command: "git commit -F msg.txt -n", expected: DENY_ALL },
+  { id: "fp01-10", fix: "FP01", command: "git commit -Fnotes.txt", expected: ALLOW_ALL },
 ];
 
 describe("independent review round 4, section 7 fixtures", () => {

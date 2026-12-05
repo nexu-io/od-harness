@@ -79,6 +79,11 @@ const CONFIG_VALUE_FLAGS = new Set([
   "--fixed-value",
 ]);
 
+/**
+ * True when `flagChar` is set in a short-option cluster. A value-taking letter (`-m` in
+ * `valueFlags`) ends its cluster, as in git's parse-options: the rest of the word is the value
+ * (`-m"fix: ..."`, `-Fnotes.txt`), or the next word is when the letter comes last (`-nm wip`).
+ */
 function hasShortFlag(
   args: readonly ResolvedArg[],
   flagChar: string,
@@ -92,8 +97,14 @@ function hasShortFlag(
       i++;
       continue;
     }
-    if (v.startsWith("-") && !v.startsWith("--") && v.length > 1) {
-      if (v.slice(1).includes(flagChar)) return true;
+    if (!v.startsWith("-") || v.startsWith("--") || v.length < 2) continue;
+    for (let k = 1; k < v.length; k++) {
+      const letter = v[k] ?? "";
+      if (letter === flagChar) return true;
+      if (valueFlags?.has(`-${letter}`) === true) {
+        if (k === v.length - 1) i++;
+        break;
+      }
     }
   }
   return false;
