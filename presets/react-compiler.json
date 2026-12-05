@@ -8,6 +8,7 @@
     "react/purity": "error",
     "react/use-memo": "error",
     "react/incompatible-library": "error",
-    "react/static-components": "error"
+    "react/static-components": "error",
+    "react/unsupported-syntax": "error"
   }
 }

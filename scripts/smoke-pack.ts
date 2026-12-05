@@ -164,14 +164,18 @@ const UNUSED_SOURCE = `// eslint-disable-next-line no-console
 export const unused = 1;
 `;
 
-// React Compiler rules (react/refs, react/purity): only the opt-in react-compiler preset reports them.
+// These React Compiler rules report only with the opt-in react-compiler preset.
 const COMPILER_SOURCE = `import { useRef } from "react";
 export function Clock() {
   const ref = useRef(0);
   return <div>{ref.current}{Date.now()}</div>;
 }
+export function UnsupportedSyntax() {
+  eval("0");
+  return <div />;
+}
 `;
-const COMPILER_CODES = ["react(refs)", "react(purity)"];
+const COMPILER_CODES = ["react(refs)", "react(purity)", "react(unsupported-syntax)"];
 
 // A function large enough for jscpd (12 lines, 80 tokens), reached from the knip entry main.ts.
 const mathSource = (name: string): string => `export function ${name}(input: number[]): number {
