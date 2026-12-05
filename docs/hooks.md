@@ -6,12 +6,54 @@ CI (`harness-gates`) remains the sole merge gate. Agent-side hooks provide immed
 
 > **Prerequisite for Claude Code:** Always start Claude Code from the **repository root**. Claude Code reads committed `.claude/settings.json` only from the session's primary startup directory; when started inside a subdirectory, committed hooks and `permissions.deny` do not load at all (verified on Claude Code 2.1.332 in live probe G2). `od-harness` does not generate `.claude/settings.local.json` (`--local` is not implemented).
 
-## Scope of A4-1a vs A4-1b
+## Runtime and configuration
 
-| Layer                                  | Status      | Contents                                                                                                                                                                                                                                                                                                                             |
-| -------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **A4-1a (this module, `src/hook/**`)** | Implemented | Zero-dependency POSIX sh lexer/parser/expander, wrapper stripping, protected-path classification (pure string/realpath-relative), 24-row policy matrix and keyword fallback, three-agent stdin normalization and stdout rendering, `defineHook` fail-closed / fail-open wrapper. Zero I/O, zero subprocesses, zero new dependencies. |
-| **A4-1b (runtime wiring)**             | Planned     | `dist/hook.mjs` bundle entry and `exports["./hook"]`, cross-platform launcher with missing-package guard, `.harness/config.json` loading, per-agent repository root resolution, git resolution for bare `git push`, post-edit lint feedback (`overwriteResult` on Antigravity), and Stop verification state machine.                 |
+Import `hookCommand(agent, event)` from `@opendesignai/harness/hook` to build a command
+handler for Claude Code (`cc`), Codex (`codex`), or Antigravity (`agy`). Use `pre-bash`
+for shell calls, `pre-edit` for edits, `post-tool` for both, and `session-start` and
+`stop` for their respective events. Antigravity can also use `pre-invocation` to
+deliver feedback when a post-tool payload omits the original result. Claude Code
+uses an argv-based command with `onFailure: "block"` on pre-tool events. Codex and
+Antigravity use a shell command that starts Node. The launcher permits dependency
+installation in a fresh clone and reports load failures separately.
+
+The runtime reads `.harness/config.json` at the resolved repository root.
+
+```json
+{
+  "hooks": {
+    "integrationBranches": ["pilot/mfe"],
+    "gateFiles": ["scripts/check-*.mjs"],
+    "denyFiles": [".harness/generated/**"],
+    "stopCommand": ["pnpm", "run", "check"]
+  },
+  "verify": {
+    "base": "origin/main"
+  }
+}
+```
+
+`hooks.stopCommand` is optional. It runs as an executable and argv from the repository
+root. Use exit 0 for success, exit 1 for findings, and exit 2 for an environment
+error. Stop runs the command after a session changes tracked or untracked files,
+including changes the session committed. It compares with the merge base of
+`OD_HARNESS_BASE`, `verify.base`, or `origin/main`, in that order. Hook continuation
+flags and a saved fingerprint prevent repeated blocks for the same findings.
+
+Claude Code resolves policy from `CLAUDE_PROJECT_DIR` and uses both sets of policy
+patterns in a linked worktree. Codex uses the Git root of the payload's working
+directory. Antigravity prefers the parent of the hook's `.agents` directory and
+warns when it differs from the session's Git root. Static edit targets and shell
+writes also check symlink destinations.
+
+After a shell call, the hook compares protected files against the pre-tool
+snapshot. It tracks Git configuration, hooks and metadata that control Git
+behavior. Git's index, refs, object store and reflogs change during ordinary
+Git operations. After an edit, the hook runs the local Oxlint on each supported
+file and uses the bulk baseline and changed lines to identify excess diagnostics.
+Antigravity appends diagnostics and the first per-directory `AGENTS.md` reminder
+to the original tool result. Session state is stored in the user's private
+temporary directory.
 
 ## Three-agent capability and verification matrix
 
@@ -115,7 +157,7 @@ The allowlist does not cover installs that leave out devDependencies (`npm ci --
 - **Inline interpreter code** (`node -e`, `python -c`, `perl -e`, `ruby -e`, `deno eval`, `bun -e`, and here-docs or here-strings fed to `python`, `python -`, `node`, `perl`, `ruby`, `bun`): the code counts as a shell write only when it calls a file-writing API (`writeFile`, `open(…, 'w')`, `write_text`, `os.remove`, `shutil`, `File.write`, `unlink`, `>` modes, …) and names a protected path. Code that starts a process (`os.system`, `subprocess`, `child_process`, `exec*`, `spawn*`, backticks, `%x`, `qx`) goes through the keyword fallback, and its string literals, and lists of string literals joined with spaces (`subprocess.run(['git', 'push', 'origin', 'main'])`, `spawnSync('git', ['push', …])`), are parsed as commands.
 - **Opaque fallback & Windows PowerShell:** commands that cannot be resolved statically (or non-POSIX syntax such as zsh `=(...)` or PowerShell/cmd) fall back to keyword matching (`DENY_KEYWORDS` and `ASK_KEYWORDS`) plus PowerShell destructive/write idioms (`Remove-Item -Recurse … .git`, `Set-Content`, `Out-File`, `Add-Content`). For `eval` with partially dynamic arguments (e.g. `eval "git" $UNSET_VAR "push" origin main`), the analyzer evaluates both the opaque keyword fallback and the static-token projection so obvious protected actions still hit structured rules.
 - **Dynamic write targets:** when a write target is not static (`> "$OUT"`), the hook looks for a protected path name only in the simple command that writes and in the assignments its variables came from (`F=$(echo .oxlintrc.json); echo x > "$F"`, `for f in .oxlintrc.json …`, `read F <<< …`), not in the rest of the compound command (owner decision on review I5). `cat package.json | jq -r .version > "$OUT"` is allowed; `git diff -- package.json > "$OUT"` is still denied because the writing command names `package.json`.
-- **Static analysis boundaries:** because `pre-bash` classifies commands without evaluating shell expansions or running interpreters, obfuscations that assemble tokens only at runtime — such as runtime string concatenation inside inline scripts (`python3 -c "open('.oxlint'+'rc.json','w')"`, `getattr(os, 'sys' + 'tem')`), commands a nested script reads from an outer here-string (`bash -c 'source /dev/stdin' <<< '…'`), editors and in-place tools the lists do not name (`ed`, `ex`, `awk -i inplace`), or writes performed inside external script files (`node scripts/custom.mjs`, `source script.sh`) — are inherent boundaries of static pre-execution analysis. Those cases are backstopped by A4-1b's post-execution D-class file hash verification (`PostToolUse` + `Stop`) and ultimately enforced by CI (`harness-gates`).
+- **Static analysis boundaries:** because `pre-bash` classifies commands without evaluating shell expansions or running interpreters, obfuscations that assemble tokens only at runtime — such as runtime string concatenation inside inline scripts (`python3 -c "open('.oxlint'+'rc.json','w')"`, `getattr(os, 'sys' + 'tem')`), commands a nested script reads from an outer here-string (`bash -c 'source /dev/stdin' <<< '…'`), editors and in-place tools the lists do not name (`ed`, `ex`, `awk -i inplace`), or writes performed inside external script files (`node scripts/custom.mjs`, `source script.sh`) — are inherent boundaries of static pre-execution analysis. Those cases are backstopped by the runtime's post-execution D-class file hash verification (`PostToolUse` + `Stop`) and ultimately enforced by CI (`harness-gates`).
 
 ### Accepted false positives
 
