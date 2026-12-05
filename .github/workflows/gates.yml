@@ -8,7 +8,8 @@
 #         commands: pnpm test        # optional: extra commands after the gates
 #
 # The job checks out the caller with full history, picks the package manager from the lockfile
-# (pnpm-lock.yaml → pnpm, package-lock.json → npm ci), sets up Node from .node-version, installs,
+# (pnpm-lock.yaml → pnpm, package-lock.json → npm ci), sets up Node from .node-version, checks
+# that harness comes from an exact registry pin with lockfile integrity, installs, checks the bin,
 # then runs the gates: by default `od-harness lint-scope`, `oxlint --deny-warnings --format github`,
 # `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"`. `od-harness clones` (new duplicated
 # code) and `od-harness unused` (new unused files, exports and dependencies) run, with the same
@@ -19,6 +20,9 @@
 # job fails if any command failed. Turning a gate off (`lint: false`, ...) or on is a change to the
 # caller's workflow, which the owner reviews.
 # Under the README version policy, the default-on lint-scope gate ships with a new tag and v1 stays on its current revision.
+#
+# Set use-verify: true to run `od-harness verify --ci --base "$HARNESS_BASE_REF"` with
+# .harness/config.json, followed by commands. Individual gate inputs are ignored in this mode.
 #
 # Commands see HARNESS_BASE_REF: the PR base commit, the merge-queue base, or the previous commit
 # of a push (HEAD when none exists, e.g. a new branch or workflow_dispatch).
@@ -49,6 +53,10 @@ on:
         default: false
       unused:
         description: Run `od-harness unused --base "$HARNESS_BASE_REF"` (no new unused files, exports or dependencies, knip). Off by default in v1; the caller turns it on.
+        type: boolean
+        default: false
+      use-verify:
+        description: Run `od-harness verify --ci` with .harness/config.json in place of the individual gates. Requires harness 0.3.0-alpha.0 or newer.
         type: boolean
         default: false
       commands:
@@ -130,15 +138,60 @@ jobs:
           cache: ${{ steps.pm.outputs.manager }}
           cache-dependency-path: ${{ steps.pm.outputs.lockfile }}
 
+      - name: Check harness source
+        id: harness-source
+        env:
+          # Actionlint 1.7.12 predates the reusable workflow metadata in the job context.
+          WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
+          WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
+        run: |
+          if [ -z "$WORKFLOW_REPOSITORY" ] || [ -z "$WORKFLOW_SHA" ]; then
+            echo "::error title=harness-gates::Cannot determine the reusable workflow repository and commit."
+            exit 1
+          fi
+          caller_dir="$PWD"
+          check_dir=$(mktemp -d "$RUNNER_TEMP/od-harness-source.XXXXXXXX")
+          trap 'rm -rf "$check_dir"' EXIT
+          cd "$check_dir"
+          curl --fail --silent --show-error --retry 3 --retry-all-errors --output check-harness-source.ts \
+            "https://raw.githubusercontent.com/$WORKFLOW_REPOSITORY/$WORKFLOW_SHA/scripts/check-harness-source.ts"
+          curl --fail --silent --show-error --retry 3 --retry-all-errors --output yaml.tgz https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz
+          node -e '
+            const sha = require("node:crypto").createHash("sha512");
+            const digest = sha.update(require("node:fs").readFileSync("yaml.tgz")).digest("base64");
+            if (digest !== "3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==") {
+              console.error("::error title=harness-gates::The YAML parser download failed its integrity check.");
+              process.exit(1);
+            }
+          '
+          mkdir -p node_modules/yaml
+          tar -xzf yaml.tgz -C node_modules/yaml --strip-components=1
+          cd "$caller_dir"
+          packages=$(node "$check_dir/check-harness-source.ts" --bin-packages)
+          printf 'packages=%s\n' "$packages" >> "$GITHUB_OUTPUT"
+
       - name: Install
         env:
           MANAGER: ${{ steps.pm.outputs.manager }}
         run: |
           if [ "$MANAGER" = pnpm ]; then
-            pnpm install --frozen-lockfile
+            pnpm install --frozen-lockfile --config.prefer-symlinked-executables=true
           else
             npm ci
           fi
+
+      - name: Check harness bin
+        env:
+          WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
+          WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          HARNESS_BIN_PACKAGES: ${{ steps.harness-source.outputs.packages }}
+          HARNESS_BIN_REQUIRED: ${{ inputs.use-verify || inputs.lint-scope || inputs.size || inputs.ratchet || inputs.clones || inputs.unused }}
+        run: |
+          check_dir=$(mktemp -d "$RUNNER_TEMP/od-harness-bin.XXXXXXXX")
+          trap 'rm -rf "$check_dir"' EXIT
+          curl --fail --silent --show-error --retry 3 --retry-all-errors --output "$check_dir/check-harness-bin.ts" \
+            "https://raw.githubusercontent.com/$WORKFLOW_REPOSITORY/$WORKFLOW_SHA/scripts/check-harness-bin.ts"
+          node "$check_dir/check-harness-bin.ts" "$HARNESS_BIN_PACKAGES" "$HARNESS_BIN_REQUIRED"
 
       - name: Resolve base ref
         env:
@@ -156,6 +209,7 @@ jobs:
       - name: Run gates
         env:
           MANAGER: ${{ steps.pm.outputs.manager }}
+          HARNESS_USE_VERIFY: ${{ inputs.use-verify }}
           HARNESS_LINT_SCOPE: ${{ inputs.lint-scope }}
           HARNESS_LINT: ${{ inputs.lint }}
           HARNESS_SIZE: ${{ inputs.size }}
@@ -176,31 +230,56 @@ jobs:
             done
           }
           commands=()
-          if [ "$HARNESS_LINT_SCOPE" = true ]; then commands+=("$run_bin od-harness lint-scope"); fi
-          if [ "$HARNESS_LINT" = true ]; then
-            lint_command="$run_bin oxlint --deny-warnings --format github"
-            # Oxlint paths are relative to working-directory; GitHub expects workspace paths.
-            lint_prefix="$(git rev-parse --show-prefix)"
-            if [ -n "$lint_prefix" ]; then
-              lint_prefix="${lint_prefix//%/%25}"
-              lint_prefix="${lint_prefix//$'\r'/%0D}"
-              lint_prefix="${lint_prefix//$'\n'/%0A}"
-              lint_prefix="${lint_prefix//:/%3A}"
-              export HARNESS_LINT_PREFIX="${lint_prefix//,/%2C}"
-              export -f prefix_lint_annotations
-              lint_command+=" | prefix_lint_annotations"
+          if [ "$HARNESS_USE_VERIFY" = true ]; then
+            if ! version=$(bash -eo pipefail -c "$run_bin od-harness --version") || ! node -e '
+              const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(process.argv[1]);
+              if (!match) process.exit(1);
+              const [major, minor, patch] = match.slice(1, 4).map(Number);
+              const prerelease = match[4]?.split(".") ?? [];
+              if (prerelease.some((part) => /^0\d+$/.test(part))) process.exit(1);
+              const [label, next] = prerelease;
+              const meetsPrerelease = !label || (/[a-zA-Z-]/.test(label) && (label > "alpha" || (label === "alpha" && next !== undefined)));
+              const supported = major > 0 || minor > 3 || (minor === 3 && (patch > 0 || meetsPrerelease));
+              process.exit(supported ? 0 : 1);
+            ' -- "$version"; then
+              echo "::error title=harness-gates::use-verify requires @opendesignai/harness 0.3.0-alpha.0 or newer. Upgrade the pinned dependency and lockfile, or set use-verify to false."
+              exit 1
             fi
-            commands+=("$lint_command")
-          fi
-          if [ "$HARNESS_SIZE" = true ]; then commands+=("$run_bin od-harness size"); fi
-          if [ "$HARNESS_RATCHET" = true ]; then
-            commands+=("$run_bin od-harness ratchet --base \"\$HARNESS_BASE_REF\"")
-          fi
-          if [ "$HARNESS_CLONES" = true ]; then
-            commands+=("$run_bin od-harness clones --base \"\$HARNESS_BASE_REF\"")
-          fi
-          if [ "$HARNESS_UNUSED" = true ]; then
-            commands+=("$run_bin od-harness unused --base \"\$HARNESS_BASE_REF\"")
+            for entry in "lint-scope:$HARNESS_LINT_SCOPE:true" "lint:$HARNESS_LINT:true" "size:$HARNESS_SIZE:true" \
+                         "ratchet:$HARNESS_RATCHET:true" "clones:$HARNESS_CLONES:false" "unused:$HARNESS_UNUSED:false"; do
+              IFS=: read -r gate value default <<< "$entry"
+              if [ "$value" != "$default" ]; then
+                echo "::warning title=harness-gates::The $gate input is ignored with use-verify. See the od-harness verify guide for check configuration."
+              fi
+            done
+            commands+=("$run_bin od-harness verify --ci --base \"\$HARNESS_BASE_REF\"")
+          else
+            if [ "$HARNESS_LINT_SCOPE" = true ]; then commands+=("$run_bin od-harness lint-scope"); fi
+            if [ "$HARNESS_LINT" = true ]; then
+              lint_command="$run_bin oxlint --deny-warnings --format github"
+              # Oxlint paths are relative to working-directory; GitHub expects workspace paths.
+              lint_prefix="$(git rev-parse --show-prefix)"
+              if [ -n "$lint_prefix" ]; then
+                lint_prefix="${lint_prefix//%/%25}"
+                lint_prefix="${lint_prefix//$'\r'/%0D}"
+                lint_prefix="${lint_prefix//$'\n'/%0A}"
+                lint_prefix="${lint_prefix//:/%3A}"
+                export HARNESS_LINT_PREFIX="${lint_prefix//,/%2C}"
+                export -f prefix_lint_annotations
+                lint_command+=" | prefix_lint_annotations"
+              fi
+              commands+=("$lint_command")
+            fi
+            if [ "$HARNESS_SIZE" = true ]; then commands+=("$run_bin od-harness size"); fi
+            if [ "$HARNESS_RATCHET" = true ]; then
+              commands+=("$run_bin od-harness ratchet --base \"\$HARNESS_BASE_REF\"")
+            fi
+            if [ "$HARNESS_CLONES" = true ]; then
+              commands+=("$run_bin od-harness clones --base \"\$HARNESS_BASE_REF\"")
+            fi
+            if [ "$HARNESS_UNUSED" = true ]; then
+              commands+=("$run_bin od-harness unused --base \"\$HARNESS_BASE_REF\"")
+            fi
           fi
           while IFS= read -r command || [ -n "$command" ]; do
             trimmed="${command#"${command%%[![:space:]]*}"}"
