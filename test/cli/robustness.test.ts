@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main } from "../../src/cli/main.ts";
+import { existsExactly } from "../../src/cli/moves.ts";
 import { runSize } from "../../src/cli/size.ts";
 import { createRepo, lines, type TempRepo } from "./repo.ts";
 
@@ -98,6 +99,51 @@ describe("od-harness size", () => {
     expect(result.errors.join("\n")).toMatch(
       /link\.ts: listed in .* but the file is not a regular file/,
     );
+  });
+});
+
+/** A symbolic link `name` that points to itself. */
+const loop = (name: string): void => symlinkSync(name, path.join(repo.dir, name));
+
+describe("a symbolic link that points to itself", () => {
+  it("is not counted by size", () => {
+    repo.write("src/a.ts", lines(3));
+    loop("loop.ts");
+    repo.commit();
+    expect(repo.git("ls-files", "loop.ts")).toBe("loop.ts");
+    expect(runSize({ cwd: repo.dir })).toMatchObject({ ok: true, checked: 1, errors: [] });
+    expect(main(["size"], repo.dir)).toBe(0);
+    expect(printed()).toEqual([]);
+  });
+
+  it("is named as not a regular file when the size baseline lists it", () => {
+    repo.write("src/a.ts", lines(3));
+    loop("loop.ts");
+    repo.write(".harness/size-baseline.json", json({ files: { "loop.ts": 900 } }));
+    expect(runSize({ cwd: repo.dir }).errors.join("\n")).toMatch(
+      /loop\.ts: listed in .* but the file is not a regular file/,
+    );
+  });
+
+  it.each([["clones"], ["unused"]])(
+    "does not crash od-harness %s when a change adds one",
+    (command) => {
+      repo.write(
+        "package.json",
+        JSON.stringify({ name: "app", private: true, type: "module", main: "src/index.ts" }),
+      );
+      repo.write("src/index.ts", lines(20));
+      const base = repo.commit("base");
+      loop("loop.ts");
+      repo.commit("loop");
+      expect(main([command, "--base", base], repo.dir)).toBe(0);
+      expect(printed()).toEqual([]);
+    },
+  );
+
+  it("holds no file when baseline moves look inside it", () => {
+    loop("loop");
+    expect(existsExactly(repo.dir, "loop/a.ts")).toBe(false);
   });
 });
 

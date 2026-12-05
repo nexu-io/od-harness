@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync
 import path from "node:path";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
 import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
+import { errorCode } from "./fs-errors.ts";
 import { EnvironmentError, UsageError, listFiles } from "./git.ts";
 
 const SOURCE_LIMIT = 800;
@@ -72,13 +73,18 @@ export function formatSizeBaseline(baseline: SizeBaseline): string {
 
 /**
  * What is at `file` (relative to `cwd`): nothing (also when a parent is not a directory, or a
- * symbolic link dangles), a regular file, or something else (a symbolic link, or a directory such
- * as a submodule).
+ * symbolic link dangles), a regular file, or something else (a symbolic link, also one in a loop,
+ * or a directory such as a submodule).
  */
 function kindOf(cwd: string, file: string): "missing" | "file" | "other" {
   const abs = path.join(cwd, file);
-  // statSync, unlike lstatSync, also returns undefined when a parent is not a directory.
-  if (statSync(abs, { throwIfNoEntry: false }) === undefined) return "missing";
+  try {
+    // statSync, unlike lstatSync, also returns undefined when a parent is not a directory.
+    if (statSync(abs, { throwIfNoEntry: false }) === undefined) return "missing";
+  } catch (error) {
+    if (errorCode(error) === "ELOOP") return "other";
+    throw error;
+  }
   return lstatSync(abs).isFile() ? "file" : "other";
 }
 

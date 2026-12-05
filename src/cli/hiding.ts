@@ -6,6 +6,7 @@
 import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 import { type Comment, parseSync } from "oxc-parser";
+import { errorCode } from "./fs-errors.ts";
 import { changedPaths, ignoredTrackedFiles, listFiles } from "./git.ts";
 
 export type ChangedLines = Map<string, [number, number][]>;
@@ -32,10 +33,16 @@ const NODE_SHEBANG = /^#![^\n]*node/;
 
 /**
  * Whether `file` (relative to `cwd`) is a regular file or a symbolic link to one. statSync returns
- * undefined when it is missing or a parent is not a directory.
+ * undefined when it is missing or a parent is not a directory; a symbolic link in a loop (ELOOP)
+ * leads to no file either.
  */
 function isFile(cwd: string, file: string): boolean {
-  return statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile() ?? false;
+  try {
+    return statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile() ?? false;
+  } catch (error) {
+    if (errorCode(error) === "ELOOP") return false;
+    throw error;
+  }
 }
 
 /**
