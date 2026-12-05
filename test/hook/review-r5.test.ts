@@ -18,6 +18,8 @@ const cases: readonly (readonly [string, string, "allow" | "deny" | "destructive
   ["P01", "npm rm --help", "allow"],
   ["P02", "npm upgrade --help", "allow"],
   ["P03", "npm dist-tags --help", "allow"],
+  ["C001", "npm dist-tags --help --json", "allow"],
+  ["C004", "npm upgrade --help --json", "allow"],
   ["P04", "npm list --depth=1", "allow"],
   ["P05", "npm show is-number version", "allow"],
   ["P06", "npm find is-number --json", "allow"],
