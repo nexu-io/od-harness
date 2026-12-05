@@ -13,6 +13,11 @@ const HOOKS = ".codex/hooks.json";
 
 let repo: TempRepo;
 
+interface ProjectLayer {
+  name: { type: string; dotCodexFolder?: string };
+  disabledReason: string | null;
+}
+
 function server({
   directory = repo.dir,
   source = directory,
@@ -22,6 +27,13 @@ function server({
   layers = [
     { name: { type: "project" }, disabledReason: projectTrusted ? null : "project is disabled" },
   ],
+}: {
+  directory?: string;
+  source?: string;
+  projectTrusted?: boolean;
+  trustStatus?: string;
+  enabled?: boolean;
+  layers?: ProjectLayer[];
 } = {}): void {
   const cwd = realpathSync(directory);
   const sourcePath = path.toNamespacedPath(path.join(realpathSync(source), HOOKS));
@@ -116,7 +128,7 @@ it.each(["trusted", "untrusted"])(
   },
 );
 
-function projectLayer(directory: string, disabledReason: string | null = null) {
+function projectLayer(directory: string, disabledReason: string | null = null): ProjectLayer {
   return {
     name: {
       type: "project",
