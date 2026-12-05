@@ -84,6 +84,72 @@ describe("package script policy", () => {
     ).toBe("write-baseline");
   });
 
+  it.each([
+    ["npm -w packages/ui run ship", "git-push-integration"],
+    ["npm --workspace=packages/ui run ship", "git-push-integration"],
+    ["npm -w @fixture/ui run ship", "git-push-integration"],
+    ["npm -ws run ship", "git-push-integration"],
+    ["npm --workspaces run ship", "git-push-integration"],
+    ["pnpm --filter '{packages/ui}' run hide", "write-baseline"],
+    ["pnpm -r run hide", "write-baseline"],
+    ["pnpm --recursive run hide", "write-baseline"],
+    ["pnpm recursive run hide", "write-baseline"],
+    ["pnpm m run hide", "write-baseline"],
+    ["pnpm multi hide", "write-baseline"],
+    ["pnpm -r hide", "write-baseline"],
+    ["yarn workspace @fixture/ui hide", "write-baseline"],
+    ["yarn workspace @fixture/ui run hide", "write-baseline"],
+    ["yarn workspaces run hide", "write-baseline"],
+    ["yarn workspaces foreach -A run hide", "write-baseline"],
+    ["yarn workspaces foreach --include @fixture/ui -A run hide", "write-baseline"],
+    ["pnpm -Cpackages/ui run hide", "write-baseline"],
+    ["pnpm -F@fixture/ui run hide", "write-baseline"],
+    ["bun --filter packages/ui run hide", "write-baseline"],
+  ])("checks workspace member scripts for %s", (command, ruleId) => {
+    write("pnpm-workspace.yaml", "packages: ['packages/*']\n");
+    write(
+      "package.json",
+      JSON.stringify({
+        workspaces: ["packages/*"],
+        scripts: { ship: "echo safe", hide: "echo safe" },
+      }),
+    );
+    manifest(
+      "packages/ui",
+      { ship: "git push origin main", hide: "oxlint --suppress-all" },
+      "@fixture/ui",
+    );
+    expect(evaluate(command)).toMatchObject({
+      verdict: { decision: "deny", ruleId },
+      opaque: false,
+    });
+  });
+
+  it.each(["-w", "--workspace-root"])("checks the pnpm workspace root for %s", (flag) => {
+    write("nested/pnpm-workspace.yaml", "packages: ['packages/*']\n");
+    manifest("nested", { ship: "git push origin main" });
+    manifest("nested/packages/ui", { ship: "echo safe" }, "@fixture/ui");
+    expect(
+      evaluate(`pnpm ${flag} run ship`, path.join(root, "nested/packages/ui")).verdict.ruleId,
+    ).toBe("git-push-integration");
+  });
+
+  it.each([
+    ["npm -ws run hide", "allow"],
+    ["npm -ws --include-workspace-root run hide", "deny"],
+    ["pnpm -r run hide", "allow"],
+    ["yarn workspaces run hide", "allow"],
+    ["yarn workspaces foreach -A run hide", "deny"],
+  ])("uses the selected scope for %s", (command, decision) => {
+    write("pnpm-workspace.yaml", "packages: ['packages/*']\n");
+    write(
+      "package.json",
+      JSON.stringify({ workspaces: ["packages/*"], scripts: { hide: "oxlint --suppress-all" } }),
+    );
+    manifest("packages/ui", { hide: "echo safe" }, "@fixture/ui");
+    expect(evaluate(command)).toMatchObject({ verdict: { decision }, opaque: false });
+  });
+
   it("keeps checking commands after a recursive cycle", () => {
     manifest(".", { outer: "npm run inner", inner: "npm run outer; oxlint --suppress-all" });
     expect(evaluate("npm run outer")).toMatchObject({

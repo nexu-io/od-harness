@@ -10,6 +10,12 @@ interface PackageManifest {
   readonly workspaces: unknown;
 }
 
+export interface WorkspaceSelection {
+  readonly scope: "nearest" | "members" | "root";
+  readonly includeRoot: boolean | undefined;
+  readonly filters: readonly (string | null)[];
+}
+
 function record(value: unknown): Record<string, unknown> | undefined {
   if (typeof value === "object" && value !== null && !Array.isArray(value)) {
     return value as Record<string, unknown>;
@@ -51,25 +57,38 @@ function workspacePatterns(patterns: unknown): string[] {
   return patterns;
 }
 
-function workspace(root: string, cwd: string) {
+function workspace(manager: string, root: string, cwd: string) {
+  if (manager === "pnpm") {
+    for (let dir = cwd; ; dir = path.dirname(dir)) {
+      const text = readOptional(path.join(dir, "pnpm-workspace.yaml"));
+      if (text !== undefined) {
+        const config: unknown = parse(text, { logLevel: "silent" });
+        if (config !== null && !record(config)) throw new Error("Invalid pnpm workspace manifest");
+        return {
+          root: dir,
+          patterns: workspacePatterns(record(config)?.["packages"] ?? ["**"]),
+          includeRoot: record(config)?.["includeWorkspaceRoot"] === true,
+        };
+      }
+      if (dir === root) break;
+    }
+  }
   for (let dir = cwd; ; dir = path.dirname(dir)) {
-    const text = readOptional(path.join(dir, "pnpm-workspace.yaml"));
-    if (text !== undefined) {
-      const config: unknown = parse(text, { logLevel: "silent" });
-      if (config !== null && !record(config)) throw new Error("Invalid pnpm workspace manifest");
-      return { root: dir, patterns: workspacePatterns(record(config)?.["packages"] ?? ["**"]) };
+    const workspaces = readManifest(dir)?.workspaces;
+    if (workspaces !== undefined) {
+      return {
+        root: dir,
+        patterns: workspacePatterns(record(workspaces)?.["packages"] ?? workspaces),
+        includeRoot: false,
+      };
     }
     if (dir === root) break;
   }
-  const workspaces = readManifest(root)?.workspaces;
-  return {
-    root,
-    patterns: workspacePatterns(record(workspaces)?.["packages"] ?? workspaces ?? []),
-  };
+  return { root, patterns: [], includeRoot: false };
 }
 
 function workspaceDirectories(root: string, patterns: readonly string[]): Set<string> {
-  const dirs = new Set([root]);
+  const dirs = new Set<string>();
   const excluded = patterns.filter((pattern) => pattern.startsWith("!")).map((p) => p.slice(1));
   for (const pattern of patterns) {
     if (pattern.startsWith("!") || !inside(root, path.resolve(root, pattern))) continue;
@@ -88,17 +107,23 @@ function workspaceDirectories(root: string, patterns: readonly string[]): Set<st
   return dirs;
 }
 
-function workspaceFilter(cwd: string, selector: string | null) {
+function workspaceFilter(manager: string, cwd: string, root: string, selector: string | null) {
   if (!selector) return null;
   const exclude = selector.startsWith("!");
   const pattern = exclude ? selector.slice(1) : selector;
   if (pattern.includes("...") || /\[[^\]]*\]$/.test(pattern)) return null;
-  const target = pattern.startsWith("{") && pattern.endsWith("}") ? pattern.slice(1, -1) : pattern;
-  const directory = /^(?:\.{1,2}(?:\/|$))/.test(target) || path.isAbsolute(target);
+  const braced = pattern.startsWith("{") && pattern.endsWith("}");
+  const target = braced ? pattern.slice(1, -1) : pattern;
+  const directory = braced || /^(?:\.{1,2}(?:\/|$))/.test(target) || path.isAbsolute(target);
+  const pathOrName = manager === "npm" || manager === "bun";
   return {
     exclude,
     matches(manifest: PackageManifest) {
-      if (directory) return path.matchesGlob(manifest.cwd, path.resolve(cwd, target));
+      if ((directory || pathOrName) && path.matchesGlob(manifest.cwd, path.resolve(cwd, target))) {
+        return true;
+      }
+      if (pathOrName && path.matchesGlob(path.relative(root, manifest.cwd), target)) return true;
+      if (directory) return false;
       const name = manifest.name ?? "";
       return (
         path.matchesGlob(name, pattern) ||
@@ -108,17 +133,33 @@ function workspaceFilter(cwd: string, selector: string | null) {
   };
 }
 
-function filteredManifests(root: string, cwd: string, selectors: readonly (string | null)[]) {
-  const filters = selectors.map((selector) => workspaceFilter(cwd, selector));
+function selectedManifests(
+  manager: string,
+  root: string,
+  cwd: string,
+  selection: WorkspaceSelection,
+) {
+  const layout = workspace(manager, root, cwd);
+  if (selection.scope === "root") {
+    return { packages: nearestManifest(layout.root, layout.root), opaque: false };
+  }
+  const filters = selection.filters.map((selector) =>
+    workspaceFilter(manager, cwd, layout.root, selector),
+  );
   const known = filters.filter((filter) => filter !== null);
   const includes = known.filter((filter) => !filter.exclude);
   const excludes = known.filter((filter) => filter.exclude);
   const packages: PackageManifest[] = [];
   let opaque = filters.some((filter) => filter === null);
-  if (includes.length + excludes.length === 0) return { packages, opaque };
+  if (filters.length && !known.length) return { packages, opaque };
 
-  const { root: workspaceRoot, patterns } = workspace(root, cwd);
-  for (const dir of workspaceDirectories(workspaceRoot, patterns)) {
+  const dirs = workspaceDirectories(layout.root, layout.patterns);
+  const includeRoot =
+    selection.includeRoot ??
+    (selection.scope === "members" ? layout.includeRoot : manager !== "npm");
+  if (includeRoot) dirs.add(layout.root);
+  else dirs.delete(layout.root);
+  for (const dir of dirs) {
     try {
       const manifest = readManifest(dir);
       if (
@@ -136,16 +177,17 @@ function filteredManifests(root: string, cwd: string, selectors: readonly (strin
 }
 
 export function packageManifests(
+  manager: string,
   repoRoot: string,
   cwd: string,
-  filters: readonly (string | null)[],
+  selection: WorkspaceSelection,
 ): { readonly packages: readonly PackageManifest[]; readonly opaque: boolean } {
   try {
     const root = realpathSync.native(repoRoot);
     const directory = realpathSync.native(cwd);
     if (inside(root, directory)) {
-      return filters.length > 0
-        ? filteredManifests(root, directory, filters)
+      return selection.scope !== "nearest" || selection.filters.length > 0
+        ? selectedManifests(manager, root, directory, selection)
         : { packages: nearestManifest(root, directory), opaque: false };
     }
   } catch {
