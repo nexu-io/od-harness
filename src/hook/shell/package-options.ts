@@ -126,6 +126,7 @@ export function readPackageOption(
         : spelling;
   const directory = DIRECTORY_FLAGS[manager]?.includes(flag) ?? false;
   const filter = FILTER_FLAGS[manager]?.includes(flag) ?? false;
+  const isSwitch = SWITCHES.has(flag) || (manager === "npm" && flag === "--json");
   const following = args[index + 1]?.value;
   const booleanValue = manager === "npm" && (following === "true" || following === "false");
   const colorValue =
@@ -146,9 +147,7 @@ export function readPackageOption(
     operand,
     enabled: operand !== "false",
     nextIndex: index + (offset === null && takesValue ? 2 : 1),
-    known:
-      directory || filter || SWITCHES.has(flag) || (VALUE_FLAGS[manager]?.includes(flag) ?? false),
-    mightTakeValue:
-      offset === null && !takesValue && !SWITCHES.has(flag) && !flag.startsWith("--no-"),
+    known: directory || filter || isSwitch || (VALUE_FLAGS[manager]?.includes(flag) ?? false),
+    mightTakeValue: offset === null && !takesValue && !isSwitch && !flag.startsWith("--no-"),
   };
 }
