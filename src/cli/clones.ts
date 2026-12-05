@@ -9,7 +9,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { runJscpd } from "jscpd";
 import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
-import type { Diagnostic, GateOutcome } from "./diagnostic.ts";
 import {
   EnvironmentError,
   UsageError,
@@ -26,7 +25,10 @@ import {
   scriptPathspecs,
 } from "./hiding.ts";
 
-const CLONES_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/clones.md";
+import { commandDocs, finding, type Finding, type Outcome } from "./reporter.ts";
+
+const CLONES_DOCS = commandDocs("clones");
+const CLONES_EXEMPTION = `Exclude generated or vendored files with an owner-reviewed clones.ignore entry in ${HARNESS_CONFIG}.`;
 // The markers jscpd honours, built from parts: the gate reads the raw text of every line this
 // change adds, so a literal marker here would fail it like any other.
 const START_MARKER = ["jscpd", "ignore-start"].join(":");
@@ -55,7 +57,7 @@ export interface ClonesOptions {
   base: string;
 }
 
-export interface ClonesResult extends GateOutcome {
+export interface ClonesResult extends Outcome {
   summary: string;
 }
 
@@ -165,97 +167,82 @@ export function runClones(options: ClonesOptions): ClonesResult {
     ...reported.flatMap((clone) => [clone.firstFile.name, clone.secondFile.name]),
   ]);
   const changed = changedLines(cwd, commit, scriptPathspecs(JSCPD_EXTENSIONS, [], [...extra]));
-  const touchedLine = (fragment: Fragment): number | undefined => {
-    const range = changed
-      .get(fragment.name)
-      ?.find(([start, end]) => start <= fragment.end && end >= fragment.start);
-    return range && Math.max(range[0], fragment.start);
-  };
-  const added = reported.flatMap((clone) => {
-    const { firstFile, secondFile } = clone;
-    const firstLine = touchedLine(firstFile);
-    if (firstLine !== undefined) return [{ clone, file: firstFile.name, line: firstLine }];
-    const secondLine = touchedLine(secondFile);
-    return secondLine === undefined ? [] : [{ clone, file: secondFile.name, line: secondLine }];
-  });
+  const touched = (fragment: Fragment): boolean =>
+    (changed.get(fragment.name) ?? []).some(
+      ([start, end]) => start <= fragment.end && end >= fragment.start,
+    );
+  const added = reported.filter((clone) => touched(clone.firstFile) || touched(clone.secondFile));
   const repaired = reported.length - added.length;
   const summary = `${total.sources} files, ${total.clones} clones, ${added.length} new against ${at}${repaired > 0 ? `; ${repaired} re-paired in unchanged code, not counted` : ""}`;
   const errors: string[] = [];
-  const diagnostics: Diagnostic[] = [];
+  const findings: Finding[] = [];
+  const add = (item: Omit<Parameters<typeof finding>[0], "docs" | "exemption">): void => {
+    findings.push(finding({ ...item, docs: CLONES_DOCS, exemption: CLONES_EXEMPTION }));
+  };
+  for (const clone of added) {
+    const [first, second] = touched(clone.firstFile)
+      ? [clone.firstFile, clone.secondFile]
+      : [clone.secondFile, clone.firstFile];
+    add({
+      ruleId: "clones/duplicate",
+      file: first.name,
+      line: first.start,
+      message: `Duplicates ${where(second)} (${clone.lines} lines).`,
+      fix: "Reuse an existing implementation or extract the shared code and call it from both places.",
+    });
+  }
   if (added.length > 0) {
-    const message = "This change copies code instead of reusing it.";
-    const fix = `extract the shared code into one function or module and call it from both places (look for an existing implementation first), then run \`od-harness clones --base ${options.base}\` again. Editing code that was already duplicated also makes its clone new, because jscpd identifies a clone by its text: deduplicate it in this change.`;
-    const exemption = `code the gate does not check (tests, fixtures, generated or vendored code) is listed in "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews; od-harness ignores nothing else. Never use jscpd:ignore markers.`;
-    const describe = (clone: Clone): string =>
-      `${where(clone.firstFile)} duplicates ${where(clone.secondFile)} (${clone.lines} lines)`;
     errors.push(
       `${added.length === 1 ? "A new duplicated fragment" : `${added.length} new duplicated fragments`} (at least ${JSCPD_SETTINGS.minLines} lines and ${JSCPD_SETTINGS.minTokens} tokens; the ${total.clones - added.length} clones ${at} already has are tolerated):`,
-      ...added.slice(0, 50).map(({ clone }) => `  ${describe(clone)}`),
+      ...added
+        .slice(0, 50)
+        .map(
+          (clone) =>
+            `  ${where(clone.firstFile)} duplicates ${where(clone.secondFile)} (${clone.lines} lines)`,
+        ),
       ...(added.length > 50 ? [`  … and ${added.length - 50} more`] : []),
-      `${message} Fix: ${fix} Exemption: ${exemption}`,
+      `This change copies code instead of reusing it. Fix: extract the shared code into one function or module and call it from both places (look for an existing implementation first), then run \`od-harness clones --base ${options.base}\` again. Editing code that was already duplicated also makes its clone new, because jscpd identifies a clone by its text: deduplicate it in this change. Exemption: code the gate does not check (tests, fixtures, generated or vendored code) is listed in "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews; od-harness ignores nothing else. Never use jscpd:ignore markers.`,
     );
-    for (const { clone, file, line } of added) {
-      diagnostics.push({
-        file,
-        line,
-        kind: "duplicate-fragment",
-        message: `${message} ${describe(clone)}.`,
-        fix,
-        exemption,
-        docs: CLONES_DOCS,
-      });
-    }
   }
   // Markers on the lines this change adds or edits (also markers moved from elsewhere), in the
   // files jscpd scans: every extension it reads as one of the four formats (`.es` and `.es6` too)
   // and files without such an extension whose first line is a shebang that contains `node`.
   const scanned = scriptPathspecs(JSCPD_EXTENSIONS, ignore, shebang);
   const markers = addedLinesMatching(cwd, changed, MARKER, scanned);
+  for (const { file, line, count } of markers) {
+    add({
+      ruleId: "clones/ignore-marker",
+      file,
+      line,
+      message: `Adds ${count} line(s) with jscpd ignore markers.`,
+      fix: "Remove the marker text and deduplicate the code.",
+    });
+  }
   if (markers.length > 0) {
-    const message =
-      "jscpd honours the marker text anywhere in a file, in a comment, a string or code, so it hides duplicated code from the gate without review.";
-    const fix = "remove the marker text and deduplicate the code.";
-    const exemption = `exclude generated or vendored files through "clones": {"ignore": [...]} in ${HARNESS_CONFIG} (owner review).`;
-    const examples = markers.slice(0, 10).map(({ file, lines }) => `${file} (${lines.length})`);
     errors.push(
-      `This change adds jscpd:ignore markers (${START_MARKER} or ${END_MARKER}): ${examples.join(", ")}. ${message} Fix: ${fix} Exemption: ${exemption}`,
+      `This change adds jscpd:ignore markers (${START_MARKER} or ${END_MARKER}): ${markers
+        .slice(0, 10)
+        .map(({ file, count }) => `${file} (${count})`)
+        .join(
+          ", ",
+        )}. jscpd honours the marker text anywhere in a file, in a comment, a string or code, so it hides duplicated code from the gate without review. Fix: remove the marker text and deduplicate the code. Exemption: exclude generated or vendored files through "clones": {"ignore": [...]} in ${HARNESS_CONFIG} (owner review).`,
     );
-    for (const { file, lines } of markers) {
-      for (const line of lines) {
-        diagnostics.push({
-          file,
-          line,
-          kind: "ignore-marker",
-          message: `This change adds a jscpd:ignore marker. ${message}`,
-          fix,
-          exemption,
-          docs: CLONES_DOCS,
-        });
-      }
-    }
   }
   // jscpd skips files that .gitignore or an .ignore file excludes, also tracked ones.
   const hidden = changedIgnoredFiles(cwd, commit, changed, scanned, [".gitignore", ".ignore"]);
+  for (const file of hidden) {
+    add({
+      ruleId: "clones/ignored-file",
+      file,
+      message: "Git ignore rules hide this changed tracked file from jscpd.",
+      fix: "Adjust the matching .gitignore or .ignore rule so jscpd scans the file.",
+    });
+  }
   if (hidden.length > 0) {
-    const message = "The gate cannot see their clones.";
-    const fix =
-      "change the rule so it no longer matches them, or add a `!path` exception after it, so jscpd scans them; a rule that excludes a parent directory (`dir/`) cannot be undone with `!path`, because git does not look inside an excluded directory: exclude its contents instead (`dir/*`), then add `!dir/file`.";
-    const exemption = `code the gate does not check (generated or vendored code) is listed in "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews; a file listed there is not reported.`;
     errors.push(
-      `jscpd does not scan these tracked files, because .gitignore or an .ignore file excludes them, and this change adds or edits them or the ignore rules: ${hidden.slice(0, 10).join(", ")}${hidden.length > 10 ? ", …" : ""}. ${message} Fix: ${fix} Exemption: ${exemption}`,
+      `jscpd does not scan these tracked files, because .gitignore or an .ignore file excludes them, and this change adds or edits them or the ignore rules: ${hidden.slice(0, 10).join(", ")}${hidden.length > 10 ? ", …" : ""}. The gate cannot see their clones. Fix: change the rule so it no longer matches them, or add a \`!path\` exception after it, so jscpd scans them; a rule that excludes a parent directory (\`dir/\`) cannot be undone with \`!path\`, because git does not look inside an excluded directory: exclude its contents instead (\`dir/*\`), then add \`!dir/file\`. Exemption: code the gate does not check (generated or vendored code) is listed in "clones": {"ignore": [...]} in ${HARNESS_CONFIG}, which the owner reviews; a file listed there is not reported.`,
     );
-    for (const file of hidden) {
-      diagnostics.push({
-        file,
-        kind: "ignored-tracked-file",
-        message:
-          "jscpd cannot scan this tracked file because .gitignore or an .ignore file excludes it.",
-        fix,
-        exemption,
-        docs: CLONES_DOCS,
-      });
-    }
   }
   if (errors.length > 0) errors.push(`See ${CLONES_DOCS}`);
-  return { ok: errors.length === 0, errors, diagnostics, notes: [], summary };
+  return { ok: errors.length === 0, errors, notes: [], summary, findings };
 }

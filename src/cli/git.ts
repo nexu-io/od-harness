@@ -13,6 +13,8 @@ export class EnvironmentError extends Error {
   override name = "EnvironmentError";
 }
 
+export class BaseRefError extends EnvironmentError {}
+
 /** One line on why `git <args>` failed: git is missing, or the first line it printed. */
 function gitFailure(args: string[], error: unknown): string {
   const { code, status, stderr } = error as { code?: string; status?: number; stderr?: unknown };
@@ -146,7 +148,7 @@ export function resolveRef(cwd: string, ref: string): string {
     encoding: "utf8",
   });
   if (result.status !== 0) {
-    throw new EnvironmentError(
+    throw new BaseRefError(
       `cannot resolve base ref ${JSON.stringify(ref)}. In CI, check out with full history (fetch-depth: 0) or fetch the base commit first.`,
     );
   }

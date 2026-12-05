@@ -21,11 +21,18 @@ import {
   linkNodeModules,
   unlinkNodeModules,
 } from "./checkout.ts";
-import type { Diagnostic, GateOutcome } from "./diagnostic.ts";
 import { EnvironmentError, UsageError, changedLines, renamesSince, resolveRef } from "./git.ts";
 import { SCRIPT_EXTENSIONS, changedIgnoredFiles, hidingTags, scriptPathspecs } from "./hiding.ts";
 
-const UNUSED_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/unused.md";
+import {
+  commandDocs,
+  finding,
+  guidance,
+  type Finding as ReportFinding,
+  type Outcome,
+} from "./reporter.ts";
+
+const UNUSED_DOCS = commandDocs("unused");
 const DEPENDENCY_KEYS = ["dependencies", "devDependencies", "optionalPeerDependencies"] as const;
 /** The configuration files knip looks for (besides package.json#knip): its KNIP_CONFIG_LOCATIONS. */
 export const KNIP_CONFIGS: string[] = [
@@ -41,7 +48,7 @@ export const KNIP_CONFIGS: string[] = [
 
 type FindingType = "files" | "exports" | "dependencies";
 
-export interface Finding {
+interface KnipFinding {
   type: FindingType;
   /** The file knip reports it in (package.json for dependencies), relative to the working directory. */
   file: string;
@@ -52,6 +59,8 @@ export interface Finding {
   field?: string;
 }
 
+export type { KnipFinding as Finding };
+
 export interface UnusedOptions {
   cwd: string;
   base: string;
@@ -59,7 +68,7 @@ export interface UnusedOptions {
   installBaseDependencies?: InstallDependencies;
 }
 
-export interface UnusedResult extends GateOutcome {
+export interface UnusedResult extends Outcome {
   summary: string;
 }
 
@@ -100,7 +109,7 @@ class KnipFailed extends Error {
   }
 }
 
-function runKnip(dir: string, label: string): Finding[] {
+function runKnip(dir: string, label: string): KnipFinding[] {
   const result = spawnSync(
     process.execPath,
     [
@@ -131,12 +140,12 @@ function runKnip(dir: string, label: string): Finding[] {
       `knip printed no JSON report on ${label} (${String(error)}): ${output}`,
     );
   }
-  const findings: Finding[] = [];
+  const findings: KnipFinding[] = [];
   for (const row of rows) {
     for (const item of row.files ?? [])
       findings.push({ type: "files", file: item.name, name: item.name });
     for (const item of row.exports ?? []) {
-      findings.push({ type: "exports", file: row.file, name: item.name, ...reportedLine(item) });
+      findings.push({ type: "exports", file: row.file, name: item.name, ...line(item) });
     }
     for (const field of DEPENDENCY_KEYS) {
       for (const item of row[field] ?? []) {
@@ -145,7 +154,7 @@ function runKnip(dir: string, label: string): Finding[] {
           file: row.file,
           name: item.name,
           field,
-          ...reportedLine(item),
+          ...line(item),
         });
       }
     }
@@ -153,7 +162,7 @@ function runKnip(dir: string, label: string): Finding[] {
   return findings;
 }
 
-function reportedLine(item: KnipItem): { line?: number } {
+function line(item: KnipItem): { line?: number } {
   return item.line === undefined ? {} : { line: item.line };
 }
 
@@ -182,11 +191,11 @@ function applyWorkingConfig(cwd: string, baseDir: string): void {
   writeFileSync(path.join(baseDir, "package.json"), JSON.stringify(base, null, 2));
 }
 
-const key = (finding: Finding): string =>
+const key = (finding: KnipFinding): string =>
   JSON.stringify([finding.type, finding.file, finding.name]);
 
 /** Findings of `head` that `base` does not have, counting duplicates (a multiset difference). */
-export function addedFindings(base: Finding[], head: Finding[]): Finding[] {
+export function addedFindings(base: KnipFinding[], head: KnipFinding[]): KnipFinding[] {
   const remaining = new Map<string, number>();
   for (const finding of base) remaining.set(key(finding), (remaining.get(key(finding)) ?? 0) + 1);
   return head.filter((finding) => {
@@ -198,7 +207,10 @@ export function addedFindings(base: Finding[], head: Finding[]): Finding[] {
 }
 
 /** Base findings under the paths their files have now (old path → new path for renamed files). */
-export function followRenames(findings: Finding[], renames: Map<string, string>): Finding[] {
+export function followRenames(
+  findings: KnipFinding[],
+  renames: Map<string, string>,
+): KnipFinding[] {
   const moved = new Map([...renames].map(([to, from]) => [from, to]));
   return findings.map((finding) => {
     const file = moved.get(finding.file) ?? finding.file;
@@ -206,40 +218,26 @@ export function followRenames(findings: Finding[], renames: Map<string, string>)
   });
 }
 
-const EXPORT_EXEMPTION =
-  'an export used where knip cannot see it goes into the knip configuration ("entry", "ignore", "ignoreExportsUsedInFile"), which the owner reviews.';
-
-const GUIDANCE: Record<
-  FindingType,
-  { what: (n: number) => string; kind: string; fix: string; exemption: string }
-> = {
+const GUIDANCE: Record<FindingType, { what: (n: number) => string; fix: string }> = {
   files: {
     what: (n) =>
       (n === 1 ? "A new unused file" : `${n} new unused files`) + " (no entry point imports it):",
-    kind: "unused-file",
-    fix: "import the file where it is needed, or delete it.",
-    exemption:
-      'a file that runs on its own (a script, a worker, a config) is an entry point; add it to "entry" in the knip configuration, which the owner reviews.',
+    fix: 'Fix: import the file where it is needed, or delete it. Exemption: a file that runs on its own (a script, a worker, a config) is an entry point; add it to "entry" in the knip configuration, which the owner reviews.',
   },
   exports: {
     what: (n) =>
       (n === 1 ? "A new unused export" : `${n} new unused exports`) + " (not imported anywhere):",
-    kind: "unused-export",
-    fix: "delete the export, or the code, if nothing needs it, or import it where it is meant to be used; do not export code for later.",
-    exemption: EXPORT_EXEMPTION,
+    fix: 'Fix: delete the export, or the code, if nothing needs it, or import it where it is meant to be used; do not export code for later. Exemption: an export used where knip cannot see it goes into the knip configuration ("entry", "ignore", "ignoreExportsUsedInFile"), which the owner reviews.',
   },
   dependencies: {
     what: (n) =>
       (n === 1 ? "A new unused dependency" : `${n} new unused dependencies`) +
       " (no analysed file imports it):",
-    kind: "unused-dependency",
-    fix: "remove it from package.json and the lockfile, or import it where it is used.",
-    exemption:
-      'a dependency used where knip cannot see it goes into "ignoreDependencies" in the knip configuration, which the owner reviews.',
+    fix: 'Fix: remove it from package.json and the lockfile, or import it where it is used. Exemption: a dependency used where knip cannot see it goes into "ignoreDependencies" in the knip configuration, which the owner reviews.',
   },
 };
 
-function describe(finding: Finding): string {
+function describe(finding: KnipFinding): string {
   const at = finding.line === undefined ? finding.file : `${finding.file}:${finding.line}`;
   if (finding.type === "files") return finding.file;
   if (finding.type === "exports") return `${at} ${finding.name}`;
@@ -257,7 +255,7 @@ function analyseBase(
   at: string,
   install: InstallDependencies,
   notes: string[],
-): Finding[] {
+): KnipFinding[] {
   const links = linkNodeModules(checkout);
   let first: KnipFailed;
   try {
@@ -299,7 +297,7 @@ export function runUnused(options: UnusedOptions): UnusedResult {
     );
   }
   const notes: string[] = [];
-  let head: Finding[];
+  let head: KnipFinding[];
   try {
     head = runKnip(cwd, "the working tree");
   } catch (error) {
@@ -308,7 +306,7 @@ export function runUnused(options: UnusedOptions): UnusedResult {
       `knip failed on the working tree (exit ${error.exit}). It loads the repository's tool configurations (vite.config.ts, …), so install the dependencies first. knip said: ${error.output}`,
     );
   }
-  let base: Finding[] = [];
+  let base: KnipFinding[] = [];
   const checkout = checkoutCommit(cwd, commit);
   try {
     if (existsSync(path.join(checkout.dir, "package.json"))) {
@@ -328,78 +326,82 @@ export function runUnused(options: UnusedOptions): UnusedResult {
   const added = addedFindings(followRenames(base, renamesSince(cwd, commit)), head);
   const summary = `${head.length} findings, ${added.length} new against ${at}`;
   const errors: string[] = [];
-  const diagnostics: Diagnostic[] = [];
+  const findings: ReportFinding[] = [];
   for (const type of ["files", "exports", "dependencies"] as const) {
     const ofType = added.filter((finding) => finding.type === type);
     if (ofType.length === 0) continue;
-    const { what, kind, fix, exemption } = GUIDANCE[type];
+    const parts = guidance(GUIDANCE[type].fix);
+    for (const item of ofType) {
+      findings.push(
+        finding({
+          ruleId: `unused/${type}`,
+          file: item.file,
+          line: item.line ?? null,
+          message: `${GUIDANCE[type].what(1)} ${describe(item)}`,
+          fix: parts.get("Fix") ?? "Remove the unused item or use it where it is needed.",
+          exemption: parts.get("Exemption") ?? "Use owner-reviewed knip configuration.",
+          docs: UNUSED_DOCS,
+        }),
+      );
+    }
     errors.push(
-      what(ofType.length),
+      GUIDANCE[type].what(ofType.length),
       ...ofType.slice(0, 50).map((finding) => `  ${describe(finding)}`),
       ...(ofType.length > 50 ? [`  … and ${ofType.length - 50} more`] : []),
-      `Fix: ${fix} Exemption: ${exemption}`,
+      GUIDANCE[type].fix,
     );
-    for (const finding of ofType) {
-      diagnostics.push({
-        file: finding.file,
-        ...reportedLine(finding),
-        kind,
-        message: `${what(1)} ${describe(finding)}`,
-        fix,
-        exemption,
-        docs: UNUSED_DOCS,
-      });
-    }
   }
   const scripts = scriptPathspecs(SCRIPT_EXTENSIONS);
   const changed = changedLines(cwd, commit, scripts);
   const tagged = hidingTags(cwd, changed);
-  if (tagged.length > 0) {
-    const message =
-      "knip never reports an export tagged @public, @beta or @alias, so the tag takes it out of this gate without review.";
-    const fix =
-      "remove the tag; delete the export if nothing imports it, or import it where it is used.";
-    const examples = tagged.slice(0, 10).map(({ file, line, tag }) => `${file}:${line} (${tag})`);
-    errors.push(
-      `This change adds tags (@public, @beta, @alias) in comments that hide exports from knip, or exports under such a tag: ${examples.join(", ")}${tagged.length > 10 ? ", …" : ""}. ${message} Fix: ${fix} Exemption: ${EXPORT_EXEMPTION}`,
-    );
-    for (const { file, line, tag } of tagged) {
-      diagnostics.push({
+  for (const { file, line, tag } of tagged) {
+    findings.push(
+      finding({
+        ruleId: "unused/hiding-tag",
         file,
         line,
-        kind: "hiding-tag",
-        message: `This change adds ${tag} or an export under it. ${message}`,
-        fix,
-        exemption: EXPORT_EXEMPTION,
+        message: `The ${tag} tag hides an export from knip.`,
+        fix: "Remove the tag, then delete the export if unused or import it where it is used.",
+        exemption:
+          "Use owner-reviewed knip entry, ignore or ignoreExportsUsedInFile configuration.",
         docs: UNUSED_DOCS,
-      });
-    }
+      }),
+    );
+  }
+  if (tagged.length > 0) {
+    errors.push(
+      `This change adds tags (@public, @beta, @alias) in comments that hide exports from knip, or exports under such a tag: ${tagged
+        .slice(0, 10)
+        .map(({ file, line, tag }) => `${file}:${line} (${tag})`)
+        .join(
+          ", ",
+        )}${tagged.length > 10 ? ", …" : ""}. knip never reports an export tagged @public, @beta or @alias, so the tag takes it out of this gate without review. Fix: remove the tag; delete the export if nothing imports it, or import it where it is used. Exemption: an export used where knip cannot see it goes into the knip configuration ("entry", "ignore", "ignoreExportsUsedInFile"), which the owner reviews.`,
+    );
   }
   // knip skips files that .gitignore excludes, also tracked ones.
   const ignored = changedIgnoredFiles(cwd, commit, changed, scripts);
-  if (ignored.length > 0) {
-    const fix =
-      "change the .gitignore rule so it no longer matches them, or add a `!path` exception after it, so knip analyses them; a rule that excludes a parent directory (`dir/`) cannot be undone with `!path`, because git does not look inside an excluded directory: exclude its contents instead (`dir/*`), then add `!dir/file`.";
-    const exemption =
-      'A file knip must not analyse is then excluded in the knip configuration ("ignore", or "entry" if it runs on its own), which the owner reviews. The knip configuration alone does not exempt a file that .gitignore excludes: this check reads only the ignore rules.';
-    errors.push(
-      `knip does not analyse these tracked files, because .gitignore excludes them, and this change adds or edits them or the ignore rules: ${ignored.slice(0, 10).join(", ")}${ignored.length > 10 ? ", …" : ""}. The gate cannot see whether they or their exports are used. Fix: ${fix} ${exemption}`,
-    );
-    for (const file of ignored) {
-      diagnostics.push({
+  for (const file of ignored) {
+    findings.push(
+      finding({
+        ruleId: "unused/ignored-file",
         file,
-        kind: "ignored-tracked-file",
-        message: "knip cannot analyse this tracked file because .gitignore excludes it.",
-        fix,
-        exemption,
+        message: ".gitignore hides this changed tracked file from knip.",
+        fix: "Adjust the matching .gitignore rule so knip analyses the file.",
+        exemption:
+          "Use an owner-reviewed knip ignore or entry setting once .gitignore no longer excludes the file.",
         docs: UNUSED_DOCS,
-      });
-    }
+      }),
+    );
+  }
+  if (ignored.length > 0) {
+    errors.push(
+      `knip does not analyse these tracked files, because .gitignore excludes them, and this change adds or edits them or the ignore rules: ${ignored.slice(0, 10).join(", ")}${ignored.length > 10 ? ", …" : ""}. The gate cannot see whether they or their exports are used. Fix: change the .gitignore rule so it no longer matches them, or add a \`!path\` exception after it, so knip analyses them; a rule that excludes a parent directory (\`dir/\`) cannot be undone with \`!path\`, because git does not look inside an excluded directory: exclude its contents instead (\`dir/*\`), then add \`!dir/file\`. A file knip must not analyse is then excluded in the knip configuration ("ignore", or "entry" if it runs on its own), which the owner reviews. The knip configuration alone does not exempt a file that .gitignore excludes: this check reads only the ignore rules.`,
+    );
   }
   if (errors.length > 0) {
     errors.push(
       `Only findings this change adds fail; the ${head.length - added.length} that ${at} already has are tolerated, and a file git sees as renamed keeps its findings. See ${UNUSED_DOCS}`,
     );
   }
-  return { ok: errors.length === 0, errors, diagnostics, notes, summary };
+  return { ok: errors.length === 0, errors, notes, summary, findings };
 }

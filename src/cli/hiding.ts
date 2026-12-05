@@ -116,25 +116,26 @@ function read(cwd: string, file: string): string | null {
 }
 
 /**
- * Added or edited lines that match `pattern`, grouped by file. The whole text of a line
- * counts: a comment, a string or code.
+ * Added or edited lines that match `pattern`, in the files `pathspecs` selects, as
+ * "file (count)" per file. The whole text of a line counts: a comment, a string or code.
  */
 export function addedLinesMatching(
   cwd: string,
   changed: ChangedLines,
   pattern: RegExp,
   pathspecs: string[],
-): { file: string; lines: number[] }[] {
-  const found: { file: string; lines: number[] }[] = [];
+): { file: string; line: number; count: number }[] {
+  const found: { file: string; line: number; count: number }[] = [];
   for (const file of listFiles(cwd, pathspecs)) {
     const ranges = changed.get(file);
     if (!ranges || ranges.length === 0) continue;
     const lines = read(cwd, file)?.split("\n") ?? [];
     const hits: number[] = [];
-    lines.forEach((text, i) => {
+    for (const [i, text] of lines.entries()) {
       if (touches(ranges, i + 1, i + 1) && pattern.test(text)) hits.push(i + 1);
-    });
-    if (hits.length > 0) found.push({ file, lines: hits });
+    }
+    const [line] = hits;
+    if (line !== undefined) found.push({ file, line, count: hits.length });
   }
   return found;
 }
@@ -281,7 +282,7 @@ export function taggedDeclarations(text: string, file = "source.ts"): TaggedDecl
 
 /**
  * Exports this change adds or edits under a tag that hides them from knip, or tags it adds or
- * edits, with the comment's location.
+ * edits.
  */
 export function hidingTags(
   cwd: string,
