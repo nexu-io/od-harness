@@ -138,6 +138,41 @@ const CC_EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const CODEX_EDIT_TOOLS = new Set(["apply_patch", "Edit", "Write", "MultiEdit"]);
 const AGY_EDIT_TOOLS = new Set(["write_file", "edit_file"]);
 
+function buildCcOrCodexInput(
+  agent: "cc" | "codex",
+  event: HookEventKind,
+  payload: JsonRecord,
+  {
+    cwd,
+    toolName,
+    command,
+    editTargets,
+  }: Pick<NormalizedHookInput, "cwd" | "toolName" | "command" | "editTargets">,
+): NormalizedHookInput {
+  const stopRoundKey = agent === "cc" ? "prompt_id" : "turn_id";
+  return {
+    agent,
+    event,
+    rawEventName: asString(payload["hook_event_name"]) ?? event,
+    sessionId: asString(payload["session_id"]),
+    cwd,
+    toolName,
+    toolUseId: asString(payload["tool_use_id"]),
+    command,
+    editTargets,
+    toolResult: extractCcOrCodexToolResult(payload["tool_response"]),
+    toolError: null,
+    stopHookActive: asBoolean(payload["stop_hook_active"]) ?? false,
+    stopRound: event === "stop" ? asString(payload[stopRoundKey]) : null,
+    terminationReason: null,
+    fullyIdle: null,
+    executionNum: null,
+    invocationNum: null,
+    permissionMode: asString(payload["permission_mode"]),
+    workspacePaths: [],
+  };
+}
+
 function normalizeCcPayload(event: HookEventKind, payload: JsonRecord): NormalizedHookInput {
   const cwd = asString(payload["cwd"]);
   if (cwd === null && isPreToolEvent(event)) {
@@ -181,27 +216,12 @@ function normalizeCcPayload(event: HookEventKind, payload: JsonRecord): Normaliz
     );
   }
 
-  return {
-    agent: "cc",
-    event,
-    rawEventName: asString(payload["hook_event_name"]) ?? event,
-    sessionId: asString(payload["session_id"]),
+  return buildCcOrCodexInput("cc", event, payload, {
     cwd: cwd ?? "",
     toolName,
-    toolUseId: asString(payload["tool_use_id"]),
     command,
     editTargets,
-    toolResult: extractCcOrCodexToolResult(payload["tool_response"]),
-    toolError: null,
-    stopHookActive: asBoolean(payload["stop_hook_active"]) ?? false,
-    stopRound: event === "stop" ? asString(payload["prompt_id"]) : null,
-    terminationReason: null,
-    fullyIdle: null,
-    executionNum: null,
-    invocationNum: null,
-    permissionMode: asString(payload["permission_mode"]),
-    workspacePaths: [],
-  };
+  });
 }
 
 /**
@@ -256,27 +276,12 @@ function normalizeCodexPayload(event: HookEventKind, payload: JsonRecord): Norma
     );
   }
 
-  return {
-    agent: "codex",
-    event,
-    rawEventName: asString(payload["hook_event_name"]) ?? event,
-    sessionId: asString(payload["session_id"]),
+  return buildCcOrCodexInput("codex", event, payload, {
     cwd: cwd ?? "",
     toolName,
-    toolUseId: asString(payload["tool_use_id"]),
     command,
     editTargets,
-    toolResult: extractCcOrCodexToolResult(payload["tool_response"]),
-    toolError: null,
-    stopHookActive: asBoolean(payload["stop_hook_active"]) ?? false,
-    stopRound: event === "stop" ? asString(payload["turn_id"]) : null,
-    terminationReason: null,
-    fullyIdle: null,
-    executionNum: null,
-    invocationNum: null,
-    permissionMode: asString(payload["permission_mode"]),
-    workspacePaths: [],
-  };
+  });
 }
 
 function normalizeAgyPayload(event: HookEventKind, payload: JsonRecord): NormalizedHookInput {
