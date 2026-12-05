@@ -212,6 +212,23 @@ it("uses the workflow's default gate annotations in CI and keeps JSON free of an
   );
 });
 
+it("keeps HEAD in CI ratchet guidance for working-tree changes", () => {
+  config({ lint: false, size: false });
+  repo.write("src/lint.ts", 'console.log("example");\n');
+  repo.write("oxlint-suppressions.json", '{"src/lint.ts":{"no-console":{"count":1}}}');
+  const base = repo.commit();
+  repo.write("oxlint-suppressions.json", '{"src/lint.ts":{"no-console":{"count":2}}}');
+
+  const report = verify(["--ci", "--base", "HEAD", "--json"], 1);
+  expect(report.base).toBe(base);
+  expect(report.diagnostics).toEqual([
+    expect.objectContaining({
+      kind: "suppression-growth",
+      fix: expect.stringContaining("restore oxlint-suppressions.json from HEAD,"),
+    }),
+  ]);
+});
+
 it.each(["text", "github"])("rejects --json with --format %s", (format) => {
   repo.commit();
   expectVerifyError(["--json", "--format", format], `--json conflicts with --format ${format}`);

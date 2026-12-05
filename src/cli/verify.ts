@@ -137,8 +137,14 @@ function checkCommand(id: string, run: string, output: ProcessOutput): Result {
   );
 }
 
-async function harnessGate(cwd: string, cli: string, base: string, gate: string): Promise<Result> {
-  const args = gate === "size" ? [] : ["--base", base];
+async function harnessGate(
+  cwd: string,
+  cli: string,
+  base: string,
+  gate: string,
+  ref: string,
+): Promise<Result> {
+  const args = gate === "size" ? [] : ["--base", ref];
   const output = await invoke(cwd, base, process.execPath, [
     cli,
     gate,
@@ -278,7 +284,8 @@ function checkRegistry(
   }
   for (const gate of ["size", "ratchet", "clones", "unused"] as const) {
     if (config[gate] && (!quick || (gate !== "clones" && gate !== "unused"))) {
-      tasks.push({ id: gate, run: () => harnessGate(cwd, cli, base, gate) });
+      const ref = gate === "ratchet" && options.mode === "ci" ? options.base : base;
+      tasks.push({ id: gate, run: () => harnessGate(cwd, cli, base, gate, ref) });
     }
   }
 
