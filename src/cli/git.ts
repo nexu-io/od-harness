@@ -66,6 +66,13 @@ export function repositoryPrefix(cwd: string): string {
   return git(cwd, ["rev-parse", "--show-prefix"]).replace(/\r?\n$/, "");
 }
 
+export function commonGitDir(cwd: string): string {
+  return git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).replace(
+    /\r?\n$/,
+    "",
+  );
+}
+
 /**
  * Tracked files plus untracked files that are not ignored, relative to `cwd` with forward
  * slashes, limited to `pathspecs` when given.

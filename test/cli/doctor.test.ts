@@ -13,19 +13,24 @@ const HOOKS = ".codex/hooks.json";
 
 let repo: TempRepo;
 
-function server({ projectTrusted = true, trustStatus = "trusted", enabled = true } = {}): void {
-  const cwd = realpathSync(repo.dir);
-  const sourcePath = path.join(cwd, HOOKS);
+function server({
+  directory = repo.dir,
+  source = directory,
+  projectTrusted = true,
+  trustStatus = "trusted",
+  enabled = true,
+  layers = [
+    { name: { type: "project" }, disabledReason: projectTrusted ? null : "project is disabled" },
+  ],
+} = {}): void {
+  const cwd = realpathSync(directory);
+  const sourcePath = path.toNamespacedPath(path.join(realpathSync(source), HOOKS));
   const hook = { source: "project", sourcePath, eventName: "preToolUse", trustStatus, enabled };
-  const config = {
-    layers: [
-      { name: { type: "project" }, disabledReason: projectTrusted ? null : "project is disabled" },
-    ],
-  };
+  const config = { layers };
   const hooks = {
     data: [
       {
-        cwd,
+        cwd: path.toNamespacedPath(cwd),
         errors: [],
         warnings: [],
         hooks: [
@@ -89,6 +94,51 @@ it("finds disabled project configuration separately from untrusted hooks", async
   const result = await runDoctor(repo.dir);
   expect(result.ok).toBe(false);
   expect(result.errors).toEqual([expect.stringContaining("project configuration is disabled")]);
+});
+
+it.each(["trusted", "untrusted"])(
+  "reports %s hooks from the primary checkout when run in a linked worktree",
+  async (trustStatus) => {
+    repo.commit();
+    const directory = path.join(repo.dir, "linked checkout");
+    repo.git("worktree", "add", "--detach", directory);
+    server({
+      directory,
+      source: repo.dir,
+      trustStatus,
+      layers: [projectLayer(directory)],
+    });
+    const result = await runDoctor(directory);
+    expect(result.ok).toBe(trustStatus === "trusted");
+    expect(result.errors).toEqual(
+      trustStatus === "trusted" ? [] : [expect.stringContaining("hook is untrusted")],
+    );
+  },
+);
+
+function projectLayer(directory: string, disabledReason: string | null = null) {
+  return {
+    name: {
+      type: "project",
+      dotCodexFolder: path.toNamespacedPath(path.join(realpathSync(directory), ".codex")),
+    },
+    disabledReason,
+  };
+}
+
+it("ignores disabled project configuration in a directory outside the repository", async () => {
+  server({
+    layers: [projectLayer(path.dirname(repo.dir), "untrusted parent"), projectLayer(repo.dir)],
+  });
+  expect(await runDoctor(repo.dir)).toMatchObject({ ok: true, errors: [] });
+});
+
+it("requires a hook source in the repository even if an ancestor also has project hooks", async () => {
+  const parent = path.dirname(repo.dir);
+  server({ source: parent, layers: [projectLayer(parent), projectLayer(repo.dir)] });
+  expect((await runDoctor(repo.dir)).errors).toEqual([
+    expect.stringContaining("Codex did not load .codex/hooks.json"),
+  ]);
 });
 
 it.each(["modified", "untrusted"])(

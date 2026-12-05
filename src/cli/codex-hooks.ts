@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { CODEX_HOOKS, record } from "./agent-project.ts";
 import { childEnv } from "./child-env.ts";
+import { commonGitDir } from "./git.ts";
 
 function readCodexHooks(root: string): Promise<{ config: unknown; hooks: unknown }> {
   return new Promise((resolve, reject) => {
@@ -72,13 +74,25 @@ function readCodexHooks(root: string): Promise<{ config: unknown; hooks: unknown
   });
 }
 
+function comparablePath(file: string): string {
+  const normalized = path.normalize(file);
+  if (process.platform !== "win32") return normalized;
+  return normalized
+    .replace(/^\\\\\?\\UNC\\/i, "\\\\")
+    .replace(/^\\\\\?\\/, "")
+    .toLowerCase();
+}
+
 function samePath(left: string, right: string): boolean {
-  const a = path.normalize(left);
-  const b = path.normalize(right);
-  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  return comparablePath(left) === comparablePath(right);
 }
 
 export async function checkCodexTrust(root: string): Promise<string[]> {
+  const commonDir = realpathSync(commonGitDir(root));
+  const sources = [path.join(root, CODEX_HOOKS)];
+  if (path.basename(commonDir) === ".git") {
+    sources.push(path.join(path.dirname(commonDir), CODEX_HOOKS));
+  }
   const { config, hooks } = await readCodexHooks(root);
   const layers = record(config)?.["layers"];
   const data = record(hooks)?.["data"];
@@ -94,18 +108,22 @@ export async function checkCodexTrust(root: string): Promise<string[]> {
   ) {
     return ["Codex app-server returned an incomplete hook or project report."];
   }
-  const sources = [path.join(root, CODEX_HOOKS)];
   for (const item of layers) {
     const layer = record(item);
     const name = record(layer?.["name"]);
     if (name?.["type"] !== "project") continue;
+    const folder = name["dotCodexFolder"];
+    if (
+      folder !== undefined &&
+      (typeof folder !== "string" ||
+        !sources.some((source) => samePath(folder, path.dirname(source))))
+    ) {
+      continue;
+    }
     if (layer?.["disabledReason"]) {
       return [
         "Codex project configuration is disabled. Open Codex in this repository and trust the project.",
       ];
-    }
-    if (typeof name["dotCodexFolder"] === "string") {
-      sources.push(path.join(name["dotCodexFolder"], "hooks.json"));
     }
   }
   const errors: string[] = [];
