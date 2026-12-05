@@ -1,4 +1,5 @@
 // od-harness CLI. Exit codes: 0 pass, 1 a check failed, 2 usage or environment error.
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runAgentsDocs } from "./agents/docs.ts";
 import { runAgentsSize } from "./agents/size.ts";
@@ -32,6 +33,7 @@ import {
 } from "./reporter.ts";
 import { runSize } from "./size.ts";
 import { runUnused } from "./unused.ts";
+import { runVerify } from "./verify.ts";
 
 const HELP = `Usage: od-harness <command> [options]
 
@@ -58,6 +60,7 @@ Commands:
                              --check  report drift without writing files
   agents docs [--json]       Check references in agent instruction files.
   agents size [--json]       Check expanded agent instruction sizes and AGENTS.md chains.
+  verify [--quick | --ci --base <ref>] [--json]  Run the repository checks together.
   baseline move <from> <to>  After moving files (git mv, staged), move their entries in both
                              baselines to the new paths. Each new file must be a rename git
                              sees (git diff -M${MOVE_SIMILARITY}% -l0), as ratchet requires.
@@ -94,7 +97,12 @@ const REPOSITORY_COMMANDS = [
 ] as const;
 type SynchronousRepositoryCommand = Exclude<(typeof REPOSITORY_COMMANDS)[number], "doctor">;
 
-function run(command: string | undefined, rest: string[], cwd: string): number | Promise<number> {
+function run(
+  command: string | undefined,
+  rest: string[],
+  cwd: string,
+  cli: string,
+): number | Promise<number> {
   if (command === "--version" || command === "-v") {
     console.log(VERSION);
     return 0;
@@ -159,6 +167,36 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
   if (command === "doctor") {
     parseArgs({ args: rest, strict: true });
     return runDoctor(cwd).then((result) => print(command, result, ""));
+  }
+  if (command === "verify") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        quick: { type: "boolean" },
+        ci: { type: "boolean" },
+        base: { type: "string" },
+        json: { type: "boolean" },
+        format: formatOption,
+        help: { type: "boolean" },
+      },
+    });
+    if (values.help) {
+      console.log(
+        "Usage: od-harness verify [--quick | --ci --base <ref>] [--base <ref>] [--json | --format text|json]",
+      );
+      return 0;
+    }
+    requireWorkTree(cwd);
+    if (values.quick && values.ci) throw new UsageError("use either --quick or --ci");
+    if (values.ci && !values.base) throw new UsageError("verify --ci requires --base <ref>");
+    const mode = values.ci ? "ci" : values.quick ? "quick" : "default";
+    return runVerify({
+      cwd,
+      cli,
+      mode,
+      base: values.base,
+      format: outputFormat(values.format, values.json),
+    });
   }
   if (command === "size") {
     const { values } = parseArgs({
@@ -246,51 +284,58 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
   throw new UsageError(`unknown command "${command}"`);
 }
 
-function printTextError(command: string | undefined, error: unknown): number {
-  if (
-    error instanceof UsageError ||
-    (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")
-  ) {
-    console.error(`od-harness: ${(error as Error).message}\n\n${HELP}`);
-    return 2;
-  }
-  const name = command === "baseline" ? "baseline move" : command;
-  if (error instanceof EnvironmentError) {
-    const prefix = error instanceof HarnessConfigError ? "od-harness" : `od-harness ${name}`;
-    console.error(`${prefix}: ${error.message}`);
-    return 2;
-  }
-  const systemError = systemErrorLine(error);
-  if (systemError !== null) {
-    console.error(`od-harness ${name}: ${systemError}`);
-    return 2;
-  }
-  console.error(`od-harness: ${(error as Error).stack ?? String(error)}`);
-  return 2;
-}
-
-export function main(argv: [SynchronousRepositoryCommand, ...string[]], cwd?: string): number;
-export function main(argv: string[], cwd?: string): number | Promise<number>;
-export function main(argv: string[], cwd: string = process.cwd()): number | Promise<number> {
+export function main(
+  argv: [SynchronousRepositoryCommand, ...string[]],
+  cwd?: string,
+  cli?: string,
+): number;
+export function main(argv: string[], cwd?: string, cli?: string): number | Promise<number>;
+export function main(
+  argv: string[],
+  cwd: string = process.cwd(),
+  cli: string = fileURLToPath(new URL("./index.ts", import.meta.url)),
+): number | Promise<number> {
   const [command, ...rest] = argv;
   const outputCommand = command === "baseline" && rest[0] === "move" ? "baseline move" : command;
-  const onError = (error: unknown): number =>
-    outputCommand && jsonRequested(rest)
-      ? printError(outputCommand, error)
-      : printTextError(command, error);
+  const onError = (error: unknown): number => {
+    if (outputCommand && jsonRequested(rest, command === "verify")) {
+      return printError(outputCommand, error);
+    }
+    if (
+      error instanceof UsageError ||
+      (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")
+    ) {
+      console.error(`od-harness: ${(error as Error).message}\n\n${HELP}`);
+      return 2;
+    }
+    const name = command === "baseline" ? "baseline move" : command;
+    if (error instanceof EnvironmentError) {
+      const prefix = error instanceof HarnessConfigError ? "od-harness" : `od-harness ${name}`;
+      console.error(`${prefix}: ${error.message}`);
+      return 2;
+    }
+    const systemError = systemErrorLine(error);
+    if (systemError !== null) {
+      console.error(`od-harness ${name}: ${systemError}`);
+      return 2;
+    }
+    console.error(`od-harness: ${(error as Error).stack ?? String(error)}`);
+    return 2;
+  };
   try {
-    const result = run(command, rest, cwd);
+    const result = run(command, rest, cwd, cli);
     return typeof result === "number" ? result : result.catch(onError);
   } catch (error) {
     return onError(error);
   }
 }
 
-function jsonRequested(args: string[]): boolean {
+function jsonRequested(args: string[], hasAlias: boolean): boolean {
   const end = args.indexOf("--");
   const options = end === -1 ? args : args.slice(0, end);
   const index = options.findLastIndex((arg) => arg === "--format" || arg.startsWith("--format="));
   return (
+    (hasAlias && options.includes("--json")) ||
     options[index] === "--format=json" ||
     (options[index] === "--format" && options[index + 1] === "json")
   );
@@ -311,6 +356,19 @@ function printError(command: string, error: unknown): number {
       docs: commandDocs(command),
     }),
   ];
-  printJson({ command, ok: false, exitCode: 2, summary: "", notes: [], findings });
+  if (command === "verify") {
+    printJson({
+      command,
+      ok: false,
+      exitCode: 2,
+      mode: null,
+      base: null,
+      changedFiles: [],
+      durationMs: 0,
+      checks: [{ id: "setup", status: "error", durationMs: 0, findings, notes: [] }],
+    });
+  } else {
+    printJson({ command, ok: false, exitCode: 2, summary: "", notes: [], findings });
+  }
   return 2;
 }

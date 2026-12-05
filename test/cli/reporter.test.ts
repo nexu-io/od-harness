@@ -22,8 +22,8 @@ function report(): Record<string, unknown> {
 function checkFindingSchema(value: unknown): void {
   expect(value).toBeTypeOf("object");
   const row = value as Record<string, unknown>;
-  expect(Object.keys(row).sort()).toEqual(
-    ["ruleId", "file", "line", "column", "message", "fix", "exemption", "docs", "isNew"].sort(),
+  expect(Object.keys(row).toSorted()).toEqual(
+    ["ruleId", "file", "line", "column", "message", "fix", "exemption", "docs", "isNew"].toSorted(),
   );
   for (const name of ["ruleId", "message", "fix", "exemption"]) {
     expect(row[name]).toEqual(expect.stringMatching(/\S/));
@@ -64,7 +64,13 @@ it.each([
     rule: "baseline-move/source-exists",
     file: "src/index.ts",
   },
-])("$name emits the Finding schema for violations", ({ name, args, rule, file }) => {
+  {
+    name: "verify",
+    args: ["verify", "--quick", "--base", "HEAD"],
+    rule: "size/over-budget",
+    file: "src/large.ts",
+  },
+])("$name emits the Finding schema for violations", async ({ name, args, rule, file }) => {
   repo.write("package.json", '{"name":"fixture","type":"module","main":"src/index.ts"}');
   repo.write("src/index.ts", 'import { used } from "./lib.ts";\nconsole.log(used);\n');
   repo.write("src/lib.ts", "export const used = 2;\n");
@@ -82,10 +88,13 @@ it.each([
     repo.write("src/large.ts", lines(801));
   }
 
-  expect(main([...args, "--format", "json"], repo.dir)).toBe(1);
+  expect(await main([...args, "--format", "json"], repo.dir)).toBe(1);
   const json = report();
   expect(json).toMatchObject({ version: 1, command: name, ok: false, exitCode: 1 });
-  const findings = json.findings as unknown[];
+  const findings =
+    name === "verify"
+      ? (json.checks as { findings: unknown[] }[]).flatMap((check) => check.findings)
+      : (json.findings as unknown[]);
   expect(findings).toEqual(
     expect.arrayContaining([expect.objectContaining({ ruleId: rule, file })]),
   );
