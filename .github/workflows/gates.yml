@@ -106,7 +106,7 @@ jobs:
             exit 1
           fi
           if [ ! -f "$NODE_VERSION_FILE" ]; then
-            echo "::error title=harness-gates::'$NODE_VERSION_FILE' not found in '$WORKDIR'. Add it (for example: echo 24 > .node-version) so local and CI Node match."
+            echo "::error title=harness-gates::'$NODE_VERSION_FILE' not found in '$WORKDIR'. Add it with the Node version the repository uses (one line, such as the major version) so local and CI Node match."
             exit 1
           fi
           echo "node-version-file=${WORKDIR%/}/$NODE_VERSION_FILE" >> "$GITHUB_OUTPUT"
