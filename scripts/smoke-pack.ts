@@ -38,8 +38,9 @@ function run(
   cmd: string,
   args: string[],
   cwd: string,
+  env?: NodeJS.ProcessEnv,
 ): { status: number; stdout: string; stderr: string } {
-  const result = spawnSync(cmd, args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync(cmd, args, { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return { status: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -421,11 +422,15 @@ console.log(JSON.stringify([Object.keys(lib).toSorted(), Object.keys(comments)])
   ] as const) {
     writeFileSync(path.join(app, config), contents);
     must("git", ["add", "--", config], app);
-    const scope = run(cli, ["lint-scope"], app);
+    const scope = run(cli, ["lint-scope"], app, { ...process.env, GITHUB_ACTIONS: "true" });
     check(
       `od-harness lint-scope rejects ${config} hiding lint`,
       scope.status === 1 && scope.stderr.includes(`${JSON.stringify(offendingPath)}: Violation:`),
       `exit ${scope.status}: ${scope.stderr.split("\n")[1] ?? scope.stderr}`,
+    );
+    check(
+      `od-harness lint-scope annotates ${offendingPath} on GitHub Actions`,
+      scope.stderr.includes(`::error file=${offendingPath},line=1::Violation:`),
     );
     must("git", ["restore", "--staged", "--", config], app);
     if (config === ".gitignore") must("git", ["restore", "--", config], app);
