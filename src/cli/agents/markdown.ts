@@ -1,5 +1,5 @@
-export const BEGIN: RegExp = /^ {0,3}<!--\s*od-harness:begin\b/;
-export const END: RegExp = /^ {0,3}<!--\s*od-harness:end\b/;
+const BEGIN = /^ {0,3}<!--\s*od-harness:begin\b/;
+const END = /^ {0,3}<!--\s*od-harness:end\b/;
 
 interface MarkdownLine {
   text: string;
