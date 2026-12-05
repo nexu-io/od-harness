@@ -359,6 +359,23 @@ export function evaluateRmAndBulkWriteCommands(
   }
 }
 
+/**
+ * npm config lines that leave out devDependencies (`omit=dev`, `omit[]=dev`, `production=true`,
+ * `only=prod`), which npm and pnpm read from `.npmrc` files (review I5).
+ */
+const NPMRC_DROPS_DEV =
+  /(?:^|[\s'"])(?:omit(?:\[\])?\s*=\s*["']?dev\b|production\s*=\s*["']?(?!false\b|0\b)[^\s'"]|only\s*=\s*["']?prod)/im;
+
+/** A write to an npm config file whose text (or writing command) turns devDependencies off. */
+function npmrcWriteDropsDev(wt: AnalyzedWriteTarget): boolean {
+  const base =
+    normalizePath(wt.target ?? wt.raw)
+      .split("/")
+      .at(-1) ?? "";
+  if (base !== ".npmrc" && base !== "npmrc") return false;
+  return NPMRC_DROPS_DEV.test(`${wt.content ?? ""}\n${wt.sourceCommand}`);
+}
+
 export function evaluateWriteTargets(
   targets: readonly AnalyzedWriteTarget[],
   ctx: HookEvalContext,
@@ -383,6 +400,17 @@ export function evaluateWriteTargets(
           ),
         );
       }
+      continue;
+    }
+
+    if (npmrcWriteDropsDev(wt)) {
+      verdicts.push(
+        makeVerdict(
+          "disable-harness-prod-install",
+          ctx,
+          `Writing '${wt.raw}' makes npm and pnpm leave out devDependencies, which removes the installed '@opendesignai/harness' and disables hooks.`,
+        ),
+      );
       continue;
     }
 

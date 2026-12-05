@@ -72,6 +72,8 @@ export function updateStateForBuiltin(
   if (cmdName === "export" || cmdName === "declare" || cmdName === "typeset") {
     const isExportBuiltin =
       cmdName === "export" || cmdArgs.some((a) => a.value !== null && /^-[a-zA-Z]*x/.test(a.value));
+    // `export -n NAME` removes the export attribute.
+    const unexport = cmdName === "export" && cmdArgs.some((a) => a.value === "-n");
     const source = cmdName === "export" ? "export" : "declare";
     for (const a of cmdArgs) {
       if (a.value?.startsWith("-")) continue;
@@ -83,15 +85,30 @@ export function updateStateForBuiltin(
         state.vars.set(name, val);
         if (val === null) state.varSources.set(name, a.raw);
         else state.varSources.delete(name);
-        if (isExportBuiltin) ctx.envAssignments.push({ name, value: val, raw: a.raw, source });
-      } else if (isExportBuiltin && /^[A-Za-z_][A-Za-z0-9_]*$/.test(text)) {
-        ctx.envAssignments.push({
-          name: text,
-          value: state.vars.get(text) ?? null,
-          raw: a.raw,
-          source,
-        });
+        if (unexport) state.env.delete(name);
+        else if (isExportBuiltin) {
+          ctx.envAssignments.push({ name, value: val, raw: a.raw, source });
+          state.env.set(name, val);
+        }
+      } else if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(text)) {
+        if (unexport) state.env.delete(text);
+        else if (isExportBuiltin) {
+          const value = state.vars.get(text) ?? null;
+          ctx.envAssignments.push({ name: text, value, raw: a.raw, source });
+          state.env.set(text, value);
+        }
       }
+    }
+    return true;
+  }
+
+  if (cmdName === "unset") {
+    if (cmdArgs.some((a) => a.value === "-f")) return true;
+    for (const a of cmdArgs) {
+      if (a.value === null || a.value.startsWith("-")) continue;
+      state.vars.delete(a.value);
+      state.varSources.delete(a.value);
+      state.env.delete(a.value);
     }
     return true;
   }

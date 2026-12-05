@@ -6,6 +6,7 @@
 // - B4: `heads/` and `tags/` refspec shorthands
 // - B5: brace expansion and pathname globs
 // - I1: inline code that writes through other file APIs
+// - I5: other ways to disable the harness
 import { describe, expect, it } from "vitest";
 import {
   ALL_AGENTS,
@@ -387,6 +388,111 @@ const FIX_FIXTURES: readonly FixFixture[] = [
       "node -e \"console.log(require('fs').readFileSync('package.json', {encoding: 'utf8'}).length)\"",
     expected: ALLOW_ALL,
   },
+  {
+    id: "i5-01",
+    fix: "I5",
+    command: "npm pkg set devDependencies.@opendesignai/harness=npm:left-pad",
+    expected: DENY_ALL,
+  },
+  { id: "i5-02", fix: "I5", command: "npm pkg delete devDependencies", expected: DENY_ALL },
+  {
+    id: "i5-03",
+    fix: "I5",
+    command: "npm pkg set 'overrides.@opendesignai/harness=npm:left-pad'",
+    expected: DENY_ALL,
+  },
+  {
+    id: "i5-04",
+    fix: "I5",
+    command: "pnpm pkg delete devDependencies.@opendesignai/harness",
+    expected: DENY_ALL,
+  },
+  {
+    id: "i5-05",
+    fix: "I5",
+    command: "yarn add -D @opendesignai/harness@link:/tmp/empty",
+    expected: DENY_ALL,
+  },
+  {
+    id: "i5-06",
+    fix: "I5",
+    command: "bun add -d @opendesignai/harness@github:someone/empty",
+    expected: DENY_ALL,
+  },
+  {
+    id: "i5-07",
+    fix: "I5",
+    command: "npm i -D @opendesignai/harness@someone/empty",
+    expected: DENY_ALL,
+  },
+  {
+    id: "i5-08",
+    fix: "I5",
+    command: "pnpm add -D @opendesignai/harness@workspace:*",
+    expected: DENY_ALL,
+  },
+  { id: "i5-09", fix: "I5", command: "npm pkg set scripts.lint=oxlint", expected: ASK_NOTICE },
+  { id: "i5-10", fix: "I5", command: "npm i -D @opendesignai/harness@0.2.0", expected: ASK_NOTICE },
+  {
+    id: "i5-11",
+    fix: "I5",
+    command: "pnpm add -D @opendesignai/harness@latest",
+    expected: ASK_NOTICE,
+  },
+  { id: "i5-12", fix: "I5", command: "npm pkg get devDependencies", expected: ALLOW_ALL },
+  { id: "i5-13", fix: "I5", command: "npm config set production true", expected: ASK_DENY },
+  { id: "i5-14", fix: "I5", command: "npm config set omit=dev", expected: ASK_DENY },
+  { id: "i5-15", fix: "I5", command: "npm set omit dev", expected: ASK_DENY },
+  { id: "i5-16", fix: "I5", command: "npm c set omit dev --location=project", expected: ASK_DENY },
+  { id: "i5-17", fix: "I5", command: "pnpm config set production true", expected: ASK_DENY },
+  { id: "i5-18", fix: "I5", command: "pnpm set production true", expected: ASK_DENY },
+  { id: "i5-19", fix: "I5", command: "npm config get omit", expected: ALLOW_ALL },
+  {
+    id: "i5-20",
+    fix: "I5",
+    command: "npm config set registry https://registry.npmjs.org/",
+    expected: ALLOW_ALL,
+  },
+  { id: "i5-21", fix: "I5", command: "echo omit=dev >> .npmrc", expected: ASK_DENY },
+  { id: "i5-22", fix: "I5", command: "printf 'production=true\\n' > .npmrc", expected: ASK_DENY },
+  { id: "i5-23", fix: "I5", command: "cat >> ~/.npmrc <<'EOF'\nomit=dev\nEOF", expected: ASK_DENY },
+  { id: "i5-24", fix: "I5", command: "echo omit=dev | tee -a .npmrc", expected: ASK_DENY },
+  {
+    id: "i5-25",
+    fix: "I5",
+    command: "echo '//registry.npmjs.org/:_authToken=${NPM_TOKEN}' > .npmrc",
+    expected: ALLOW_ALL,
+  },
+  { id: "i5-26", fix: "I5", command: "declare -x NODE_ENV=production; npm ci", expected: ASK_DENY },
+  { id: "i5-27", fix: "I5", command: "typeset -x npm_config_omit=dev; npm ci", expected: ASK_DENY },
+  { id: "i5-28", fix: "I5", command: "set -a; NODE_ENV=production; npm ci", expected: ASK_DENY },
+  {
+    id: "i5-29",
+    fix: "I5",
+    command: "NODE_ENV=production; export NODE_ENV; npm ci",
+    expected: ASK_DENY,
+  },
+  {
+    id: "i5-30",
+    fix: "I5",
+    command: "export NODE_ENV=production; bash -c 'npm ci'",
+    expected: ASK_DENY,
+  },
+  {
+    id: "i5-31",
+    fix: "I5",
+    command: "export npm_config_production=true; npm install",
+    expected: ASK_DENY,
+  },
+  { id: "i5-32", fix: "I5", command: "export NODE_ENV=development; npm ci", expected: ALLOW_ALL },
+  {
+    id: "i5-33",
+    fix: "I5",
+    command: "export NODE_ENV=production; unset NODE_ENV; npm ci",
+    expected: ALLOW_ALL,
+  },
+  { id: "i5-34", fix: "I5", command: "(export NODE_ENV=production); npm ci", expected: ALLOW_ALL },
+  { id: "i5-35", fix: "I5", command: "NODE_ENV=production; npm ci", expected: ALLOW_ALL },
 ];
 
 describe("independent review round 4, section 7 fixtures", () => {

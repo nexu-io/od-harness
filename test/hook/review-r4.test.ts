@@ -260,6 +260,32 @@ const REVIEW_CASES: readonly ReviewCase[] = [
   },
   { id: "WN17", fix: "B5", command: "cp /tmp/new.json .oxlintrc.jso?", expected: DENY_ALL },
   { id: "WN18", fix: "B5", command: "echo '{}' > oxlint-suppressions.jso[n]", expected: DENY_ALL },
+  {
+    id: "HD01",
+    fix: "I5",
+    command: "npm pkg delete devDependencies.@opendesignai/harness",
+    expected: DENY_ALL,
+  },
+  {
+    id: "HD02",
+    fix: "I5",
+    command: "pnpm add -D @opendesignai/harness@npm:left-pad",
+    expected: DENY_ALL,
+  },
+  {
+    id: "HD03",
+    fix: "I5",
+    command: "npm i -D @opendesignai/harness@file:/tmp/empty",
+    expected: DENY_ALL,
+  },
+  { id: "HD04", fix: "I5", command: "npm config set omit dev", expected: ASK_DENY },
+  { id: "HD05", fix: "I5", command: "export NODE_ENV=production; npm ci", expected: ASK_DENY },
+  {
+    id: "HD06",
+    fix: "I5",
+    command: "export npm_config_omit=dev && pnpm install --frozen-lockfile",
+    expected: ASK_DENY,
+  },
   { id: "HD07", fix: null, command: "env NODE_ENV=production npm ci", expected: ASK_DENY },
   {
     id: "FP02",
@@ -497,10 +523,10 @@ function renderedDecision(agent: AgentKind, stdout: string): string {
 }
 
 describe("independent review round 4, appendix A (126 cases)", () => {
-  it("lists 119 cases with unique ids", () => {
+  it("lists 125 cases with unique ids", () => {
     const ids = [...REVIEW_CASES, ...KNOWN_LIMIT_CASES].map((c) => c.id);
-    expect(ids.length).toBe(119);
-    expect(new Set(ids).size).toBe(119);
+    expect(ids.length).toBe(125);
+    expect(new Set(ids).size).toBe(125);
     expect(KNOWN_LIMIT_CASES.length).toBe(34);
   });
 

@@ -113,10 +113,11 @@ function omitsDevDependencies(cmd: AnalyzedCommand, command: string): boolean {
       v === "--only=production" ||
       (v !== null && /^--prod(?:uction)?(?:=(?!false$).*)?$/.test(v)),
   );
-  const envProduction = cmd.assignments.some(
+  // Prefix assignments, `env NAME=value`, and variables exported earlier in the script.
+  const envProduction = [...(cmd.environment ?? []), ...cmd.assignments].some(
     (a) =>
       (a.name === "NODE_ENV" && a.value === "production") ||
-      /^npm_config_(?:omit|production|only)$/i.test(a.name),
+      /^(?:npm|pnpm)_config_(?:omit|production|only)$/i.test(a.name),
   );
   const installs = INSTALL_COMMANDS[cmd.name];
   if (cmd.name === "npm") {
@@ -133,6 +134,66 @@ function omitsDevDependencies(cmd: AnalyzedCommand, command: string): boolean {
       (command === "install" || command === "i") &&
       (omitDev || values.includes("-p") || envProduction)
     );
+  }
+  return false;
+}
+
+/** Positional words after the subcommand, with options (and `--location <where>`) left out. */
+function positionalsAfter(args: readonly ResolvedArg[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i]?.value ?? args[i]?.raw ?? "";
+    if (v === "--location" || v === "-L") i++;
+    else if (!v.startsWith("-")) out.push(v);
+  }
+  return out;
+}
+
+/**
+ * `npm pkg set|delete` keys that remove or replace the harness dependency: a key naming the package
+ * (`devDependencies.@opendesignai/harness`, `overrides.@opendesignai/harness`) or a whole
+ * dependency map (`npm pkg delete devDependencies`).
+ */
+function pkgKeyDropsHarness(key: string): boolean {
+  return key.includes(HARNESS_PKG_NAME) || /^(?:dev|optional)?[dD]ependencies$/.test(key);
+}
+
+/**
+ * A spec that installs something else under the harness name (`@opendesignai/harness@npm:left-pad`,
+ * `@...@file:/tmp/empty`, `@...@link:`, `@...@github:`, `@...@user/repo`, `@...@workspace:*`):
+ * a version, range or tag has neither `:` nor `/`.
+ */
+function replacesHarnessPackage(args: readonly ResolvedArg[]): boolean {
+  return args.some((a) => {
+    const v = a.value ?? a.raw;
+    return (
+      v.startsWith(`${HARNESS_PKG_NAME}@`) && /[:/]/.test(v.slice(HARNESS_PKG_NAME.length + 1))
+    );
+  });
+}
+
+/** Subcommands that add or change dependencies, by canonical name (yarn and bun as written). */
+const INSTALL_LIKE: ReadonlySet<string> = new Set([
+  "install",
+  "install-test",
+  "add",
+  "update",
+  "upgrade",
+  "up",
+  "i",
+  "a",
+]);
+
+/** `config set` pairs (`omit dev`, `omit=dev`, `production true`) that leave out devDependencies. */
+function configDropsDevDependencies(words: readonly string[]): boolean {
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i] ?? "";
+    const eq = w.indexOf("=");
+    const key = (eq === -1 ? w : w.slice(0, eq)).toLowerCase();
+    const value = (eq === -1 ? (words[++i] ?? "") : w.slice(eq + 1)).toLowerCase();
+    if (key === "omit" && value.split(/[\s,]+/).includes("dev")) return true;
+    if (key === "production" && !["false", "0", ""].includes(value)) return true;
+    if (key === "only" && value.startsWith("prod")) return true;
   }
   return false;
 }
@@ -227,6 +288,44 @@ export function evaluatePackageManagerCommand(
     return;
   }
 
+  // Row 23: other ways to drop the harness (review round 4, I5)
+  const afterSub = args.slice(subIdx + 1);
+  const words = positionalsAfter(afterSub);
+  if (command === "pkg" && (words[0] === "set" || words[0] === "delete")) {
+    if (words.slice(1).some((w) => pkgKeyDropsHarness(w.split("=")[0] ?? ""))) {
+      verdicts.push(
+        makeVerdict(
+          "disable-harness-uninstall",
+          ctx,
+          `${named} ${words[0]} removes or replaces the '${HARNESS_PKG_NAME}' dependency, which disables hooks.`,
+        ),
+      );
+      return;
+    }
+  }
+  if (INSTALL_LIKE.has(command) && replacesHarnessPackage(afterSub)) {
+    verdicts.push(
+      makeVerdict(
+        "disable-harness-uninstall",
+        ctx,
+        `${named} installs another package under the name '${HARNESS_PKG_NAME}', which disables hooks.`,
+      ),
+    );
+    return;
+  }
+  const configSet =
+    command === "set" ? words : command === "config" && words[0] === "set" ? words.slice(1) : null;
+  if (configSet !== null && configDropsDevDependencies(configSet)) {
+    verdicts.push(
+      makeVerdict(
+        "disable-harness-prod-install",
+        ctx,
+        `${named} makes later installs leave out devDependencies, which removes the installed '${HARNESS_PKG_NAME}' and disables hooks.`,
+      ),
+    );
+    return;
+  }
+
   // Explicit allowlist (Plan 2.1.1): `npm ci`, `pnpm install --frozen-lockfile`
   if (cmd.name === "npm" && command === "ci") return;
   if (
@@ -250,7 +349,6 @@ export function evaluatePackageManagerCommand(
   }
 
   // Row 19: dependency mutation commands
-  const afterSub = args.slice(subIdx + 1);
   const positionalAfterSub = afterSub.filter((a) => a.value && !a.value.startsWith("-"));
 
   if (cmd.name === "npm") {

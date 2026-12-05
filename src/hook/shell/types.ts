@@ -171,6 +171,8 @@ export interface AnalyzedWriteTarget {
   readonly provenance?: string;
   /** Glob pattern of a target with an unquoted glob (`.oxlintrc.jso?`); `target` is then `null`. */
   readonly pattern?: string;
+  /** Static text the command writes: `echo`/`printf` output, here-doc or here-string, piped echo. */
+  readonly content?: string;
 }
 
 export interface AnalyzedEnvAssignment {
@@ -188,6 +190,8 @@ export interface AnalyzedCommand {
   readonly cwd: string;
   readonly cwdUnknown: boolean;
   readonly assignments: readonly AnalyzedEnvAssignment[];
+  /** Variables exported earlier in the script (`export NODE_ENV=production; npm ci`). */
+  readonly environment?: readonly AnalyzedEnvAssignment[];
   readonly wrappers: readonly string[];
 }
 

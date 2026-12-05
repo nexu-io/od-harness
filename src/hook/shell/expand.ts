@@ -341,19 +341,21 @@ export function analyzeShellCommand(
     }
   }
 
+  /** Static output of the previous pipeline stage, read by the next simple command (review I5). */
+  let pipedInput: string | null = null;
+
   function walkPipeline(pipeline: PipelineNode, state: ShellState): void {
     const cmds = pipeline.commands;
     for (let i = 0; i < cmds.length; i++) {
       const cmd = cmds[i];
       if (!cmd) continue;
+      const prev = i > 0 ? cmds[i - 1] : undefined;
+      const staticOutput = prev?.type === "simple" ? extractStaticEchoOrPrintf(prev, state) : null;
 
       // `... | sh`, `... | (bash)`, `... | source /dev/stdin` (Plan 2.1.2 row 21 & 2.1.6)
       const shell = i > 0 ? stdinShellOf(cmd, state) : null;
       if (shell !== null) {
-        const prev = cmds[i - 1];
         const prevRaw = prev?.type === "simple" ? prev.raw : "<pipeline>";
-        const staticOutput =
-          prev?.type === "simple" ? extractStaticEchoOrPrintf(prev, state) : null;
         if (staticOutput !== null) {
           walkNested(staticOutput, state, `${prevRaw} | ${shell}`);
         } else {
@@ -361,7 +363,41 @@ export function analyzeShellCommand(
         }
       }
 
+      pipedInput = staticOutput;
       walkCommand(cmd, state);
+      pipedInput = null;
+    }
+  }
+
+  /** Text a simple command writes: its `echo`/`printf` output, here-docs, here-strings, piped echo. */
+  function writtenContent(
+    node: SimpleCommandNode,
+    state: ShellState,
+    piped: string | null,
+  ): string | null {
+    const parts = [extractStaticEchoOrPrintf(node, state), piped];
+    for (const r of node.redirects) {
+      if (r.op === "<<" || r.op === "<<-") parts.push(r.heredocBody ?? null);
+      else if (r.op === "<<<") parts.push(resolveWordStaticOnly(r.target, state).value);
+    }
+    const known = parts.filter((p): p is string => p !== null);
+    return known.length > 0 ? known.join("\n") : null;
+  }
+
+  /** Attach `content` to the file writes `node` added from index `first` on. */
+  function attachWrittenContent(
+    node: SimpleCommandNode,
+    state: ShellState,
+    piped: string | null,
+    first: number,
+  ): void {
+    let content: string | null | undefined;
+    for (let k = first; k < writeTargets.length; k++) {
+      const wt = writeTargets[k];
+      if (wt === undefined || wt.kind === "inline-code" || wt.sourceCommand !== node.raw) continue;
+      if (wt.content !== undefined) continue;
+      if (content === undefined) content = writtenContent(node, state, piped);
+      if (content !== null) writeTargets[k] = { ...wt, content };
     }
   }
 
@@ -604,11 +640,24 @@ export function analyzeShellCommand(
       cwd: cwd.cwd,
       cwdUnknown: cwd.unknown,
       assignments: [...prefixAssignments, ...unwrapped.extraAssignments],
+      ...(state.env.size > 0
+        ? {
+            environment: [...state.env].map(([name, value]) => ({
+              name,
+              value,
+              raw: `${name}=${value ?? ""}`,
+              source: "export" as const,
+            })),
+          }
+        : {}),
       wrappers: unwrapped.wrappers,
     });
   }
 
   function walkSimpleCommand(node: SimpleCommandNode, state: ShellState): void {
+    const piped = pipedInput;
+    pipedInput = null;
+    const firstWrite = writeTargets.length;
     const prefixAssignments: AnalyzedEnvAssignment[] = [];
     const isStandaloneAssign = node.words.length === 0;
 
@@ -624,6 +673,8 @@ export function analyzeShellCommand(
         state.vars.set(assign.name, entry.value);
         if (entry.value === null) state.varSources.set(assign.name, assign.raw);
         else state.varSources.delete(assign.name);
+        // Under `set -a`, or for a variable already exported, the new value is exported too.
+        if (state.exportAll || state.env.has(assign.name)) state.env.set(assign.name, entry.value);
         envAssignments.push(entry);
       } else {
         prefixAssignments.push(entry);
@@ -633,9 +684,11 @@ export function analyzeShellCommand(
 
     walkRedirects(node.redirects, state, node.raw);
 
-    if (node.words.length === 0) return;
-    const resolvedArgs = resolveWords(node.words, state, node.raw);
-    analyzeResolvedInvocation(resolvedArgs, state, prefixAssignments, node.redirects, node.raw);
+    if (node.words.length > 0) {
+      const resolvedArgs = resolveWords(node.words, state, node.raw);
+      analyzeResolvedInvocation(resolvedArgs, state, prefixAssignments, node.redirects, node.raw);
+    }
+    attachWrittenContent(node, state, piped, firstWrite);
   }
 
   function walkCommand(node: CommandNode, state: ShellState): void {

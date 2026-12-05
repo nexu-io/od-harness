@@ -22,6 +22,8 @@ export interface ShellState {
   positional: readonly (string | null)[] | null;
   aliases: Map<string, string>;
   exportAll: boolean;
+  /** Variables exported in this script (`export`, `declare -x`, `set -a`), visible to commands it runs. */
+  env: Map<string, string | null>;
   depth: number;
 }
 
@@ -34,6 +36,7 @@ export function createRootState(cwd: string): ShellState {
     positional: null,
     aliases: new Map(),
     exportAll: false,
+    env: new Map(),
     depth: 0,
   };
 }
@@ -47,6 +50,7 @@ export function cloneState(state: ShellState): ShellState {
     positional: state.positional,
     aliases: new Map(state.aliases),
     exportAll: state.exportAll,
+    env: new Map(state.env),
     depth: state.depth,
   };
 }
