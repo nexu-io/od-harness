@@ -19,4 +19,4 @@ Read the root `AGENTS.md` and use its routing table to find the instructions for
 
 After editing a source file, run `oxlint --deny-warnings <file>` from the repository root and use the diagnostic's fix and docs to correct the file. Replace `<file>` with the affected path. Use `pnpm exec` in pnpm repositories or `npx --no-install` in npm repositories to run the installed binaries. Rerun the check after the correction.
 
-After A4-2 merges and the repository installs a version with the command, run `od-harness verify --quick` after a group of edits. Run the affected tests through the repository's configured test command. Before opening a PR, use `od-pre-pr-review` to finish the checks and record the results.
+If your installed harness version supports `od-harness verify`, run `od-harness verify --quick` after a group of edits. Run the affected tests through the repository's configured test command. Before opening a PR, use `od-pre-pr-review` to finish the checks and record the results.

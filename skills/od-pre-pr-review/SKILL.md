@@ -9,13 +9,13 @@ From the repository root, use the root `AGENTS.md` routing table to read the ins
 
 ## Run the local gates
 
-After A4-2 merges and the repository installs a version with these commands, run `od-harness verify --quick` after edits for fast feedback. Before opening the PR, run `od-harness verify --json` in default mode to get the full findings and run the configured affected tests. Use `--base <ref>` when the configured base differs from the PR target. Replace `<ref>` with the actual local ref or commit for that target.
+If your installed harness version supports `od-harness verify`, run `od-harness verify --quick` after edits for fast feedback. Before opening the PR, run `od-harness verify --json` in default mode to get the full findings and run the configured affected tests. Use `--base <ref>` when the configured base differs from the PR target. Replace `<ref>` with the actual local ref or commit for that target.
 
-Until A4-2 is available, run `oxlint --deny-warnings`, `od-harness size`, and `od-harness ratchet --base <ref>` for the enabled gates. Use the same base for `od-harness clones --base <ref>` and `od-harness unused --base <ref>` where enabled. Run the repository's configured typecheck, affected tests, and other checks required for the change.
+Until `od-harness verify` is available in your installed version, run `oxlint --deny-warnings`, `od-harness size`, and `od-harness ratchet --base <ref>` for the enabled gates. Use the same base for `od-harness clones --base <ref>` and `od-harness unused --base <ref>` where enabled. Run the repository's configured typecheck, affected tests, and other checks required for the change.
 
 For each failure, identify the reported rule and location, follow the fix and docs, then rerun the failed check. If the underlying issue warrants an exemption, use the documented mechanism and get code owner review for gate configuration changes. Fix new violations in code and keep inline disables and new debt out of the diff.
 
-- **A file or directory with frozen debt moved.** Run `git mv <from> <to>`, or stage both paths with `git add -- <from> <to>` if already moved. Fix the imports, then run `od-harness baseline move <from> <to>` before committing. Use the actual old and new paths relative to the root. Include the migrated entries with the rename. If Git cannot pair the files, treat the old one as deleted and fix the new file's violations.
+- **A file or directory with frozen debt moved.** Run `git mv <from> <to>`, or stage both paths with `git add -- <from> <to>` if already moved. Fix the imports, then run `od-harness baseline move <from> <to>` before committing. Use the actual old and new paths relative to the root. If the rename is already committed, pass `--base <ref>` to compare against a ref before the rename. Include the migrated entries with the rename. If Git cannot pair the files, treat the old one as deleted and fix the new file's violations.
 - **Existing lint violations were removed.** Run `oxlint --prune-suppressions` with the repository's lint configuration to shrink the existing lint baseline.
 - **A frozen file shrank or was deleted.** Run `od-harness size --update` to tighten the existing size baseline. For deleted files in the lint baseline, also run `oxlint --prune-suppressions`.
 - **A file exceeds its size budget.** Split it by responsibility or move code into an existing module, then rerun `od-harness size`.
@@ -30,7 +30,16 @@ Rerun the full local review checks once the findings are resolved. Record checks
 - Check that each change belongs in the owning package or directory and uses its public interfaces and registries.
 - Trace user-visible values to their source. Keep fixtures in tests and show appropriate loading, empty, and error states for real data.
 - Check that callers handle or surface failures. Check that changed user-facing copy uses i18n keys present in every supported locale.
-- Default to no comments. Keep a single line explaining why only when code cannot express an external constraint, an upstream workaround with a link, or an invariant. Remove comments that repeat code, narrate steps, describe the change, leave a TODO without an issue, contain commented-out code, or repeat the signature in JSDoc. Put change explanations in the commit message.
+
+### Comments
+
+Default: no comment. Before you finish, read every comment your change adds; keep one only if it says why and the code cannot.
+
+- Keep, in one line: an external constraint, an upstream bug (with link), an invariant, a non-obvious order or tolerance.
+- Delete: comments that restate the next line, number the steps or label sections; JSDoc that only repeats the name and types.
+- Delete: change history ("used to …", "split out of X to stay under the size cap"). It belongs in the commit message.
+- Delete: TODO without an issue link, and commented-out code (`od/no-commented-out-code` fails on it).
+- Exemption markers stay one line: `// fail-open: <reason>`.
 
 ## Draft the PR body
 
