@@ -1,11 +1,13 @@
 // od-harness CLI. Exit codes: 0 pass, 1 a check failed, 2 usage or environment error.
 import { parseArgs } from "node:util";
 import { runBaselineMove } from "./baseline-move.ts";
+import { isGitHubActions } from "./child-env.ts";
 import { runClones } from "./clones.ts";
 import { HarnessConfigError } from "./config.ts";
 import { systemErrorLine } from "./fs-errors.ts";
 import { VERSION } from "../plugin/version.ts";
 import { EnvironmentError, MOVE_SIMILARITY, UsageError, requireWorkTree } from "./git.ts";
+import { lintScopeAnnotation, lintScopeViolations } from "./lint-scope.ts";
 import { runRatchet } from "./ratchet.ts";
 import { runSize } from "./size.ts";
 import { runUnused } from "./unused.ts";
@@ -13,6 +15,7 @@ import { runUnused } from "./unused.ts";
 const HELP = `Usage: od-harness <command> [options]
 
 Commands:
+  lint-scope                 Reject alternate lint configs, .eslintignore and ignored tracked files.
   size [--update | --init]   File size budget: 800 lines for source, 1,500 for tests and CSS.
                              Files frozen in .harness/size-baseline.json may only shrink.
                              --update  tighten the baseline after files shrank (never loosens)
@@ -72,7 +75,14 @@ function nonEmpty(option: string, value: string): string {
 }
 
 /** The commands that read the repository: they run inside a git work tree only. */
-const REPOSITORY_COMMANDS = new Set(["size", "ratchet", "clones", "unused", "baseline"]);
+const REPOSITORY_COMMANDS = new Set([
+  "lint-scope",
+  "size",
+  "ratchet",
+  "clones",
+  "unused",
+  "baseline",
+]);
 
 function run(command: string | undefined, rest: string[], cwd: string): number {
   if (command === "--version" || command === "-v") {
@@ -80,6 +90,23 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
     return 0;
   }
   if (command !== undefined && REPOSITORY_COMMANDS.has(command)) requireWorkTree(cwd);
+  if (command === "lint-scope") {
+    parseArgs({ args: rest, strict: true });
+    const violations = lintScopeViolations(cwd);
+    const status = print(
+      "lint-scope",
+      {
+        ok: violations.length === 0,
+        errors: violations.map(({ file, message }) => `${JSON.stringify(file)}: ${message}`),
+        notes: [],
+      },
+      "no alternate lint configs or ignored tracked files",
+    );
+    if (isGitHubActions()) {
+      for (const { file, message } of violations) console.error(lintScopeAnnotation(file, message));
+    }
+    return status;
+  }
   if (command === "size") {
     const { values } = parseArgs({
       args: rest,

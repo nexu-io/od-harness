@@ -17,16 +17,18 @@ concurrency:
 
 jobs:
   # This repository runs its own reusable gate, like every consumer does. It cannot `exec` its
-  # own od-harness bin, so size, ratchet, clones and unused run from the build inside `commands`.
+  # own od-harness bin, so its CLI checks run inside `commands`.
   harness-gates:
     uses: ./.github/workflows/gates.yml
     with:
+      lint-scope: false
       size: false
       ratchet: false
       clones: false
       unused: false
       commands: |
         pnpm check
+        node dist/cli.mjs lint-scope
         node dist/cli.mjs ratchet --base "$HARNESS_BASE_REF"
         node dist/cli.mjs clones --base "$HARNESS_BASE_REF"
         node dist/cli.mjs unused --base "$HARNESS_BASE_REF"

@@ -1,6 +1,6 @@
 // Pack the package, install the tarball into fresh npm and pnpm projects, extend the presets and
 // check that Oxlint reports od rules and that the od-harness CLI works: size, ratchet, clones,
-// unused and baseline move, and the gates of gates.yml with clones and unused turned on.
+// unused, lint-scope and baseline move, and the gates of gates.yml with clones and unused turned on.
 // Run: pnpm smoke [--keep]
 // Needs network access (the consumers install oxlint and the harness dependencies).
 import { spawnSync } from "node:child_process";
@@ -74,7 +74,9 @@ function runGates(
     encoding: "utf8",
     env: {
       ...process.env,
+      GITHUB_ACTIONS: "true",
       MANAGER: manager,
+      HARNESS_LINT_SCOPE: "true",
       HARNESS_LINT: "true",
       HARNESS_SIZE: "true",
       HARNESS_RATCHET: "true",
@@ -396,13 +398,6 @@ console.log(JSON.stringify([Object.keys(lib).toSorted(), Object.keys(comments)])
     suppress.status === 0 && relint.status === 0,
     `exit ${relint.status}`,
   );
-  writeFileSync(
-    path.join(app, "studio/src/motion/Shell.tsx"),
-    `${SOURCE}export const more = sessionStorage.length;\n`,
-  );
-  const added = run(oxlint, ["studio"], app);
-  check("a new violation beyond the baseline fails", added.status === 1, `exit ${added.status}`);
-  writeFileSync(path.join(app, "studio/src/motion/Shell.tsx"), SOURCE);
   must("git", ["add", "-A"], app);
   must("git", ["commit", "-q", "-m", "adopt"], app);
   const ratchet = run(cli, ["ratchet", "--base", "HEAD"], app);
@@ -412,14 +407,46 @@ console.log(JSON.stringify([Object.keys(lib).toSorted(), Object.keys(comments)])
     ratchet.stdout.trim().split("\n").pop(),
   );
 
-  // The five gates of gates.yml (clones and unused turned on, as a caller does), run with this
-  // package manager's exec command.
   const gates = runGates(app, manager);
   check(
     `gates.yml gates pass with clones and unused on (${manager === "pnpm" ? "pnpm exec" : "npx --no-install"})`,
-    gates.status === 0 && gates.ran.length === 5,
+    gates.status === 0 && gates.ran.length === 6,
     gates.ran.join("; ") || gates.output.slice(-500),
   );
+
+  for (const [config, contents, offendingPath] of [
+    ["studio/src/.oxlintrc.json", '{"rules":{"no-console":"off"}}\n', "studio/src/.oxlintrc.json"],
+    [".eslintignore", "studio/src/motion/\n", ".eslintignore"],
+    [".gitignore", "node_modules/\nstudio/src/motion/math.ts\n", "studio/src/motion/math.ts"],
+  ] as const) {
+    writeFileSync(path.join(app, config), contents);
+    must("git", ["add", "--", config], app);
+    const scope = run(cli, ["lint-scope"], app);
+    check(
+      `od-harness lint-scope rejects ${config} hiding lint`,
+      scope.status === 1 && scope.stderr.includes(`${JSON.stringify(offendingPath)}: Violation:`),
+      `exit ${scope.status}: ${scope.stderr.split("\n")[1] ?? scope.stderr}`,
+    );
+    must("git", ["restore", "--staged", "--", config], app);
+    if (config === ".gitignore") must("git", ["restore", "--", config], app);
+    else rmSync(path.join(app, config));
+  }
+
+  writeFileSync(
+    path.join(app, "studio/src/motion/Shell.tsx"),
+    `${SOURCE}export const more = sessionStorage.length;\n`,
+  );
+  const annotated = runGates(app, manager);
+  check(
+    "gates.yml fails and annotates a new Oxlint violation beyond the baseline",
+    annotated.status === 1 &&
+      /::error file=studio\/src\/motion\/Shell\.tsx,line=\d+,[^\n]*od\(no-raw-storage\)/.test(
+        annotated.output,
+      ),
+    annotated.output.split("\n").find((line) => line.startsWith("::error file=")) ??
+      "no annotation",
+  );
+  writeFileSync(path.join(app, "studio/src/motion/Shell.tsx"), SOURCE);
 
   // od-harness clones: a copied function fails; od-harness unused: a new unused export fails.
   writeFileSync(path.join(app, "studio/src/motion/copy.ts"), mathSource("scoreAgain"));
