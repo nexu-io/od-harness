@@ -42,8 +42,7 @@ function protectionPrefix(pattern: string): string {
   return (wildcard === -1 ? parts : parts.slice(0, wildcard)).join("/");
 }
 
-const SENSITIVE_CONFIG =
-  /^(?:(?:alias|credential|diff|extensions|fetch|filter|gpg|http|https|include|includeif|merge|protocol|push|receive|remote|rerere|safe|ssh|submodule|transfer|url)\.|core\.(?:attributesfile|bare|editor|fsmonitor|gitproxy|hookspath|ignorecase|pager|sshcommand|worktree)$)/;
+const BRANCH_TRACKING_CONFIG = /^branch\..+\.(?:remote|merge|vscode-merge-base|description)$/;
 
 function gitConfigStamp(io: HookIO, root: string, file: string): FileStamp | null {
   const stat = lstatSync(file, { throwIfNoEntry: false });
@@ -56,7 +55,7 @@ function gitConfigStamp(io: HookIO, root: string, file: string): FileStamp | nul
     3,
   );
   if (contents === null) return stamp(io, actual);
-  const entries = configEntries(contents).filter(([key]) => SENSITIVE_CONFIG.test(key));
+  const entries = configEntries(contents).filter(([key]) => !BRANCH_TRACKING_CONFIG.test(key));
   const link = actual === file ? null : stamp(io, file)?.hash;
   if (!link && entries.length === 0) return null;
   const hash = createHash("sha256")

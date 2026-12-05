@@ -465,23 +465,29 @@ describe("wiring review regressions", () => {
       const payload = bash("cc", ["git", ...args].join(" "));
       expect(decision(invoke("cc", "pre-bash", payload))).toBe("allow");
       git(...args);
-      expect(invoke("cc", "post-tool", payload).output).toEqual({});
-      expect(invoke("cc", "stop", stop("cc")).output).toEqual({});
+      expect(invoke("cc", "post-tool", payload)).toEqual({ status: 0, stderr: "", output: {} });
+      expect(invoke("cc", "stop", stop("cc"))).toEqual({ status: 0, stderr: "", output: {} });
     }
   });
 
-  it.each(["core.hooksPath", "alias.publish"] as const)(
-    "E08 reports sensitive Git config changes to %s and blocks Stop",
-    (key) => {
-      const payload = bash("cc", "node script.mjs");
-      expect(decision(invoke("cc", "pre-bash", payload))).toBe("allow");
-      git("config", "--local", key, "changed");
-      expect(invoke("cc", "post-tool", payload).output["systemMessage"]).toContain(".git/config");
-      expect(decision(invoke("cc", "stop", stop("cc")))).toBe("block");
-      git("config", "--local", "--unset", key);
-      expect(invoke("cc", "stop", stop("cc", true)).output).toEqual({});
-    },
-  );
+  it.each([
+    "core.hooksPath",
+    "alias.publish",
+    "core.askPass",
+    "sequence.editor",
+    "core.excludesFile",
+    "branch.main.pushRemote",
+  ])("E08 reports Git config changes to %s and blocks Stop", (key) => {
+    const payload = bash("cc", "node script.mjs");
+    expect(decision(invoke("cc", "pre-bash", payload))).toBe("allow");
+    git("config", "--local", key, "changed");
+    expect
+      .soft(invoke("cc", "post-tool", payload).output["systemMessage"])
+      .toContain(".git/config");
+    expect.soft(decision(invoke("cc", "stop", stop("cc")))).toBe("block");
+    git("config", "--local", "--unset", key);
+    expect(invoke("cc", "stop", stop("cc", true)).output).toEqual({});
+  });
 
   it.each(["cc", "codex", "agy"] as const)("E14 configures the hook timeouts for %s", (agent) => {
     const preTimeout = agent === "cc" ? 5 : 10;
