@@ -188,7 +188,7 @@ describe("gates.yml messages", () => {
 });
 
 describe("ci.yml", () => {
-  it("cancels superseded runs of a pull request only; runs on main and in the merge queue finish", () => {
+  it("allows only pull request events to cancel runs already in progress", () => {
     const ci = load("ci.yml") as { concurrency: Record<string, unknown> };
     expect(ci.concurrency["cancel-in-progress"]).toBe("${{ github.event_name == 'pull_request' }}");
   });

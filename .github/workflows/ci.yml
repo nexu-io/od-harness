@@ -9,8 +9,8 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels the run it replaces; runs on main and in the merge queue
-# always finish.
+# Only pull request events can cancel a run already in progress. A newer run can replace a
+# pending run in the same concurrency group for any event.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

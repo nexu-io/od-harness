@@ -29,7 +29,7 @@ catalogs:
     typescript: 6.0.3
 
 # Supply-chain settings, written out so that they hold whatever pnpm's defaults become. Checked
-# against pnpm 12.26.0 (packageManager): it rejects settings it does not know, and the defaults are
+# against pnpm 12.26.0 (packageManager): it warns about unknown settings and ignores them. Defaults are
 # those of https://pnpm.io/settings/dependency-resolution and https://pnpm.io/settings/build.
 # A version is installed only once it is a day old (default 1440 minutes).
 minimumReleaseAge: 1440
