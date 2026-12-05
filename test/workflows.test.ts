@@ -64,6 +64,18 @@ describe("gates.yml", () => {
     );
   });
 
+  it("checks the harness source from the reusable workflow before installing caller dependencies", () => {
+    const steps = job?.steps ?? [];
+    const node = steps.findIndex((step) => step.name === "Set up Node");
+    const check = steps[node + 1];
+    expect(check?.name).toBe("Check harness source");
+    expect(check?.if).toBeUndefined();
+    expect(check?.env?.WORKFLOW_REPOSITORY).toContain("workflow_repository");
+    expect(check?.env?.WORKFLOW_SHA).toContain("workflow_sha");
+    expect(check?.run).toContain("check-harness-source.ts");
+    expect(steps[node + 2]?.name).toBe("Install");
+  });
+
   it("checks out, picks the package manager from the lockfile, sets up Node, installs, runs", () => {
     const steps = job?.steps ?? [];
     expect(steps[0]?.uses).toMatch(/^actions\/checkout@/);

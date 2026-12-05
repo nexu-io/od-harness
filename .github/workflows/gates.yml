@@ -9,7 +9,8 @@
 #         commands: pnpm test        # optional: extra commands after the gates
 #
 # The job checks out the caller with full history, picks the package manager from the lockfile
-# (pnpm-lock.yaml → pnpm, package-lock.json → npm ci), sets up Node from .node-version, installs,
+# (pnpm-lock.yaml → pnpm, package-lock.json → npm ci), sets up Node from .node-version, checks
+# that harness comes from an exact registry pin with lockfile integrity, installs,
 # then runs the gates: by default `od-harness lint-scope`, `oxlint --deny-warnings --format github`,
 # `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"`. `od-harness clones` (new duplicated
 # code) and `od-harness unused` (new unused files, exports and dependencies) run, with the same
@@ -137,6 +138,32 @@ jobs:
           node-version-file: ${{ steps.pm.outputs.node-version-file }}
           cache: ${{ steps.pm.outputs.manager }}
           cache-dependency-path: ${{ steps.pm.outputs.lockfile }}
+
+      - name: Check harness source
+        env:
+          # Actionlint 1.7.12 predates the reusable workflow metadata in the job context.
+          WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
+          WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
+        run: |
+          caller_dir="$PWD"
+          check_dir=$(mktemp -d "$RUNNER_TEMP/od-harness-source.XXXXXXXX")
+          trap 'rm -rf "$check_dir"' EXIT
+          cd "$check_dir"
+          curl --fail --silent --show-error --output check-harness-source.ts \
+            "https://raw.githubusercontent.com/$WORKFLOW_REPOSITORY/$WORKFLOW_SHA/scripts/check-harness-source.ts"
+          curl --fail --silent --show-error --output yaml.tgz https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz
+          node -e '
+            const sha = require("node:crypto").createHash("sha512");
+            const digest = sha.update(require("node:fs").readFileSync("yaml.tgz")).digest("base64");
+            if (digest !== "3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==") {
+              console.error("::error title=harness-gates::The YAML parser download failed its integrity check.");
+              process.exit(1);
+            }
+          '
+          mkdir -p node_modules/yaml
+          tar -xzf yaml.tgz -C node_modules/yaml --strip-components=1
+          cd "$caller_dir"
+          node "$check_dir/check-harness-source.ts"
 
       - name: Install
         env:
