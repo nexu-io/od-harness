@@ -69,7 +69,7 @@ function nonEmpty(option: string, value: string): string {
 }
 
 /** The commands that read the repository: they run inside a git work tree only. */
-const REPOSITORY_COMMANDS = new Set([
+const REPOSITORY_COMMANDS = [
   "lint-scope",
   "size",
   "ratchet",
@@ -79,14 +79,15 @@ const REPOSITORY_COMMANDS = new Set([
   "agents",
   "init",
   "doctor",
-]);
+] as const;
+type SynchronousRepositoryCommand = Exclude<(typeof REPOSITORY_COMMANDS)[number], "doctor">;
 
 function run(command: string | undefined, rest: string[], cwd: string): number | Promise<number> {
   if (command === "--version" || command === "-v") {
     console.log(VERSION);
     return 0;
   }
-  if (command !== undefined && REPOSITORY_COMMANDS.has(command)) requireWorkTree(cwd);
+  if (REPOSITORY_COMMANDS.some((candidate) => candidate === command)) requireWorkTree(cwd);
   if (command === "lint-scope") {
     const { values } = parseArgs({ args: rest, options: { format: formatOption }, strict: true });
     const format = outputFormat(values.format);
@@ -253,6 +254,8 @@ function printError(command: string | undefined, error: unknown): number {
   return 2;
 }
 
+export function main(argv: [SynchronousRepositoryCommand, ...string[]], cwd?: string): number;
+export function main(argv: string[], cwd?: string): number | Promise<number>;
 export function main(argv: string[], cwd: string = process.cwd()): number | Promise<number> {
   const [command, ...rest] = argv;
   try {
