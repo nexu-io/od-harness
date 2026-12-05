@@ -1,6 +1,6 @@
 # od/no-commented-out-code
 
-Enabled in the `base` preset.
+Preset: `base`
 
 ## What it reports
 

@@ -1,5 +1,5 @@
 import { type Expression, type Program, type Statement, parseSync } from "oxc-parser";
-import { docsUrl, message } from "../meta.ts";
+import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
 import type { Comment, RuleModule } from "../types.ts";
 
 const RULE = "no-commented-out-code";
@@ -207,8 +207,7 @@ export const noCommentedOutCode: RuleModule = {
       commentedOutCode: message(RULE, {
         violation: "This comment contains code that has been commented out.",
         fix: "Delete the commented-out code. Use git history to recover old code. Move examples into documentation or tests.",
-        exemption:
-          "Use a lint config override reviewed by the owner for files that need to keep commented-out code.",
+        exemption: CONFIG_EXEMPTION,
       }),
     },
   },
