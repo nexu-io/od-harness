@@ -16,10 +16,14 @@ if (useI18n().locale.startsWith("zh")) { … "…" … }
 
 1. an identifier matching `aliasPattern` (default `^is(Zh|Chinese|Cn|CN|En|English)$`);
 2. an equality comparison between a value that mentions `locale` (an identifier or a `.locale` member such as `useI18n().locale`) and a fixed value: a literal, a template without expressions, a constant name (`DEFAULT_LOCALE`, `Locale.ZhCN`), an imported binding or member on one (`zhCN`, `locales.zhCN`), or a same-file `const` bound to a string;
-3. `startsWith` / `endsWith` / `includes` called on such a value;
+3. `startsWith` / `endsWith` / `includes` matching the locale with something fixed: such a value matched against a fixed value (`locale.startsWith("zh")`, `locale.startsWith(ZH_PREFIX)`), or looked up in a list that can be read in the file (`["zh-CN", "zh-TW"].includes(locale)`, `"zh-CN,zh-TW".includes(locale)`, or a same-file `const` bound to either);
 4. a same-file `const`/`let` alias of any of the above (`const zh = locale.startsWith("zh")`, declared before or after its use), unless `trackAliases` is `false`. Aliases follow scopes: a same-named variable in another function, or a parameter that shadows the alias, is not the alias.
 
-A bare mention such as `/^zh/.test(locale)` does not count, nor does comparing two local/parameter values that are not fixed (`next === locale`, `value !== locale`, `locale === settings.locale`): that asks whether they are the same locale, whatever it is, and picks no language. Comparing with **any** imported value (or member on an imported binding) counts as a locale branch—even if the import holds a mutable value such as `currentLocale`—because copy should come from the i18n catalog (`t()`) or a locale-keyed table rather than a branch on locale.
+A bare mention such as `/^zh/.test(locale)` does not count, nor does comparing two local/parameter values that are not fixed (`next === locale`, `value !== locale`, `locale === settings.locale`): that asks whether they are the same locale, whatever it is, and picks no language.
+
+The same holds for matching (3): `supported.includes(locale)`, `SUPPORTED_LOCALES.includes(locale)` (an imported or computed list, whose content the rule cannot read), `locale.startsWith(prefix)`, `path.endsWith(locale)` and a template with expressions are not reported. Nor are comparisons that do not ask which locale it is: its type or length (`typeof locale === "string"`, `locale.length === 2`), whether there is one (`locale === ""`, `locale != null`; a call compared with `null`, such as `locale.match(/^zh/) !== null`, still counts), and a position in a list that cannot be read (`supported.indexOf(locale) === 0`).
+
+Comparing with **any** imported value (or member on an imported binding) counts as a locale branch—even if the import holds a mutable value such as `currentLocale`—because copy should come from the i18n catalog (`t()`) or a locale-keyed table rather than a branch on locale.
 
 ## Why
 
@@ -48,4 +52,4 @@ Inline `eslint-disable` / `oxlint-disable` comments for `od/*` rules are rejecte
 
 ## Limits
 
-Alias tracking is per file and follows scopes. Ported from the prototype of the linter evaluation ([ADR 0001](../decisions/0001-oxlint.md)), where ESLint and Oxlint reported identical lines on opengame (399) and openmotion (73).
+Only values named `locale`, `.locale` members and the aliases above are followed: `navigator.language` or `userLocale === "zh"` is not seen, and `switch (locale)` is not checked. Alias tracking is per file and follows scopes. Ported from the prototype of the linter evaluation ([ADR 0001](../decisions/0001-oxlint.md)), where ESLint and Oxlint reported identical lines on opengame (399) and openmotion (73).

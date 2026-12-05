@@ -29,7 +29,9 @@ An expression holds error message text when it is:
 
   Aliases follow scopes: a variable declared with something else (`const lower = name.toLowerCase()` in another function) is not message text because another variable of that name is, and neither is a parameter that no call passes message text to.
 
-Reported: `includes` / `startsWith` / `endsWith` / `indexOf` / `match` / `search` with a string or regex literal, `regex.test(message)`, and equality with a non-empty string literal. Equality with `""` (`guard.message !== ""`) checks whether there is a message, not its wording, and is not reported.
+Reported: `includes` / `startsWith` / `endsWith` / `indexOf` / `match` / `search` with a string or regex literal, `regex.test(message)`, and equality with a non-empty string literal. Equality with `""` (`guard.message !== ""`, `x.message === ''`) checks whether there is a message, not its wording, and is not reported.
+
+A `.message` member counts whatever its object is called. Error text travels as `failure.message`, `detail.message`, `event.message` (an `ErrorEvent`) or `normalized.message`; limiting the rule to `catch` parameters and `errorPattern` names would silently stop reporting those.
 
 ## Why
 
@@ -58,4 +60,4 @@ Adapters for third-party errors that expose nothing but text belong in one modul
 
 ## Limits
 
-A plain `message` or `text` identifier is not treated as error text unless it is assigned from one (chat messages are common). Alias tracking is per file and follows scopes, falling back by name only for fields destructured from a call passed an `errorPattern` identifier.
+The rule has no type information, so a `message` field of an object that is not an error is still reported when compared with a non-empty string (`prompt.message === "Save?"`). A plain `message` or `text` identifier is not treated as error text unless it is assigned from one (chat messages are common). Alias tracking is per file and follows scopes, falling back by name only for fields destructured from a call passed an `errorPattern` identifier.

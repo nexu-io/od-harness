@@ -25,12 +25,22 @@ export const cases: RuleCases = {
     "if (guard.message !== '') {}",
     "if (err.message === ``) {}",
     "if ('' === msg.trim()) {}",
+    // nexu-io/od-harness#5: a non-empty check on the `message` field of a plain object.
+    'const valid = guard === null || (typeof guard?.message === "string" && guard.message !== "");',
+    "if (x.message === '') {}",
+    "if (x.message == '') {}",
+    "if (err.message != '') {}",
     // Destructuring from a non-error object or importing a same-named binding must not fall back.
     "export function a(err: Error) {\n  const text = err.message;\n  return text;\n}\nexport function b(labels: { text: string }) {\n  const { text } = labels;\n  return text === 'Save';\n}",
     "import { text } from './labels';\nexport function a(err: Error) {\n  const text = err.message;\n  return text;\n}\nexport const hit = text === 'Save';",
   ],
   invalid: [
     invalid("if (msg.includes('timed out')) {}", [["msg.includes", M]]),
+    invalid('if (err.message === "timeout") {}', [["err.message", M]]),
+    invalid("if (err.message == 'x') {}", [["err.message", M]]),
+    // `.message` counts whatever its object is called: errors travel under many names.
+    invalid("if (failure.message === 'tool input is invalid JSON') {}", [["failure.message", M]]),
+    invalid("if (event.message?.includes('ResizeObserver loop')) {}", [["event.message", M]]),
     invalid("if (err.message.startsWith('fetch failed')) {}", [["err.message", M]]),
     invalid("if (error?.message?.includes('x')) {}", [["error?.message", M]]),
     invalid("const lower = String(error).toLowerCase();\nif (lower.includes('econnreset')) {}", [
