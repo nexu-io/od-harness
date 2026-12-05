@@ -124,9 +124,36 @@ describe("package script policy", () => {
     expect(evaluate("npm run arguments -- main").verdict.ruleId).toBe("git-push-integration");
   });
 
-  it("preserves pnpm's forwarded separator as an argument", () => {
-    manifest(".", { arguments: "sh -c 'git push origin feature/safe \"$2\"' dummy" });
+  it("removes pnpm's forwarded separator before binding positional arguments", () => {
+    manifest(".", { arguments: "sh -c 'git push origin feature/safe \"$1\"' dummy" });
     expect(evaluate("pnpm run arguments -- main").verdict.ruleId).toBe("git-push-integration");
+  });
+
+  it.each(["pnpm", "yarn"])("also inspects %s versions that forward the separator", (manager) => {
+    manifest(".", { arguments: "sh -c 'git push origin feature/safe \"$2\"' dummy" });
+    expect(evaluate(`${manager} run arguments -- main`).verdict.ruleId).toBe(
+      "git-push-integration",
+    );
+  });
+
+  it.each([
+    ["pnpm run ship -- --no-verify", "git-bypass-hooks", "deny", "deny"],
+    ["pnpm run ship -- --force", "git-push-force", "ask", "allow-with-notice"],
+    ["pnpm run ship -- -f", "git-push-force", "ask", "allow-with-notice"],
+    ["pnpm run ship -- --all", "git-push-all", "deny", "deny"],
+    ["pnpm ship -- --no-verify", "git-bypass-hooks", "deny", "deny"],
+    ["pnpm run clean -- -rf .git", "local-destructive", "deny", "deny"],
+    ["pnpm clean -- -rf node_modules", "disable-harness-rm-node-modules", "ask", "deny"],
+  ])("checks options passed through pnpm for %s", (command, ruleId, cc, others) => {
+    manifest(".", { ship: "git push origin feature/safe", clean: "rm" });
+    for (const agent of ["cc", "codex", "agy"] as const) {
+      const decision = agent === "cc" ? cc : others;
+      expect(evaluateShellCommand(command, { agent, repoRoot: root, cwd: root })).toMatchObject({
+        verdict: { decision },
+        allVerdicts: expect.arrayContaining([expect.objectContaining({ ruleId })]),
+        opaque: false,
+      });
+    }
   });
 
   it("does not interpret forwarded dynamic argument text as a second shell program", () => {

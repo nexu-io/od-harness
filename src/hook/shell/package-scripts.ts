@@ -85,7 +85,6 @@ function scriptInvocation(manager: string, args: readonly ResolvedArg[]): Script
       }
     }
   }
-  if (manager !== "pnpm" && args[index]?.value === "--") index++;
   forwarded.push(...args.slice(index));
   return { name: script.value, explicit, directory, filters, forwarded };
 }
@@ -96,6 +95,15 @@ function quoteArgument(argument: ResolvedArg): string {
   return segments
     .map((part) => (part === null ? '"$?"' : `'${part.replaceAll("'", "'\\''")}'`))
     .join("");
+}
+
+function scriptSuffixes(manager: string, forwarded: readonly ResolvedArg[]): string[] {
+  const separator = forwarded.findIndex((argument) => argument.value === "--");
+  const quoted = forwarded.map(quoteArgument);
+  if (separator < 0) return [quoted.join(" ")];
+  const stripped = quoted.toSpliced(separator, 1).join(" ");
+  // pnpm and modern Yarn can pass the separator through to positional parameters.
+  return manager === "pnpm" || manager === "yarn" ? [stripped, quoted.join(" ")] : [stripped];
 }
 
 export function readPackageScriptBodies(
@@ -115,7 +123,7 @@ export function readPackageScriptBodies(
   const bodies: ScriptBody[] = [];
   let found = false;
   let opaque = manifests.opaque;
-  const suffix = forwarded.map(quoteArgument).join(" ");
+  const suffixes = scriptSuffixes(manager, forwarded);
   for (const manifest of manifests.packages) {
     const scripts = manifest.scripts;
     if (scripts === null) opaque = true;
@@ -133,11 +141,13 @@ export function readPackageScriptBodies(
         opaque = true;
         continue;
       }
-      bodies.push({
-        cwd: manifest.cwd,
-        name: lifecycle,
-        body: lifecycle === name && suffix ? `${body} ${suffix}` : body,
-      });
+      for (const suffix of lifecycle === name ? suffixes : [""]) {
+        bodies.push({
+          cwd: manifest.cwd,
+          name: lifecycle,
+          body: suffix ? `${body} ${suffix}` : body,
+        });
+      }
     }
   }
   return {
