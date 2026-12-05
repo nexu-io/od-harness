@@ -125,7 +125,11 @@ function instructionReferences(
 
 export function instructionPathsChanged(cwd: string, changed: string[], paths: string[]): boolean {
   const triggers = ["AGENTS.md", "CLAUDE.md", "SKILL.md", "package.json"];
-  if (changed.some(compilePathPatterns([...triggers.map((name) => `**/${name}`), ...paths]))) {
+  if (
+    changed.some(
+      compilePathPatterns([...triggers.map((name) => `**/${name}`), HARNESS_CONFIG, ...paths]),
+    )
+  ) {
     return true;
   }
   if (changed.length === 0) return false;
@@ -143,7 +147,10 @@ export function instructionPathsChanged(cwd: string, changed: string[], paths: s
       return changed.some(
         (entry) =>
           matches(entry) ||
-          (kind === "path" && target.includes("[") && path.posix.matchesGlob(entry, target)),
+          (kind === "path" &&
+            target.includes("[") &&
+            (path.posix.matchesGlob(entry, target) ||
+              path.posix.matchesGlob(entry, `${target}/**`))),
       );
     });
   });

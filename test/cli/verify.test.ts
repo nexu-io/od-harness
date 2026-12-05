@@ -540,6 +540,47 @@ it("reports the agents docs findings in process when a linked file is deleted", 
   );
 });
 
+it("checks agent instructions after removing an ignore from the harness config", () => {
+  const settings = { lint: false, size: false, ratchet: false, agentsDocs: {} };
+  repo.write("AGENTS.md", "[Guide](docs/missing.md)\n");
+  repo.write(
+    ".harness/config.json",
+    JSON.stringify({ verify: settings, agentsDocs: { ignore: ["docs/missing.md"] } }),
+  );
+  expect(runAgentsDocs({ cwd: repo.dir }).ok).toBe(true);
+  const base = repo.commit();
+  config(settings);
+
+  const result = verify(["--quick", "--base", base, "--json"], 1);
+  expect(result.checks.find(({ id }) => id === "agents-docs")).toMatchObject({
+    status: "failed",
+    findings: [{ ruleId: "agents-docs/link", file: "AGENTS.md", target: "docs/missing.md" }],
+  });
+});
+
+it("checks a character class directory glob when its last matching file is deleted", () => {
+  config({ lint: false, size: false, ratchet: false, agentsDocs: {} });
+  repo.write("AGENTS.md", "Read `docs/[ab]/`.\n");
+  repo.write("docs/a/guide.md", "Guide\n");
+  repo.write("docs/c/other.md", "Other guide\n");
+  const base = repo.commit();
+  expect(runAgentsDocs({ cwd: repo.dir }).ok).toBe(true);
+  repo.remove("docs/a/guide.md");
+
+  const result = verify(["--quick", "--base", base, "--json"], 1);
+  expect(result.checks.find(({ id }) => id === "agents-docs")).toMatchObject({
+    status: "failed",
+    findings: [
+      {
+        ruleId: "agents-docs/path",
+        file: "AGENTS.md",
+        target: "docs/[ab]/",
+        message: "No tracked file matches this path.",
+      },
+    ],
+  });
+});
+
 it("runs configured full test and extra commands in CI regardless of changed paths", () => {
   config({
     lint: false,
