@@ -102,7 +102,7 @@ Add `./node_modules/@opendesignai/harness/presets/type-aware.json` to the root `
    }
    ```
 
-4. **Generate suppressions with the final tsconfigs and lint overrides.** Where the repository permits a baseline, run `pnpm exec oxlint --suppress-all` with the same type resolution and lint scope that CI uses, then verify with `pnpm exec oxlint`. For a repository with an existing baseline, include the opt-in `.oxlintrc.json` change so the ratchet can recognize the three newly enabled rule IDs. Repositories that adopt with zero debt fix the findings in the opt-in change.
+4. **Generate suppressions with the final tsconfigs and lint overrides.** If the repository already has `oxlint-suppressions.json`, run `pnpm exec oxlint --suppress-all` on an otherwise clean branch with the same type resolution and lint scope that CI uses, then verify with `pnpm exec oxlint`. Commit the suppressions with the opt-in `.oxlintrc.json` change. Even at the same harness version, `ratchet` recognizes the type-aware rules this change turns on and accepts their first entries in existing files. Existing rule totals can only shrink. A repository without a suppressions baseline fixes the findings in the opt-in change. [Ratchet rules](ratchet.md#why-a-config-or-version-change-admits-new-rule-ids)
 
 See [ADR 0004](decisions/0004-type-aware-rules.md) for the trial results and decision.
 

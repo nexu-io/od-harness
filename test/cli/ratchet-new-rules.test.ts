@@ -2,7 +2,12 @@
 // a new rule ID only when it turns that rule on, judged from the effective configurations Oxlint
 // prints for the base and the change. These use Oxlint's built-in rules, so Oxlint can print the
 // configurations without plugins.
+import { spawnSync } from "node:child_process";
+import { mkdirSync, symlinkSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { childEnv } from "../../src/cli/child-env.ts";
 import { runRatchet } from "../../src/cli/ratchet.ts";
 import { createRepo, type TempRepo } from "./repo.ts";
 
@@ -87,6 +92,73 @@ describe("od-harness ratchet: new rule IDs with a changed .oxlintrc.json", () =>
     expect(runRatchet({ cwd: repo.dir, base }).errors[0]).toMatch(
       /no-debugger grew from 0 to 3 .*does not turn it on/,
     );
+  });
+
+  it("admits the type-aware opt-in with real suppressions and rejects unrelated growth", () => {
+    const root = path.resolve(import.meta.dirname, "../..");
+    const require = createRequire(import.meta.url);
+    const oxlint = path.join(path.dirname(require.resolve("oxlint/package.json")), "bin/oxlint");
+    const cli = path.join(root, "src/cli/index.ts");
+    const env = childEnv({});
+    delete env.OXLINT_TSGOLINT_PATH;
+    const run = (entry: string, ...args: string[]) =>
+      spawnSync(process.execPath, [entry, ...args], { cwd: repo.dir, env, encoding: "utf8" });
+
+    const harness = "./node_modules/@opendesignai/harness";
+    mkdirSync(path.join(repo.dir, "node_modules/@opendesignai"), { recursive: true });
+    symlinkSync(root, path.join(repo.dir, harness), "junction");
+    symlinkSync(
+      path.join(root, "node_modules/oxlint-tsgolint"),
+      path.join(repo.dir, "node_modules/oxlint-tsgolint"),
+      "junction",
+    );
+    repo.write(".gitignore", "/node_modules/\n");
+    repo.write("package.json", config({ devDependencies: { "@opendesignai/harness": "0.1.0" } }));
+    repo.write("tsconfig.json", config({ compilerOptions: { strict: true, types: [] } }));
+    const source = `export async function probe(task: Promise<boolean>, value: number): Promise<void> {
+  debugger;
+  Promise.resolve(1);
+  if (task) {
+    await value;
+  }
+}
+`;
+    repo.write("promises.ts", source);
+    const baseConfig = {
+      extends: [`${harness}/presets/rules/base.json`],
+      jsPlugins: [
+        { name: "od", specifier: `${harness}/src/plugin/index.ts` },
+        { name: "eslint-comments", specifier: `${harness}/src/eslint-comments/index.ts` },
+      ],
+    };
+    repo.write(".oxlintrc.json", config(baseConfig));
+    const suppress = () => run(oxlint, "--suppress-all", "promises.ts");
+    const initial = suppress();
+    expect(initial.status, initial.stderr || initial.stdout).toBe(0);
+    repo.commit("adopt base with an existing suppression");
+
+    repo.write(
+      ".oxlintrc.json",
+      config({
+        ...baseConfig,
+        extends: [...baseConfig.extends, `${harness}/presets/type-aware.json`],
+      }),
+    );
+    const optedIn = suppress();
+    expect(optedIn.status, optedIn.stderr || optedIn.stdout).toBe(0);
+    const admitted = run(cli, "ratchet", "--base", "HEAD");
+    expect(admitted.status, admitted.stderr || admitted.stdout).toBe(0);
+    for (const rule of ["await-thenable", "no-floating-promises", "no-misused-promises"]) {
+      expect(admitted.stdout).toContain(`typescript/${rule}: enters the baseline with 1`);
+    }
+
+    repo.write("promises.ts", `${source}debugger;\nexport const sparse = [1, , 3];\n`);
+    const unrelated = suppress();
+    expect(unrelated.status, unrelated.stderr || unrelated.stdout).toBe(0);
+    const rejected = run(cli, "ratchet", "--base", "HEAD");
+    expect(rejected.status, rejected.stderr || rejected.stdout).toBe(1);
+    expect(rejected.stderr).toContain("no-debugger grew from 1 to 2");
+    expect(rejected.stderr).toMatch(/no-sparse-arrays grew from 0 to 1 .*does not turn it on/);
   });
 
   it("admits a rule whose override now covers more files, not one whose override is unchanged", () => {
