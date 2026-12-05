@@ -67,6 +67,7 @@ export default defineConfig([
   {
     ...shared,
     entry: { plugin: "src/plugin/index.ts" },
+    deps: { onlyBundle: [] },
     dts: { generator: "oxc" },
     publint: { level: "suggestion" },
     attw: { profile: "esm-only", level: "error" },
