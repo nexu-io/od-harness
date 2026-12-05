@@ -302,8 +302,9 @@ export function changedLines(
   cwd: string,
   commit: string,
   pathspecs: string[],
+  readGit: (cwd: string, args: string[]) => string = git,
 ): Map<string, [number, number][]> {
-  const diff = git(cwd, [
+  const diff = readGit(cwd, [
     "-c",
     "core.quotePath=false",
     "diff",
@@ -342,7 +343,7 @@ export function changedLines(
       if (count > 0) current.push([start, start + count - 1]);
     }
   }
-  const untracked = git(cwd, [
+  const untracked = readGit(cwd, [
     "ls-files",
     "-z",
     "--others",

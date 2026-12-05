@@ -30,6 +30,10 @@
       "types": "./dist/plugin.d.mts",
       "default": "./dist/plugin.mjs"
     },
+    "./hook": {
+      "types": "./dist/hook.d.mts",
+      "default": "./dist/hook.mjs"
+    },
     "./presets/*": "./presets/*",
     "./package.json": "./package.json"
   },

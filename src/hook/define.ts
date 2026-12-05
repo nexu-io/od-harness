@@ -32,14 +32,8 @@ export const DEFAULT_DEADLINE_MS: Readonly<Record<AgentKind, number>> = {
   agy: 8_000,
 };
 
-interface HookRuntimeContext {
-  readonly agent: AgentKind;
+interface HookRuntimeContext extends Omit<HookEvalContext, "cwd"> {
   readonly event: HookEventKind;
-  readonly repoRoot: string;
-  readonly platform?: PlatformKind;
-  readonly config?: HookConfig;
-  readonly resolvedPushTargets?: readonly PushTargetInfo[];
-  readonly loadConfig?: () => HookConfig | Promise<HookConfig>;
 }
 
 type HookHandlerFn = (
@@ -125,8 +119,8 @@ function parseRawStdinJson(rawStdin: string): unknown {
   }
   try {
     return JSON.parse(normalized) as unknown;
-  } catch (err) {
-    throw new HookPayloadError("INVALID_JSON", `invalid JSON on stdin: ${formatErrorDetail(err)}`);
+  } catch {
+    throw new HookPayloadError("INVALID_JSON", "invalid JSON on stdin.");
   }
 }
 
@@ -257,14 +251,13 @@ export function defineHook(spec: HookHandlerSpec): DefinedHook {
  * `MultiEdit`, `apply_patch`, `write_file`, ...) by its targets, whether the agent's configuration
  * sent it to `pre-bash` or `pre-edit`. Other tools are allowed (explicitly on Antigravity).
  */
-function evaluatePreToolCall(input: NormalizedHookInput, ctx: HookRuntimeContext): HookOutcome {
+export function evaluatePreToolCall(
+  input: NormalizedHookInput,
+  ctx: HookRuntimeContext,
+): HookOutcome {
   const evalCtx: HookEvalContext = {
-    agent: ctx.agent,
-    repoRoot: ctx.repoRoot,
+    ...ctx,
     cwd: input.cwd,
-    ...(ctx.platform ? { platform: ctx.platform } : {}),
-    ...(ctx.config ? { config: ctx.config } : {}),
-    ...(ctx.resolvedPushTargets ? { resolvedPushTargets: ctx.resolvedPushTargets } : {}),
   };
   if (input.command !== null) {
     return verdictToOutcome(evaluateShellCommand(input.command, evalCtx).verdict);

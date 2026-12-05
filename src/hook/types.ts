@@ -57,6 +57,12 @@ export interface HookEvalContext {
    * In the stateless core (A4-1a) this is omitted, so bare pushes are treated as unresolved.
    */
   readonly resolvedPushTargets?: readonly PushTargetInfo[];
+  readonly resolvePath?: (target: string, cwd: string) => string;
+  readonly resolvePushTargets?: (
+    cwd: string,
+    remote: string | null,
+    implicit: boolean,
+  ) => readonly PushTargetInfo[];
 }
 
 type ProtectedClass = "D" | "G" | "none";
@@ -106,6 +112,7 @@ export interface NormalizedHookInput {
   readonly toolResult: string | null;
   readonly toolError: string | null;
   readonly stopHookActive: boolean;
+  readonly stopRound?: string | null;
   readonly terminationReason: string | null;
   readonly fullyIdle: boolean | null;
   readonly executionNum: number | null;

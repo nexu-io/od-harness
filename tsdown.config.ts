@@ -64,11 +64,11 @@ const shared = {
 } as const;
 
 export default defineConfig([
-  // The library, the package's only export ("."): the `od` plugin and its declarations. publint and
+  // The public exports and their declarations. publint and
   // attw check the packed package once, here.
   {
     ...shared,
-    entry: { plugin: "src/plugin/index.ts" },
+    entry: { plugin: "src/plugin/index.ts", hook: "src/hook/runtime/index.ts" },
     deps: { onlyBundle: [] },
     dts: { generator: "oxc" },
     publint: { level: "suggestion" },
