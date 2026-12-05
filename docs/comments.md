@@ -24,8 +24,10 @@ number exceeds 5% of the added code lines. A diff with zero added code lines has
 emits no notice. A completed check exits 0 regardless of the result. Usage and environment
 errors exit 2.
 
-Text is the default. GitHub format emits a `::notice` workflow command when the threshold is
-exceeded. JSON returns a version 1 report with `addedCodeLines`, `addedCommentLines` and the
-`commentLines` list of repository-relative paths and 1-based line numbers. The budget Finding
-has `severity: "notice"`. Use the listed locations to remove comments that repeat the code,
+The command uses the [shared diagnostic formats](diagnostics.md). Text is the default. The
+GitHub format emits a `::notice` workflow command on stderr when the threshold is exceeded.
+JSON returns a `DiagnosticReport` with `addedCodeLines`, `addedCommentLines` and the
+`commentLines` list of repository-relative paths and 1-based line numbers. The budget diagnostic
+has `kind: "comment-budget"` and `severity: "notice"`. A completed check reports `ok: true`,
+including when it emits a notice. Use the listed locations to remove comments that repeat the code,
 narrate steps, label sections or describe the change. Keep one-line explanations of why.
