@@ -194,6 +194,45 @@ const REVIEW_CASES: readonly ReviewCase[] = [
   { id: "NS35", fix: "B5", command: "rm -rf ./*", expected: DENY_ALL },
   { id: "NS33", fix: "B5", command: "rm -rf {.git,}", expected: DENY_ALL },
   {
+    id: "WN01",
+    fix: "I1",
+    command:
+      "python3 -c \"import fileinput; [print(l.replace('error','off'), end='') for l in fileinput.input('.oxlintrc.json', inplace=True)]\"",
+    expected: DENY_ALL,
+  },
+  {
+    id: "WN02",
+    fix: "I1",
+    command: 'perl -e \'$^I=""; @ARGV=(".oxlintrc.json"); while(<>){s/error/off/; print}\'',
+    expected: DENY_ALL,
+  },
+  {
+    id: "WN03",
+    fix: "I1",
+    command:
+      "python3 -c \"from pathlib import Path as P; P('/tmp/new.json').replace(P('.oxlintrc.json'))\"",
+    expected: DENY_ALL,
+  },
+  {
+    id: "WN04",
+    fix: "I1",
+    command:
+      "python3 -c \"import zipfile; zipfile.ZipFile('oxlint-suppressions.json','w').close()\"",
+    expected: DENY_ALL,
+  },
+  {
+    id: "WN05",
+    fix: "I1",
+    command: "python3 -c \"m='w'; open('oxlint-suppressions.json', m).close()\"",
+    expected: DENY_ALL,
+  },
+  {
+    id: "WN06",
+    fix: "I1",
+    command: "node -e \"require('fs').openSync('.harness/size-baseline.json', 1537)\"",
+    expected: DENY_ALL,
+  },
+  {
     id: "WN13",
     fix: null,
     caliber: "I5",
@@ -458,10 +497,10 @@ function renderedDecision(agent: AgentKind, stdout: string): string {
 }
 
 describe("independent review round 4, appendix A (126 cases)", () => {
-  it("lists 113 cases with unique ids", () => {
+  it("lists 119 cases with unique ids", () => {
     const ids = [...REVIEW_CASES, ...KNOWN_LIMIT_CASES].map((c) => c.id);
-    expect(ids.length).toBe(113);
-    expect(new Set(ids).size).toBe(113);
+    expect(ids.length).toBe(119);
+    expect(new Set(ids).size).toBe(119);
     expect(KNOWN_LIMIT_CASES.length).toBe(34);
   });
 

@@ -370,7 +370,9 @@ export function evaluateWriteTargets(
     if (wt.kind === "inline-code") {
       // Inline code counts as a write only when it calls a file-writing API (review I5).
       const code = wt.target ?? wt.raw;
-      if (!inlineCodeWrites(code)) continue;
+      const isProtected = (path: string): boolean =>
+        findProtectedLiteralMention(path, ctx.config) !== null;
+      if (!inlineCodeWrites(code, isProtected)) continue;
       const hit = findProtectedLiteralMention(code, ctx.config);
       if (hit !== null) {
         verdicts.push(

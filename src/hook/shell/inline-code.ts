@@ -18,6 +18,16 @@ const WRITE_API_PATTERNS: readonly RegExp[] = [
   /(['"])\s*(?:\+?>{1,2}|\+<)/,
   /\bopen\w*\s*\([^)]*(['"])[rwaxbt+]*[wax+][rwaxbt+]*\1/,
   /\bmode\s*=\s*(['"])[^'"]*[wax+]/,
+  // Python `fileinput.input(..., inplace=True)`, Perl `$^I` (in-place editing).
+  /\binplace\s*=\s*(?:True|1)\b/,
+  /\$\^I\b/,
+  // `Path(a).replace(Path(b))` / `.replace(target)`: one argument that is not a string literal.
+  /\.replace\(\s*[A-Za-z_][\w.]*(?:\s*\([^()]*\))?\s*\)/,
+  // `ZipFile(p, 'w')`, `TarFile(...)` and other file objects opened with a write mode.
+  /\b\w*File\w*\s*\([^)]*(['"])[rwaxbt+]*[wax+][rwaxbt+]*\1/,
+  // Python modules that create or rewrite the file they open.
+  /\b(?:shelve|dbm)\.open\s*\(/,
+  /\bsqlite3\.connect\s*\(/,
 ];
 
 /** APIs that start a process or a shell. */
@@ -35,8 +45,53 @@ const EXEC_API_PATTERNS: readonly RegExp[] = [
   /`/,
 ];
 
-export function inlineCodeWrites(code: string): boolean {
-  return WRITE_API_PATTERNS.some((re) => re.test(code));
+/** File-opening calls with a string-literal path: callee, path, and the rest of the arguments. */
+const OPEN_CALL = /\b([A-Za-z_][\w.]*)\s*\(\s*(['"])((?:\\.|(?!\2)[^\\])*)\2\s*(?:,([^)]*))?\)/g;
+const READ_ONLY_MODE =
+  /^(['"])(?:r|rb|rt|br|tr|ru|ur|u|utf-?8|utf-?16\w*|utf-?32\w*|ascii|latin-?1|binary|base64|hex|ucs-?2)\1$/i;
+
+/** True when an argument that selects a mode or flags is a literal read-only value. */
+function isReadOnlyMode(arg: string): boolean {
+  const v = arg.trim();
+  if (READ_ONLY_MODE.test(v) || /^(?:os\.)?O_RDONLY$/.test(v)) return true;
+  // `{encoding: 'utf8'}`: an options object without a write flag or mode.
+  return v.startsWith("{") && !/\b(?:flags?|mode)\s*:/.test(v);
+}
+
+/**
+ * Conservative check for `open*(` / `*File*(` calls whose first argument names a protected path:
+ * unless the mode or flags are a literal read-only value, the call counts as a write
+ * (`open('oxlint-suppressions.json', m)`, `fs.openSync('.harness/size-baseline.json', 1537)`).
+ * `read*` functions count only with a write `flag`.
+ */
+function opensProtectedForWrite(code: string, isProtected: (path: string) => boolean): boolean {
+  for (const m of code.matchAll(OPEN_CALL)) {
+    const callee = (m[1] ?? "").slice((m[1] ?? "").lastIndexOf(".") + 1);
+    if (!/open|file/i.test(callee) || !isProtected(m[3] ?? "")) continue;
+    const rest = m[4] ?? "";
+    if (/^read/i.test(callee)) {
+      if (/\bflags?\s*:\s*(?!(['"])r\1)/.test(rest)) return true;
+      continue;
+    }
+    const all = rest.split(",").map((a) => a.trim());
+    // Arguments up to a callback (`(err, fd) => ...`, `function (...)`), which is not a mode.
+    const callback = all.findIndex((a) => a.startsWith("(") || /^(?:async\s+)?function\b/.test(a));
+    const args = (callback === -1 ? all : all.slice(0, callback)).filter((a) => a !== "");
+    const keyword = args.find((a) => /^(?:mode|flags?)\s*[=:]/.test(a));
+    const positional = args.find((a) => !/^\w+\s*[=:]/.test(a));
+    const mode = keyword ? keyword.replace(/^\w+\s*[=:]\s*/, "") : positional;
+    if (mode !== undefined && !isReadOnlyMode(mode)) return true;
+  }
+  return false;
+}
+
+/**
+ * True when inline code calls a file-writing API. `isProtected` enables the conservative check for
+ * opening a protected path with a mode that is not a literal read-only value.
+ */
+export function inlineCodeWrites(code: string, isProtected?: (path: string) => boolean): boolean {
+  if (WRITE_API_PATTERNS.some((re) => re.test(code))) return true;
+  return isProtected !== undefined && opensProtectedForWrite(code, isProtected);
 }
 
 export function inlineCodeExecs(code: string): boolean {

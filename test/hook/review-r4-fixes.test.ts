@@ -5,6 +5,7 @@
 // - B3: any number of wrapper layers
 // - B4: `heads/` and `tags/` refspec shorthands
 // - B5: brace expansion and pathname globs
+// - I1: inline code that writes through other file APIs
 import { describe, expect, it } from "vitest";
 import {
   ALL_AGENTS,
@@ -299,6 +300,93 @@ const FIX_FIXTURES: readonly FixFixture[] = [
   { id: "b5-23", fix: "B5", command: "rm -rf node_modul?s", expected: ASK_DENY },
   { id: "b5-24", fix: "B5", command: "/usr/bin/g?t push origin main", expected: ASK_DENY },
   { id: "b5-25", fix: "B5", command: "git push origin {1..100}", expected: ASK_DENY },
+  {
+    id: "i1-01",
+    fix: "I1",
+    command: "python3 -c \"import shelve; shelve.open('oxlint-suppressions.json')\"",
+    expected: DENY_ALL,
+  },
+  {
+    id: "i1-02",
+    fix: "I1",
+    command: "python3 -c \"import sqlite3; sqlite3.connect('.harness/size-baseline.json')\"",
+    expected: DENY_ALL,
+  },
+  {
+    id: "i1-03",
+    fix: "I1",
+    command:
+      "python3 -c \"import fileinput\nfor l in fileinput.FileInput('package.json', inplace=1): print(l, end='')\"",
+    expected: DENY_ALL,
+  },
+  {
+    id: "i1-04",
+    fix: "I1",
+    command: 'perl -e \'local $^I = ".bak"; @ARGV = ("package.json"); while (<>) { print }\'',
+    expected: DENY_ALL,
+  },
+  {
+    id: "i1-05",
+    fix: "I1",
+    command: "python3 -c \"import os; os.open('.oxlintrc.json', os.O_WRONLY)\"",
+    expected: DENY_ALL,
+  },
+  {
+    id: "i1-06",
+    fix: "I1",
+    command: "node -e \"const f = 'w'; require('fs').openSync('package.json', f)\"",
+    expected: DENY_ALL,
+  },
+  {
+    id: "i1-07",
+    fix: "I1",
+    command: "python3 -c \"open('package.json', mode=m)\"",
+    expected: DENY_ALL,
+  },
+  {
+    id: "i1-08",
+    fix: "I1",
+    command: "node -e \"require('fs').readFileSync('package.json', {flag: 'w+'})\"",
+    expected: DENY_ALL,
+  },
+  {
+    id: "i1-09",
+    fix: "I1",
+    command:
+      "node -e \"require('fs').readFile('package.json', (e, d) => console.log(String(d).length))\"",
+    expected: ALLOW_ALL,
+  },
+  {
+    id: "i1-10",
+    fix: "I1",
+    command: "node -e \"console.log(require('fs').openSync('package.json', 'r'))\"",
+    expected: ALLOW_ALL,
+  },
+  {
+    id: "i1-11",
+    fix: "I1",
+    command: "python3 -c \"print(open('package.json', encoding='utf-8').read())\"",
+    expected: ALLOW_ALL,
+  },
+  {
+    id: "i1-12",
+    fix: "I1",
+    command: "python3 -c \"print(open('package.json', 'rb').read()[:10])\"",
+    expected: ALLOW_ALL,
+  },
+  {
+    id: "i1-13",
+    fix: "I1",
+    command: "node -e \"console.log(require('./package.json').name.replace('@', ''))\"",
+    expected: ALLOW_ALL,
+  },
+  {
+    id: "i1-14",
+    fix: "I1",
+    command:
+      "node -e \"console.log(require('fs').readFileSync('package.json', {encoding: 'utf8'}).length)\"",
+    expected: ALLOW_ALL,
+  },
 ];
 
 describe("independent review round 4, section 7 fixtures", () => {
