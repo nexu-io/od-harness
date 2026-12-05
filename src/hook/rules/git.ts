@@ -79,6 +79,11 @@ const CONFIG_VALUE_FLAGS = new Set([
   "--fixed-value",
 ]);
 
+/**
+ * True when `flagChar` is set in a short-option cluster. A value-taking letter (`-m` in
+ * `valueFlags`) ends its cluster, as in git's parse-options: the rest of the word is the value
+ * (`-m"fix: ..."`, `-Fnotes.txt`), or the next word is when the letter comes last (`-nm wip`).
+ */
 function hasShortFlag(
   args: readonly ResolvedArg[],
   flagChar: string,
@@ -92,8 +97,14 @@ function hasShortFlag(
       i++;
       continue;
     }
-    if (v.startsWith("-") && !v.startsWith("--") && v.length > 1) {
-      if (v.slice(1).includes(flagChar)) return true;
+    if (!v.startsWith("-") || v.startsWith("--") || v.length < 2) continue;
+    for (let k = 1; k < v.length; k++) {
+      const letter = v[k] ?? "";
+      if (letter === flagChar) return true;
+      if (valueFlags?.has(`-${letter}`) === true) {
+        if (k === v.length - 1) i++;
+        break;
+      }
     }
   }
   return false;
@@ -249,6 +260,44 @@ function evaluateGitConfig(
   }
 }
 
+function cleanupOptions(command: "clean" | "prune", args: readonly ResolvedArg[]) {
+  let force = false;
+  let dryRun = false;
+  let expiry: string | null = null;
+  const valueFlag = command === "clean" ? "--exclude" : "--expire";
+  for (let i = 0; i < args.length; i++) {
+    const value = args[i]?.value;
+    if (value === "--") break;
+    if (!value?.startsWith("-")) continue;
+    if (isLongOption(value, valueFlag)) {
+      const eq = value.indexOf("=");
+      const operand = eq < 0 ? args[++i]?.value : value.slice(eq + 1);
+      if (command === "prune") expiry = operand ?? null;
+    } else if (value.startsWith("--")) {
+      if (isLongOption(value, "--force")) force = true;
+      if (isLongOption(value, "--dry-run")) dryRun = true;
+      if (isLongOption(value, "--no-dry-run")) dryRun = false;
+      if (isLongOption(value, "--no-force")) force = false;
+    } else {
+      for (let k = 1; k < value.length; k++) {
+        if (command === "clean" && value[k] === "e") {
+          if (k === value.length - 1) i++;
+          break;
+        }
+        if (value[k] === "f") force = true;
+        if (value[k] === "n") dryRun = true;
+      }
+    }
+  }
+  return { force, dryRun, expiry };
+}
+
+/** A git expiry date that covers every unreachable object now: `now`, `all`, or within a day. */
+function isImmediateExpiry(date: string): boolean {
+  const d = date.trim().toLowerCase();
+  return d === "now" || d === "all" || /^\d+[._ ]?(?:seconds?|minutes?|hours?)[._ ]ago$/.test(d);
+}
+
 export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): RuleVerdict[] {
   const verdicts: RuleVerdict[] = [];
   const parsed = parseGitGlobalOptions(cmd);
@@ -402,10 +451,8 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
     }
 
     case "clean": {
-      const hasForce =
-        subArgs.some((a) => isLongOption(a.value, "--force")) || hasShortFlag(subArgs, "f");
-      const isDryRun = subArgs.some((a) => a.value === "--dry-run") || hasShortFlag(subArgs, "n");
-      if (hasForce && !isDryRun) {
+      const { force, dryRun } = cleanupOptions("clean", subArgs);
+      if (force && !dryRun) {
         verdicts.push(
           makeVerdict(
             "local-destructive",
@@ -457,9 +504,27 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
       break;
     }
 
+    case "prune": {
+      const { dryRun, expiry } = cleanupOptions("prune", subArgs);
+      if (!dryRun && (expiry === null || isImmediateExpiry(expiry))) {
+        verdicts.push(
+          makeVerdict(
+            "local-destructive",
+            ctx,
+            "Git prune permanently removes unreachable objects.",
+          ),
+        );
+      }
+      break;
+    }
+
     case "gc": {
       const prunesNow = subArgs.some(
-        (a) => isLongOption(a.value, "--prune") && a.value?.endsWith("=now") === true,
+        ({ value }) =>
+          value != null &&
+          isLongOption(value, "--prune") &&
+          value.includes("=") &&
+          isImmediateExpiry(value.slice(value.indexOf("=") + 1)),
       );
       if (prunesNow) {
         verdicts.push(

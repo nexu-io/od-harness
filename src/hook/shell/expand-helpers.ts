@@ -1,5 +1,6 @@
 // Pure helpers for the AST walker in `expand.ts`: walker state, redirect classification,
 // static `echo`/`printf` output, parameter defaults and stdin-reading shells (Plan 2.1.6).
+import { wordHasUnquotedGlob } from "./globs.ts";
 import { parseShell } from "./parser.ts";
 import { SHELL_INTERPRETERS, extractShellCScript } from "./shell-c.ts";
 import type {
@@ -21,6 +22,8 @@ export interface ShellState {
   positional: readonly (string | null)[] | null;
   aliases: Map<string, string>;
   exportAll: boolean;
+  /** Variables exported in this script (`export`, `declare -x`, `set -a`), visible to commands it runs. */
+  env: Map<string, string | null>;
   depth: number;
 }
 
@@ -33,6 +36,7 @@ export function createRootState(cwd: string): ShellState {
     positional: null,
     aliases: new Map(),
     exportAll: false,
+    env: new Map(),
     depth: 0,
   };
 }
@@ -46,6 +50,7 @@ export function cloneState(state: ShellState): ShellState {
     positional: state.positional,
     aliases: new Map(state.aliases),
     exportAll: state.exportAll,
+    env: new Map(state.env),
     depth: state.depth,
   };
 }
@@ -146,7 +151,7 @@ function renderStaticPrintf(args: readonly ResolvedArg[]): string | null {
 
 export function resolveWordStaticOnly(word: ShellWord, state: ShellState): ResolvedArg {
   let text = "";
-  let isStatic = true;
+  let isStatic = !wordHasUnquotedGlob(word);
   for (const part of word.parts) {
     if (part.kind === "literal") {
       text += part.text;

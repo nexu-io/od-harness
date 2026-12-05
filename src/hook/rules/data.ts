@@ -340,20 +340,34 @@ export function matchBranchPattern(branch: string, pattern: string): boolean {
   return branch === pattern;
 }
 
+/**
+ * The branch a push destination names. git matches a destination that does not start with `refs/`
+ * against the remote's refs through `refs/%s` first, so `heads/main` updates `refs/heads/main`.
+ */
+function branchNameOf(ref: string): string {
+  return ref.replace(/^(?:refs\/)?heads\//, "");
+}
+
+/** The tag a ref names when it is written `refs/tags/<name>` or, matched through `refs/%s`, `tags/<name>`. */
+export function tagNameOf(ref: string): string | null {
+  const m = /^(?:refs\/)?tags\/(.+)$/.exec(ref);
+  return m ? (m[1] ?? null) : null;
+}
+
 export function isIntegrationBranch(branch: string, config?: HookConfig): boolean {
-  const clean = branch.replace(/^refs\/heads\//, "");
+  const clean = branchNameOf(branch);
   return getIntegrationBranchPatterns(config).some((pat) => matchBranchPattern(clean, pat));
 }
 
 export function isPilotBranch(branch: string): boolean {
-  const clean = branch.replace(/^refs\/heads\//, "");
+  const clean = branchNameOf(branch);
   return clean.startsWith("pilot/") && clean.length > "pilot/".length;
 }
 
 export function isProtectedTag(ref: string, knownTag = false): boolean {
-  if (ref.startsWith("refs/tags/")) {
-    const clean = ref.slice("refs/tags/".length);
-    return clean.startsWith("v") && clean.length >= 2;
+  const tag = tagNameOf(ref);
+  if (tag !== null) {
+    return tag.startsWith("v") && tag.length >= 2;
   }
   if (knownTag) {
     return ref.startsWith("v") && ref.length >= 2;

@@ -65,8 +65,7 @@ function scriptInvocation(
   const filters: (string | null)[] = [];
   const forwarded: ResolvedArg[] = [];
 
-  function consumeOption(): boolean {
-    const option = readPackageOption(manager, args, index);
+  function consumeOption(option = readPackageOption(manager, args, index)): boolean {
     if (!option) return false;
     const { flag, enabled, operand } = option;
     if (
@@ -125,12 +124,15 @@ function scriptInvocation(
 
   const script = args[index++];
   if (!script) return null;
-  if (manager === "npm") {
+  const pnpmCleanup =
+    manager === "pnpm" && !explicit && (script.value === "clean" || script.value === "purge");
+  if (manager === "npm" || pnpmCleanup) {
     while (index < args.length && args[index]?.value !== "--") {
-      if (!consumeOption()) {
+      const option = readPackageOption(manager, args, index);
+      if (!option || (pnpmCleanup && !option.directory && !option.filter)) {
         const argument = args[index++];
         if (argument) forwarded.push(argument);
-      }
+      } else consumeOption(option);
     }
   }
   forwarded.push(...args.slice(index));
@@ -168,7 +170,11 @@ export function readPackageScriptBodies(
   args: readonly ResolvedArg[],
   cwd: { readonly cwd: string; readonly unknown: boolean },
   repoRoot: string,
-): { readonly bodies: readonly ScriptBody[]; readonly opaque: boolean } | null {
+): {
+  readonly bodies: readonly ScriptBody[];
+  readonly opaque: boolean;
+  readonly allScriptsFound?: boolean;
+} | null {
   if (!isScriptPackageManager(manager)) return null;
   const invocation = scriptInvocation(manager, args);
   const guessed = unknownOptionOperand(manager, args);
@@ -180,6 +186,7 @@ export function readPackageScriptBodies(
   return {
     bodies: [...primary.bodies, ...fallback.bodies],
     opaque: primary.opaque || fallback.opaque,
+    allScriptsFound: primary.allScriptsFound === true && fallback.allScriptsFound === true,
   };
 }
 
@@ -200,6 +207,12 @@ function resolveScriptBodies(
     path.resolve(cwd.cwd, directory),
     invocation,
   );
+  const allScriptsFound =
+    !manifests.opaque &&
+    manifests.packages.length > 0 &&
+    manifests.packages.every(
+      ({ scripts }) => scripts && Object.hasOwn(scripts, name) && typeof scripts[name] === "string",
+    );
   const bodies: ScriptBody[] = [];
   let found = false;
   let opaque = manifests.opaque;
@@ -266,6 +279,7 @@ function resolveScriptBodies(
   }
   return {
     bodies,
+    allScriptsFound,
     opaque: opaque || (!found && (invocation.explicit || !manifests.packages.length)),
   };
 }

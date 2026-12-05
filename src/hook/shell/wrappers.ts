@@ -3,7 +3,7 @@ import { joinPaths, pathBasename } from "../paths.ts";
 import { collectGitNestedScripts } from "./git-argv.ts";
 import { isLongOption } from "./options.ts";
 import type { AnalyzedEnvAssignment, ResolvedArg, WrapperCollector, WrapperStep } from "./types.ts";
-import { consumeScript, skipOptions } from "./wrapper-options.ts";
+import { consumeScript, scanOptions, type OptionSpec } from "./wrapper-options.ts";
 import { collectFindCommands } from "./wrappers-find.ts";
 import {
   consumeCorepack,
@@ -64,7 +64,17 @@ export interface UnwrapResult {
   }[];
   /** True when the command is a read-only query like `command -v git` and should not be treated as execution. */
   readonly queryOnly: boolean;
+  /** Why the command is also checked by the keyword fallback (a word no wrapper option explains). */
+  readonly opaqueReasons: readonly string[];
+  /** More than `MAX_WRAPPER_LAYERS` wrappers: the command is denied without further analysis. */
+  readonly overflow: boolean;
 }
+
+/**
+ * Wrapper layers stripped from one command before it is denied outright (row 22). Every layer
+ * consumes at least one word, so analysis always ends; the cap only bounds the work.
+ */
+export const MAX_WRAPPER_LAYERS = 256;
 
 function splitEnvAssignment(arg: ResolvedArg): AnalyzedEnvAssignment | null {
   const text = arg.value ?? arg.raw;
@@ -183,50 +193,183 @@ function consumeArch(rest: readonly ResolvedArg[], sink: WrapperCollector): Wrap
   return { nextIndex: i };
 }
 
-const isScriptFlag = (v: string | null | undefined) => v === "-c" || v === "--command";
+/** Option tables from the tools' manuals (GNU coreutils, util-linux, procps, BSD, sudo, doas). */
+const SUDO_OPTIONS: OptionSpec = {
+  shortValue: "CDghprRtTUu",
+  longValue: [
+    "--close-from",
+    "--chdir",
+    "--chroot",
+    "--group",
+    "--host",
+    "--prompt",
+    "--role",
+    "--type",
+    "--command-timeout",
+    "--other-user",
+    "--user",
+  ],
+  longFlag: [
+    "--askpass",
+    "--background",
+    "--bell",
+    "--preserve-env",
+    "--edit",
+    "--set-home",
+    "--help",
+    "--login",
+    "--remove-timestamp",
+    "--reset-timestamp",
+    "--list",
+    "--non-interactive",
+    "--no-update",
+    "--preserve-groups",
+    "--stdin",
+    "--shell",
+    "--version",
+    "--validate",
+  ],
+};
+const DOAS_OPTIONS: OptionSpec = { shortValue: "aCu" };
+const NICE_OPTIONS: OptionSpec = {
+  shortValue: "n",
+  longValue: ["--adjustment"],
+  longFlag: ["--help", "--version"],
+  numeric: true,
+};
+/** BSD `time [-al] [-h | -p] [-o file]`, GNU `time [-apqvV] [-f format] [-o file]`. */
+const TIME_OPTIONS: OptionSpec = {
+  shortValue: "fo",
+  longValue: ["--format", "--output"],
+  longFlag: ["--portability", "--append", "--verbose", "--quiet", "--help", "--version"],
+};
+const TIMEOUT_OPTIONS: OptionSpec = {
+  shortValue: "ks",
+  longValue: ["--kill-after", "--signal"],
+  longFlag: ["--foreground", "--preserve-status", "--verbose", "--help", "--version"],
+};
+const STDBUF_OPTIONS: OptionSpec = {
+  shortValue: "ieo",
+  longValue: ["--input", "--output", "--error"],
+  longFlag: ["--help", "--version"],
+};
+/** bash `exec [-cl] [-a name]`. */
+const EXEC_OPTIONS: OptionSpec = { shortValue: "a" };
+const SETSID_OPTIONS: OptionSpec = {
+  longFlag: ["--ctty", "--fork", "--wait", "--help", "--version"],
+};
+const IONICE_OPTIONS: OptionSpec = {
+  shortValue: "cnpPu",
+  longValue: ["--class", "--classdata", "--pid", "--pgid", "--uid"],
+  longFlag: ["--ignore", "--help", "--version"],
+};
+const CAFFEINATE_OPTIONS: OptionSpec = { shortValue: "tw" };
+const FLOCK_OPTIONS: OptionSpec = {
+  shortValue: "wE",
+  longValue: ["--timeout", "--wait", "--conflict-exit-code"],
+  longFlag: [
+    "--shared",
+    "--exclusive",
+    "--unlock",
+    "--nonblock",
+    "--nb",
+    "--close",
+    "--no-fork",
+    "--verbose",
+    "--help",
+    "--version",
+  ],
+};
+/** procps `watch`; `-d[=permanent]` takes its optional value attached only. */
+const WATCH_OPTIONS: OptionSpec = {
+  shortValue: "nqs",
+  longValue: ["--interval", "--equexit", "--shotsfile"],
+  longFlag: [
+    "--beep",
+    "--color",
+    "--no-color",
+    "--differences",
+    "--errexit",
+    "--chgexit",
+    "--exec",
+    "--precise",
+    "--no-rerun",
+    "--no-title",
+    "--no-wrap",
+    "--help",
+    "--version",
+  ],
+};
+/** GNU and BSD xargs. GNU -l, -e and -i take an optional attached value. */
+const XARGS_OPTIONS: OptionSpec = {
+  shortValue: "adEIJLnPRsS",
+  shortOptional: "lei",
+  longValue: [
+    "--arg-file",
+    "--delimiter",
+    "--max-args",
+    "--max-procs",
+    "--max-chars",
+    "--process-slot-var",
+  ],
+  longFlag: [
+    "--null",
+    "--open-tty",
+    "--interactive",
+    "--no-run-if-empty",
+    "--show-limits",
+    "--verbose",
+    "--exit",
+    "--eof",
+    "--replace",
+    "--max-lines",
+    "--help",
+    "--version",
+  ],
+};
+
+/** `sudo`/`doas` options, then `NAME=value` assignments; `-s`/`-i` without a command start a shell. */
+function consumeSudo(
+  rest: readonly ResolvedArg[],
+  spec: OptionSpec,
+  sink: WrapperCollector,
+): WrapperStep {
+  const scanned = scanOptions(rest, spec);
+  let i = scanned.nextIndex;
+  while (i < rest.length) {
+    const a = rest[i];
+    const assign = a ? splitEnvAssignment(a) : null;
+    if (!assign) break;
+    sink.extraAssignments.push(assign);
+    i++;
+  }
+  const shell =
+    scanned.letters.has("s") ||
+    scanned.letters.has("i") ||
+    scanned.longs.has("--shell") ||
+    scanned.longs.has("--login");
+  return { nextIndex: i, ...(shell ? { impliedCommand: "sh" } : {}) };
+}
+
+const isScriptFlag = (v: string | null | undefined) => v === "-c" || isLongOption(v, "--command");
 
 function consumeWrapper(
   base: string,
   rest: readonly ResolvedArg[],
   sink: WrapperCollector,
 ): WrapperStep | null {
-  let i = 0;
-
   switch (base) {
     case "env":
       return consumeEnv(rest, sink);
 
     case "sudo":
-    case "doas": {
-      const valueFlags = new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-T"]);
-      while (i < rest.length) {
-        const a = rest[i];
-        const v = a?.value;
-        if (!a) break;
-        if (v === "--") {
-          i++;
-          break;
-        }
-        if (v && valueFlags.has(v)) {
-          i += 2;
-          continue;
-        }
-        if (v?.startsWith("-")) {
-          i++;
-          continue;
-        }
-        const assign = splitEnvAssignment(a);
-        if (assign) {
-          sink.extraAssignments.push(assign);
-          i++;
-          continue;
-        }
-        break;
-      }
-      return { nextIndex: i };
-    }
+      return consumeSudo(rest, SUDO_OPTIONS, sink);
+
+    case "doas":
+      return consumeSudo(rest, DOAS_OPTIONS, sink);
 
     case "command": {
+      let i = 0;
       while (i < rest.length) {
         const v = rest[i]?.value;
         if (v === "--") {
@@ -251,169 +394,47 @@ function consumeWrapper(
     case "nocorrect":
       return { nextIndex: 0 };
 
-    case "time": {
-      if (rest[0]?.value === "-p") i = 1;
-      if (rest[i]?.value === "--") i++;
-      return { nextIndex: i };
-    }
+    case "time":
+      return scanOptions(rest, TIME_OPTIONS);
 
-    case "nice": {
-      while (i < rest.length) {
-        const v = rest[i]?.value;
-        if (v === "--") {
-          i++;
-          break;
-        }
-        if (v === "-n" || v === "--adjustment") {
-          i += 2;
-          continue;
-        }
-        if (v?.startsWith("--adjustment=") || /^-\d+$/.test(v ?? "")) {
-          i++;
-          continue;
-        }
-        break;
-      }
-      return { nextIndex: i };
-    }
+    case "nice":
+      return scanOptions(rest, NICE_OPTIONS);
 
     case "timeout": {
-      const valueFlags = new Set(["-s", "--signal", "-k", "--kill-after"]);
-      while (i < rest.length) {
-        const v = rest[i]?.value;
-        if (v === "--") {
-          i++;
-          break;
-        }
-        if (v && valueFlags.has(v)) {
-          i += 2;
-          continue;
-        }
-        if (v?.startsWith("-")) {
-          i++;
-          continue;
-        }
-        break;
-      }
-      // Skip duration positional argument
-      if (i < rest.length) i++;
-      return { nextIndex: i };
+      const i = scanOptions(rest, TIMEOUT_OPTIONS).nextIndex;
+      // Skip the duration operand.
+      return { nextIndex: i < rest.length ? i + 1 : i };
     }
 
     case "stdbuf":
-      return skipOptions(rest, new Set(["-i", "-o", "-e", "--input", "--output", "--error"]));
+      return scanOptions(rest, STDBUF_OPTIONS);
 
-    case "exec": {
-      while (i < rest.length) {
-        const v = rest[i]?.value;
-        if (v === "--") {
-          i++;
-          break;
-        }
-        if (v === "-a") {
-          i += 2;
-          continue;
-        }
-        if (v === "-c" || v === "-l") {
-          i++;
-          continue;
-        }
-        break;
-      }
-      return { nextIndex: i };
-    }
+    case "exec":
+      return scanOptions(rest, EXEC_OPTIONS);
 
-    case "setsid": {
-      while (i < rest.length) {
-        const v = rest[i]?.value;
-        if (v === "--") {
-          i++;
-          break;
-        }
-        if (v?.startsWith("-")) {
-          i++;
-          continue;
-        }
-        break;
-      }
-      return { nextIndex: i };
-    }
+    case "setsid":
+      return scanOptions(rest, SETSID_OPTIONS);
 
-    case "ionice": {
-      const valueFlags = new Set(["-c", "-n", "-p", "-P", "-u"]);
-      while (i < rest.length) {
-        const v = rest[i]?.value;
-        if (v === "--") {
-          i++;
-          break;
-        }
-        if (v && valueFlags.has(v)) {
-          i += 2;
-          continue;
-        }
-        if (v?.startsWith("-")) {
-          i++;
-          continue;
-        }
-        break;
-      }
-      return { nextIndex: i };
-    }
+    case "ionice":
+      return scanOptions(rest, IONICE_OPTIONS);
 
-    case "caffeinate": {
-      const valueFlags = new Set(["-t", "-w"]);
-      while (i < rest.length) {
-        const v = rest[i]?.value;
-        if (v === "--") {
-          i++;
-          break;
-        }
-        if (v && valueFlags.has(v)) {
-          i += 2;
-          continue;
-        }
-        if (v?.startsWith("-")) {
-          i++;
-          continue;
-        }
-        break;
-      }
-      return { nextIndex: i };
-    }
+    case "caffeinate":
+      return scanOptions(rest, CAFFEINATE_OPTIONS);
 
     case "flock": {
-      const valueFlags = new Set(["-w", "--timeout", "--wait", "-E", "--conflict-exit-code"]);
-      i = skipOptions(rest, valueFlags, { isScriptFlag, sink }).nextIndex;
-      // Skip lockfile / fd positional arg
-      if (i < rest.length) i++;
+      const scanned = scanOptions(rest, FLOCK_OPTIONS, { isScriptFlag, sink });
+      let i = scanned.nextIndex;
+      if (i >= rest.length) return scanned;
+      // Skip the lock file / fd operand.
+      i++;
       if (isScriptFlag(rest[i]?.value)) return consumeScript(rest, i + 1, sink);
       return { nextIndex: i };
     }
 
     case "watch": {
-      let execMode = false;
-      const valueFlags = new Set(["-n", "--interval", "-d", "--differences"]);
-      while (i < rest.length) {
-        const v = rest[i]?.value;
-        if (v === "--") {
-          i++;
-          break;
-        }
-        if (v === "-x" || v === "--exec") {
-          execMode = true;
-          i++;
-          continue;
-        }
-        if (v && valueFlags.has(v)) {
-          i += 2;
-          continue;
-        }
-        if (v?.startsWith("-")) {
-          i++;
-          continue;
-        }
-        break;
-      }
+      const scanned = scanOptions(rest, WATCH_OPTIONS);
+      const i = scanned.nextIndex;
+      const execMode = scanned.letters.has("x") || scanned.longs.has("--exec");
       if (!execMode && i < rest.length) {
         const joined = rest.slice(i);
         const allStatic = joined.every((a) => a.isStatic && a.value !== null);
@@ -426,23 +447,8 @@ function consumeWrapper(
       return { nextIndex: i };
     }
 
-    case "xargs": {
-      const valueFlags = new Set([
-        "-I",
-        "-J",
-        "-L",
-        "-l",
-        "-n",
-        "-P",
-        "-s",
-        "-d",
-        "-E",
-        "-a",
-        "-R",
-        "-S",
-      ]);
-      return skipOptions(rest, valueFlags);
-    }
+    case "xargs":
+      return scanOptions(rest, XARGS_OPTIONS);
 
     case "find":
       collectFindCommands(rest, sink);
@@ -483,6 +489,7 @@ function consumeWrapper(
 export function unwrapCommand(resolvedArgs: readonly ResolvedArg[], baseCwd: string): UnwrapResult {
   const wrappers: string[] = [];
   const sink: WrapperCollector = { extraAssignments: [], nestedScripts: [], extraCommands: [] };
+  const opaqueReasons: string[] = [];
   let current = resolvedArgs;
   let cwdOverride: string | undefined;
 
@@ -491,6 +498,7 @@ export function unwrapCommand(resolvedArgs: readonly ResolvedArg[], baseCwd: str
     rawCmdName: string | null,
     args: readonly ResolvedArg[],
     queryOnly = false,
+    overflow = false,
   ): UnwrapResult => ({
     cmdName,
     rawCmdName,
@@ -501,9 +509,11 @@ export function unwrapCommand(resolvedArgs: readonly ResolvedArg[], baseCwd: str
     nestedScripts: sink.nestedScripts,
     extraCommands: sink.extraCommands,
     queryOnly,
+    opaqueReasons,
+    overflow,
   });
 
-  for (let guard = 0; guard < 16 && current.length > 0; guard++) {
+  while (current.length > 0) {
     const first = current[0];
     if (!first || !first.isStatic || first.value === null) {
       return result(null, first?.raw ?? null, current.slice(1));
@@ -519,12 +529,22 @@ export function unwrapCommand(resolvedArgs: readonly ResolvedArg[], baseCwd: str
       return result(null, null, []);
     }
 
+    // After a wrapper, a "command name" that starts with `-` or is all digits is an option or value
+    // the option tables do not explain (`timeout --unknown 9 ...`): keep the keyword fallback for
+    // the whole command and go on with the words after it.
+    if (wrappers.length > 0 && (first.value.startsWith("-") || /^\d+$/.test(first.value))) {
+      opaqueReasons.push(`unexplained word '${first.value}' after wrapper '${wrappers.at(-1)}'`);
+      current = current.slice(1);
+      continue;
+    }
+
     const base = commandBasename(first.value);
     const consumed = consumeWrapper(base, current.slice(1), sink);
     if (consumed === null) {
       return result(base, first.value, current.slice(1));
     }
 
+    if (wrappers.length >= MAX_WRAPPER_LAYERS) return result(null, null, [], false, true);
     wrappers.push(base);
     if (consumed.cwdOverride) {
       cwdOverride = joinPaths(cwdOverride ?? baseCwd, consumed.cwdOverride);
@@ -533,6 +553,9 @@ export function unwrapCommand(resolvedArgs: readonly ResolvedArg[], baseCwd: str
       return result(null, null, [], true);
     }
     current = current.slice(1 + consumed.nextIndex);
+    if (current.length === 0 && consumed.impliedCommand !== undefined) {
+      return result(consumed.impliedCommand, consumed.impliedCommand, []);
+    }
   }
 
   return result(null, null, []);

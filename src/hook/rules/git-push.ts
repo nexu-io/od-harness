@@ -7,6 +7,7 @@ import {
   isIntegrationBranch,
   isPilotBranch,
   isProtectedTag,
+  tagNameOf,
 } from "./data.ts";
 import { makeVerdict } from "./verdict.ts";
 
@@ -56,10 +57,10 @@ function parseRefspec(raw: string): ParsedRefspec {
     const src = s.slice(0, colonIdx);
     const dst = s.slice(colonIdx + 1);
     const isDelete = src === "";
-    const isTag = dst.startsWith("refs/tags/") || src.startsWith("refs/tags/");
+    const isTag = tagNameOf(dst) !== null || tagNameOf(src) !== null;
     return { raw, force, isDelete, src, dst, isTag };
   }
-  const isTag = s.startsWith("refs/tags/") || isProtectedTag(s);
+  const isTag = tagNameOf(s) !== null || isProtectedTag(s);
   return { raw, force, isDelete: false, src: s, dst: s, isTag };
 }
 
@@ -69,7 +70,7 @@ function evaluatePushTarget(
   verdicts: RuleVerdict[],
 ): void {
   const dst = target.dstBranch;
-  const isTag = Boolean(target.isTag) || dst.startsWith("refs/tags/");
+  const isTag = Boolean(target.isTag) || tagNameOf(dst) !== null;
 
   if (isTag && isProtectedTag(dst, isTag)) {
     verdicts.push(
@@ -190,7 +191,7 @@ function evaluateDynamicRefspec(
     }
     const target = {
       dstBranch: dst,
-      isTag: dst.startsWith("refs/tags/") || (!dst.includes("/") && isProtectedTag(dst)),
+      isTag: tagNameOf(dst) !== null || (!dst.includes("/") && isProtectedTag(dst)),
       isForce: force || srcForced,
       isDelete,
     };

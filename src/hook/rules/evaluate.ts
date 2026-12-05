@@ -14,10 +14,10 @@ import { evaluateGitCommand } from "./git.ts";
 import { evaluateOpaqueKeywordFallback, evaluatePowerShellIdioms } from "./opaque.ts";
 import {
   evaluateOxlintOrHarnessCommand,
-  evaluatePackageManagerCommand,
   evaluateRmAndBulkWriteCommands,
   evaluateWriteTargets,
 } from "./pkg-and-fs.ts";
+import { evaluatePackageManagerCommand } from "./pkg.ts";
 import { makeVerdict } from "./verdict.ts";
 
 const DECISION_RANK: Readonly<Record<PreToolDecision, number>> = {
@@ -143,6 +143,14 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
 
   let logNotice: string | undefined;
   for (const seg of analysis.opaqueSegments) {
+    if (seg.deny === true) {
+      verdicts.push(
+        makeVerdict("opaque-deny", ctx, `Unanalyzable shell command (${seg.reason}) is denied.`, {
+          opaqueFallback: true,
+        }),
+      );
+      continue;
+    }
     const notice = evaluateOpaqueKeywordFallback(seg.raw, seg.reason, ctx, verdicts);
     if (notice && !logNotice) logNotice = notice;
   }

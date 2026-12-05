@@ -1,320 +1,17 @@
-// Package manager, baseline/harness, destructive `rm`, bulk writes, and write-target rules (Plan 2.1.2 rows 9, 14, 15, 16, 19, 20, 23).
+// Baseline/harness commands, destructive `rm`, bulk writes, and write-target rules (Plan 2.1.2 rows 14, 15, 16, 20, 23).
+import { classifyProtectedGlob, globMeetsPattern } from "../path-globs.ts";
 import {
   classifyProtectedPath,
   findProtectedLiteralMention,
+  isAbsolutePath,
   isCaseInsensitivePlatform,
+  normalizePath,
   resolveRepoRelative,
 } from "../paths.ts";
 import { inlineCodeWrites } from "../shell/inline-code.ts";
 import type { AnalyzedCommand, AnalyzedWriteTarget, ResolvedArg } from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
-import { evaluateOpaqueKeywordFallback } from "./opaque.ts";
 import { makeVerdict } from "./verdict.ts";
-
-const HARNESS_PKG_NAME = "@opendesignai/harness";
-
-function argsMentionHarnessPackage(args: readonly ResolvedArg[]): boolean {
-  return args.some((a) => {
-    const v = a.value ?? a.raw;
-    return v === HARNESS_PKG_NAME || v.startsWith(`${HARNESS_PKG_NAME}@`);
-  });
-}
-
-function findPackageManagerSubcommand(
-  pm: string,
-  args: readonly ResolvedArg[],
-): { sub: string; subIdx: number } | "dynamic" | null {
-  const valueFlags =
-    pm === "pnpm"
-      ? new Set([
-          "-C",
-          "--dir",
-          "--filter",
-          "-F",
-          "--config",
-          "--store-dir",
-          "--reporter",
-          "--loglevel",
-        ])
-      : pm === "npm"
-        ? new Set([
-            "--prefix",
-            "-C",
-            "-w",
-            "--workspace",
-            "--loglevel",
-            "--registry",
-            "--userconfig",
-            "--cache",
-          ])
-        : pm === "yarn"
-          ? new Set(["--cwd", "--mode", "--config"])
-          : new Set(["--cwd", "-c", "--config"]);
-
-  for (let i = 0; i < args.length; i++) {
-    const v = args[i]?.value;
-    if (v === null || v === undefined) return "dynamic";
-    if (!v) continue;
-    if (v === "--") return null;
-    if (valueFlags.has(v)) {
-      i++;
-      continue;
-    }
-    if (v.startsWith("-")) continue;
-    return { sub: v, subIdx: i };
-  }
-  return null;
-}
-
-/**
- * Installs that leave out devDependencies remove an installed `@opendesignai/harness` (row 23):
- * `npm ci --omit=dev`, `npm install --production`, `pnpm install --prod`/`-P`, `npm prune`,
- * `pnpm prune --prod`, and the same through `NODE_ENV=production` / `npm_config_*`.
- */
-function omitsDevDependencies(cmd: AnalyzedCommand, sub: string): boolean {
-  const values = cmd.args.map((a) => a.value);
-  const omitDev = values.some(
-    (v, i) =>
-      v === "--omit=dev" ||
-      (v === "--omit" && values[i + 1] === "dev") ||
-      v === "--only=prod" ||
-      v === "--only=production" ||
-      (v !== null && /^--prod(?:uction)?(?:=(?!false$).*)?$/.test(v)),
-  );
-  const envProduction = cmd.assignments.some(
-    (a) =>
-      (a.name === "NODE_ENV" && a.value === "production") ||
-      /^npm_config_(?:omit|production|only)$/i.test(a.name),
-  );
-  const installs = new Set(["install", "i", "ci", "clean-install", "ic", "install-clean", "add"]);
-  if (cmd.name === "npm") {
-    if (sub === "prune") return true;
-    return installs.has(sub) && (omitDev || envProduction);
-  }
-  if (cmd.name === "pnpm") {
-    const prod = omitDev || values.includes("-P");
-    if (sub === "prune") return prod;
-    return installs.has(sub) && (prod || envProduction);
-  }
-  if (cmd.name === "yarn" || cmd.name === "bun") {
-    return (
-      (sub === "install" || sub === "i") && (omitDev || values.includes("-p") || envProduction)
-    );
-  }
-  return false;
-}
-
-export function evaluatePackageManagerCommand(
-  cmd: AnalyzedCommand,
-  ctx: HookEvalContext,
-  verdicts: RuleVerdict[],
-): void {
-  const args = cmd.args;
-  const found = findPackageManagerSubcommand(cmd.name, args);
-  if (found === "dynamic") {
-    evaluateOpaqueKeywordFallback(cmd.rawCommand, `dynamic ${cmd.name} subcommand`, ctx, verdicts);
-    return;
-  }
-  if (!found) {
-    // A bare `yarn` / `bun` (no subcommand) installs.
-    const installs = cmd.name === "yarn" || cmd.name === "bun";
-    if (installs && omitsDevDependencies(cmd, "install")) {
-      verdicts.push(
-        makeVerdict(
-          "disable-harness-prod-install",
-          ctx,
-          `'${cmd.name}' without devDependencies removes the installed '${HARNESS_PKG_NAME}' and disables hooks.`,
-        ),
-      );
-    }
-    return;
-  }
-  const { sub, subIdx } = found;
-
-  // Row 9: publish / dist-tag / unpublish / deprecate
-  if (
-    sub === "publish" ||
-    sub === "dist-tag" ||
-    sub === "unpublish" ||
-    sub === "deprecate" ||
-    (cmd.name === "yarn" && sub === "npm" && args.some((a) => a.value === "publish"))
-  ) {
-    verdicts.push(
-      makeVerdict(
-        "publish-or-tag",
-        ctx,
-        `Package registry mutation ('${cmd.name} ${sub}') is denied.`,
-      ),
-    );
-    return;
-  }
-
-  // Row 14: forwarded `--suppress*` or `size --init` via `npm run` / `pnpm run` / `yarn run`
-  if (sub === "run" || sub === "run-script") {
-    const hasSuppress = args.some((a) => a.value !== null && a.value.startsWith("--suppress"));
-    if (hasSuppress) {
-      verdicts.push(
-        makeVerdict(
-          "write-baseline",
-          ctx,
-          "Passing '--suppress*' through a package script writes lint baselines and is denied.",
-        ),
-      );
-    }
-    const hasSizeInit =
-      args.some((a) => a.value === "size") && args.some((a) => a.value === "--init");
-    if (hasSizeInit) {
-      verdicts.push(
-        makeVerdict(
-          "write-baseline",
-          ctx,
-          "Running `od-harness size --init` through a package script is denied.",
-        ),
-      );
-    }
-    return;
-  }
-
-  // Row 23: installs without devDependencies drop the harness (before the explicit allowlist)
-  if (omitsDevDependencies(cmd, sub)) {
-    verdicts.push(
-      makeVerdict(
-        "disable-harness-prod-install",
-        ctx,
-        `'${cmd.name} ${sub}' without devDependencies removes the installed '${HARNESS_PKG_NAME}' and disables hooks. Use \`npm ci\` or \`pnpm install --frozen-lockfile\` instead.`,
-      ),
-    );
-    return;
-  }
-
-  // Explicit allowlist (Plan 2.1.1): `npm ci`, `pnpm install --frozen-lockfile`
-  if (cmd.name === "npm" && sub === "ci") return;
-  if (
-    cmd.name === "pnpm" &&
-    (sub === "install" || sub === "i") &&
-    args.some((a) => a.value === "--frozen-lockfile")
-  ) {
-    return;
-  }
-
-  // Row 23 (takes precedence over Row 19): uninstalling @opendesignai/harness
-  const isRemove =
-    sub === "uninstall" ||
-    sub === "remove" ||
-    sub === "rm" ||
-    sub === "r" ||
-    sub === "un" ||
-    sub === "unlink";
-  if (isRemove && argsMentionHarnessPackage(args)) {
-    verdicts.push(
-      makeVerdict(
-        "disable-harness-uninstall",
-        ctx,
-        `Uninstalling '${HARNESS_PKG_NAME}' disables repository hooks and is denied.`,
-      ),
-    );
-    return;
-  }
-
-  // Row 19: dependency mutation commands
-  const afterSub = args.slice(subIdx + 1);
-  const positionalAfterSub = afterSub.filter((a) => a.value && !a.value.startsWith("-"));
-
-  if (cmd.name === "npm") {
-    if (
-      sub === "uninstall" ||
-      sub === "remove" ||
-      sub === "rm" ||
-      sub === "r" ||
-      sub === "un" ||
-      sub === "update" ||
-      sub === "up"
-    ) {
-      verdicts.push(
-        makeVerdict(
-          "pkg-modify-deps",
-          ctx,
-          `Modifying dependencies with 'npm ${sub}' changes package.json and lockfiles.`,
-        ),
-      );
-      return;
-    }
-    if (sub === "pkg" && (afterSub[0]?.value === "set" || afterSub[0]?.value === "delete")) {
-      verdicts.push(
-        makeVerdict(
-          "pkg-modify-deps",
-          ctx,
-          `Modifying package.json via 'npm pkg ${afterSub[0]?.value ?? ""}' is gated.`,
-        ),
-      );
-      return;
-    }
-    if (sub === "install" || sub === "i" || sub === "add") {
-      const hasSaveFlag = afterSub.some(
-        (a) =>
-          a.value === "-D" ||
-          a.value === "-S" ||
-          a.value === "-E" ||
-          a.value === "--save" ||
-          a.value === "--save-dev" ||
-          a.value === "--save-optional" ||
-          a.value === "--save-exact",
-      );
-      if (positionalAfterSub.length > 0 || hasSaveFlag) {
-        verdicts.push(
-          makeVerdict(
-            "pkg-modify-deps",
-            ctx,
-            "Installing packages with `npm install` modifies dependencies and lockfiles.",
-          ),
-        );
-      }
-      return;
-    }
-  }
-
-  if (cmd.name === "pnpm") {
-    if (
-      sub === "add" ||
-      sub === "remove" ||
-      sub === "rm" ||
-      sub === "uninstall" ||
-      sub === "update" ||
-      sub === "up"
-    ) {
-      verdicts.push(
-        makeVerdict(
-          "pkg-modify-deps",
-          ctx,
-          `Modifying dependencies with 'pnpm ${sub}' changes package.json and lockfiles.`,
-        ),
-      );
-      return;
-    }
-    if ((sub === "install" || sub === "i") && positionalAfterSub.length > 0) {
-      verdicts.push(
-        makeVerdict(
-          "pkg-modify-deps",
-          ctx,
-          "Installing additional packages with `pnpm install <pkg>` modifies dependencies.",
-        ),
-      );
-    }
-    return;
-  }
-
-  if (cmd.name === "yarn" || cmd.name === "bun") {
-    if (sub === "add" || sub === "remove" || sub === "rm" || sub === "upgrade" || sub === "up") {
-      verdicts.push(
-        makeVerdict(
-          "pkg-modify-deps",
-          ctx,
-          `Modifying dependencies with '${cmd.name} ${sub}' changes package.json and lockfiles.`,
-        ),
-      );
-    }
-  }
-}
 
 export function evaluateOxlintOrHarnessCommand(
   cmd: AnalyzedCommand,
@@ -371,6 +68,82 @@ export function evaluateOxlintOrHarnessCommand(
   }
 }
 
+/**
+ * Repository-relative pattern of a glob target, or `null` outside the repository. Under an unknown
+ * working directory a relative glob is read from the repository root.
+ */
+function repoRelativeGlob(
+  pattern: string,
+  cwd: string,
+  cwdUnknown: boolean,
+  ctx: HookEvalContext,
+  caseInsensitive: boolean,
+): string | null {
+  const rel =
+    cwdUnknown && !isAbsolutePath(pattern)
+      ? normalizePath(pattern)
+      : resolveRepoRelative(pattern, cwd, ctx.repoRoot, caseInsensitive).relPath;
+  return rel === null || rel === "." || rel.startsWith("..") ? null : rel;
+}
+
+/**
+ * True when a glob can name a `node_modules` directory or its pnpm store, or all of a `node_modules`
+ * (`node_modules/*`). A bare `*` as the last segment only counts when its parent is `node_modules`
+ * or it sits at the root: `packages/*` and `dist/*` do not remove the root `node_modules`.
+ */
+function globNamesNodeModules(rel: string, ci: boolean): boolean {
+  const slash = rel.lastIndexOf("/");
+  const last = rel.slice(slash + 1);
+  const parent = slash === -1 ? "" : rel.slice(0, slash);
+  if (/^[*?]+$/.test(last)) {
+    return parent === ""
+      ? globMeetsPattern(rel, "node_modules", ci)
+      : globMeetsPattern(parent, "**/node_modules", ci);
+  }
+  return ["**/node_modules", "**/node_modules/.pnpm"].some((dir) => globMeetsPattern(rel, dir, ci));
+}
+
+/** Rows 15 and 23 for a recursive `rm` or a `mv` source with a glob (`rm -rf ./*`, `node_modul?s`). */
+function evaluateGlobRemoval(
+  arg: ResolvedArg,
+  cmd: AnalyzedCommand,
+  ctx: HookEvalContext,
+  verdicts: RuleVerdict[],
+): void {
+  const ci = isCaseInsensitivePlatform(ctx.platform);
+  const pattern = arg.glob?.pattern;
+  if (pattern === null || pattern === undefined) return;
+  const rel = repoRelativeGlob(pattern, cmd.cwd, cmd.cwdUnknown, ctx, ci);
+  if (rel === null) return;
+  if (cmd.name === "rm" && !rel.includes("/") && /^[*?.]*\*[*?.]*$/.test(rel)) {
+    verdicts.push(
+      makeVerdict(
+        "local-destructive",
+        ctx,
+        `\`rm -r ${arg.raw}\` removes every entry of the repository root.`,
+      ),
+    );
+  }
+  if (cmd.name === "rm" && globMeetsPattern(rel, ".git", ci)) {
+    verdicts.push(
+      makeVerdict(
+        "local-destructive",
+        ctx,
+        `\`rm -r ${arg.raw}\` can remove \`.git\` and its history.`,
+      ),
+    );
+  }
+  if (globNamesNodeModules(rel, ci)) {
+    verdicts.push(
+      makeVerdict(
+        "disable-harness-rm-node-modules",
+        ctx,
+        `'${cmd.name} ${arg.raw}' can remove \`node_modules\`, which removes the installed \`@opendesignai/harness\` package and disables hooks.`,
+      ),
+    );
+  }
+}
+
 export function evaluateRmAndBulkWriteCommands(
   cmd: AnalyzedCommand,
   ctx: HookEvalContext,
@@ -398,6 +171,7 @@ export function evaluateRmAndBulkWriteCommands(
 
     if (recursive) {
       for (const t of targets) {
+        if (t.glob) evaluateGlobRemoval(t, cmd, ctx, verdicts);
         if (!t.isStatic || t.value === null) continue;
         const resolved = resolveRepoRelative(t.value, cmd.cwd, ctx.repoRoot, caseInsensitive);
         const rel = resolved.relPath;
@@ -483,6 +257,7 @@ export function evaluateRmAndBulkWriteCommands(
     }
     const sources = hasTargetDir ? positionals : positionals.slice(0, -1);
     for (const s of sources) {
+      if (s.glob) evaluateGlobRemoval(s, cmd, ctx, verdicts);
       if (!s.isStatic || s.value === null) continue;
       const resolved = resolveRepoRelative(s.value, cmd.cwd, ctx.repoRoot, caseInsensitive);
       const rel = resolved.relPath;
@@ -584,6 +359,23 @@ export function evaluateRmAndBulkWriteCommands(
   }
 }
 
+/**
+ * npm config lines that leave out devDependencies (`omit=dev`, `omit[]=dev`, `production=true`,
+ * `only=prod`), which npm and pnpm read from `.npmrc` files (review I5).
+ */
+const NPMRC_DROPS_DEV =
+  /(?:^|[\s'"])(?:omit(?:\[\])?\s*=\s*["']?dev\b|production\s*=\s*["']?(?!false\b|0\b)[^\s'"]|only\s*=\s*["']?prod)/im;
+
+/** A write to an npm config file whose text (or writing command) turns devDependencies off. */
+function npmrcWriteDropsDev(wt: AnalyzedWriteTarget): boolean {
+  const base =
+    normalizePath(wt.target ?? wt.raw)
+      .split("/")
+      .at(-1) ?? "";
+  if (base !== ".npmrc" && base !== "npmrc") return false;
+  return NPMRC_DROPS_DEV.test(`${wt.content ?? ""}\n${wt.sourceCommand}`);
+}
+
 export function evaluateWriteTargets(
   targets: readonly AnalyzedWriteTarget[],
   ctx: HookEvalContext,
@@ -595,7 +387,9 @@ export function evaluateWriteTargets(
     if (wt.kind === "inline-code") {
       // Inline code counts as a write only when it calls a file-writing API (review I5).
       const code = wt.target ?? wt.raw;
-      if (!inlineCodeWrites(code)) continue;
+      const isProtected = (path: string): boolean =>
+        findProtectedLiteralMention(path, ctx.config) !== null;
+      if (!inlineCodeWrites(code, isProtected)) continue;
       const hit = findProtectedLiteralMention(code, ctx.config);
       if (hit !== null) {
         verdicts.push(
@@ -607,6 +401,39 @@ export function evaluateWriteTargets(
         );
       }
       continue;
+    }
+
+    if (npmrcWriteDropsDev(wt)) {
+      verdicts.push(
+        makeVerdict(
+          "disable-harness-prod-install",
+          ctx,
+          `Writing '${wt.raw}' makes npm and pnpm leave out devDependencies, which removes the installed '@opendesignai/harness' and disables hooks.`,
+        ),
+      );
+      continue;
+    }
+
+    if (wt.target === null && wt.pattern !== undefined) {
+      // Glob target: deny when some protected path matches the pattern.
+      const rel = repoRelativeGlob(wt.pattern, wt.cwd, wt.cwdUnknown, ctx, caseInsensitive);
+      const cls =
+        rel === null
+          ? null
+          : classifyProtectedGlob(rel, ctx.config, {
+              caseInsensitive,
+              ...(wt.recursiveRemovalOrMove ? { recursiveRemovalOrMove: true } : {}),
+            });
+      if (cls !== null && cls.kind !== "none") {
+        verdicts.push(
+          makeVerdict(
+            "shell-write-protected",
+            ctx,
+            `Shell write target '${wt.raw}' can expand to ${cls.kind}-class protected path '${cls.pattern ?? ""}' and is denied. Name the files explicitly.`,
+          ),
+        );
+      }
+      if (cls && (!wt.cwdUnknown || isAbsolutePath(wt.pattern) || cls.kind !== "none")) continue;
     }
 
     if (wt.target === null) {

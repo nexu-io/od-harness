@@ -61,6 +61,7 @@ export function extractCommandWriteTargets(
       ...(recursiveRemovalOrMove ? { recursiveRemovalOrMove: true } : {}),
       sourceCommand: rawCommand,
       ...(arg.provenance ? { provenance: arg.provenance } : {}),
+      ...(arg.glob?.pattern != null ? { pattern: arg.glob.pattern } : {}),
     });
   };
 

@@ -7,6 +7,7 @@ interface PackageOption {
   readonly operand: string | null;
   readonly enabled: boolean;
   readonly nextIndex: number;
+  readonly known: boolean;
   readonly mightTakeValue: boolean;
 }
 
@@ -25,7 +26,37 @@ const FILTER_FLAGS: Readonly<Record<string, readonly string[]>> = {
 };
 
 const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = {
-  npm: ["--loglevel", "--registry", "--userconfig", "--globalconfig", "--cache", "--script-shell"],
+  npm: [
+    "--before",
+    "--enjoy-by",
+    "--message",
+    "-m",
+    "--package",
+    "--call",
+    "-c",
+    "-L",
+    "--only",
+    "--depth",
+    "--fetch-retries",
+    "--fetch-timeout",
+    "--install-strategy",
+    "--logs-dir",
+    "--scope",
+    "--proxy",
+    "--https-proxy",
+    "--loglevel",
+    "--registry",
+    "--userconfig",
+    "--globalconfig",
+    "--cache",
+    "--script-shell",
+    "--location",
+    "--omit",
+    "--include",
+    "--tag",
+    "--otp",
+    "--access",
+  ],
   pnpm: [
     "--reporter",
     "--loglevel",
@@ -38,6 +69,14 @@ const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = {
     "--changed-files-ignore-pattern",
     "--resume-from",
     "--workspace-concurrency",
+    "--state-dir",
+    "--registry",
+    "--env-file",
+    "--npmrc-auth-file",
+    "--workspace-packages",
+    "--https-proxy",
+    "--http-proxy",
+    "--no-proxy",
   ],
   yarn: ["--mode", "--config"],
   bun: ["--config", "-c", "--env-file"],
@@ -78,13 +117,22 @@ export function readPackageOption(
   if (!value?.startsWith("-") || value === "--") return null;
   const equals = value.indexOf("=");
   const attached = manager === "pnpm" && /^-[CF]./.test(value);
-  const flag = attached ? value.slice(0, 2) : equals < 0 ? value : value.slice(0, equals);
+  const spelling = attached ? value.slice(0, 2) : equals < 0 ? value : value.slice(0, equals);
+  const flag =
+    manager === "npm" && /^--on(?:l|ly)?$/.test(spelling)
+      ? "--only"
+      : manager === "npm" && spelling.startsWith("--prod") && "--production".startsWith(spelling)
+        ? "--production"
+        : spelling;
   const directory = DIRECTORY_FLAGS[manager]?.includes(flag) ?? false;
   const filter = FILTER_FLAGS[manager]?.includes(flag) ?? false;
+  const isSwitch = SWITCHES.has(flag) || (manager === "npm" && flag === "--json");
   const following = args[index + 1]?.value;
+  const booleanValue = manager === "npm" && (following === "true" || following === "false");
   const colorValue =
     manager === "npm" && flag === "--color" && following != null && NPM_COLOR_VALUES.has(following);
-  const takesValue = directory || filter || VALUE_FLAGS[manager]?.includes(flag) || colorValue;
+  const takesValue =
+    directory || filter || VALUE_FLAGS[manager]?.includes(flag) || colorValue || booleanValue;
   const offset = attached && equals !== 2 ? 2 : equals < 0 ? null : equals + 1;
   const operand =
     offset === null
@@ -99,7 +147,7 @@ export function readPackageOption(
     operand,
     enabled: operand !== "false",
     nextIndex: index + (offset === null && takesValue ? 2 : 1),
-    mightTakeValue:
-      offset === null && !takesValue && !SWITCHES.has(flag) && !flag.startsWith("--no-"),
+    known: directory || filter || isSwitch || (VALUE_FLAGS[manager]?.includes(flag) ?? false),
+    mightTakeValue: offset === null && !takesValue && !isSwitch && !flag.startsWith("--no-"),
   };
 }

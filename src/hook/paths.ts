@@ -58,7 +58,7 @@ export const G_CLASS_PATTERNS: readonly string[] = [
 ];
 
 /** Parent directories whose recursive removal/move would destroy D-class files. */
-const D_CLASS_ANCESTOR_DIRS: readonly string[] = [
+export const D_CLASS_ANCESTOR_DIRS: readonly string[] = [
   ".git",
   ".harness",
   ".codex",

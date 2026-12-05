@@ -1,4 +1,5 @@
 // Package-runner wrappers: npx, bunx, uvx, uv run, corepack, pnpm, npm and yarn (Plan 2.1.6).
+import { resolvePackageManagerCommand } from "../rules/pm-commands.ts";
 import { isLongOption } from "./options.ts";
 import { readPackageOption } from "./package-options.ts";
 import type { ResolvedArg, WrapperCollector, WrapperStep } from "./types.ts";
@@ -211,8 +212,8 @@ export function isImplicitPackageCommand(manager: string, command: string): bool
   );
 }
 
-function leadingPackageOptions(manager: string, rest: readonly ResolvedArg[]) {
-  let nextIndex = 0;
+function leadingPackageOptions(manager: string, rest: readonly ResolvedArg[], start = 0) {
+  let nextIndex = start;
   let cwdOverride: string | undefined;
   for (
     let option = readPackageOption(manager, rest, nextIndex);
@@ -313,11 +314,22 @@ export function consumePnpm(
   rest: readonly ResolvedArg[],
   sink: WrapperCollector,
 ): WrapperStep | null {
-  const { nextIndex: k, cwdOverride } = leadingPackageOptions("pnpm", rest);
+  const { nextIndex, cwdOverride } = leadingPackageOptions("pnpm", rest);
   const withCwd = cwdOverride ? { cwdOverride } : {};
-  const sub = rest[k]?.value;
+  let k = nextIndex;
+  let sub = rest[k]?.value;
   if (sub === null || sub === undefined) return null;
-  if (sub === "exec" || sub === "dlx" || sub === "x") {
+  // `pnpm recursive exec ...` (also `pnpm m`, `pnpm multi`) runs the next command in every project.
+  if (resolvePackageManagerCommand("pnpm", sub) === "recursive") {
+    k = leadingPackageOptions("pnpm", rest, k + 1).nextIndex;
+    sub = rest[k]?.value;
+    if (sub === null || sub === undefined) return null;
+  }
+  const command = resolvePackageManagerCommand("pnpm", sub);
+  if (command === "clean" && requestsPackageHelp("pnpm", rest)) {
+    return { nextIndex: rest.length, queryOnly: true };
+  }
+  if (command === "exec" || command === "dlx") {
     return { nextIndex: consumePnpmExec(rest, k + 1, sink), ...withCwd };
   }
   if (isImplicitPackageCommand("pnpm", sub)) {
@@ -329,13 +341,42 @@ export function consumePnpm(
   return null;
 }
 
+const NPM_HELP = new Set(["--help", "--usage", "-h", "-H", "-?"]);
+
+const PNPM_HELP = new Set(["--help", "-h"]);
+
+function requestsPackageHelp(manager: "npm" | "pnpm", args: readonly ResolvedArg[]): boolean {
+  const flags = manager === "npm" ? NPM_HELP : PNPM_HELP;
+  if (!args.some((arg) => flags.has(arg.value ?? ""))) return false;
+  let help = false;
+  for (let index = 0; index < args.length;) {
+    const value = args[index]?.value;
+    if (value == null) return false;
+    if (value === "--") break;
+    const option = readPackageOption(manager, args, index);
+    if (!option) {
+      index++;
+      continue;
+    }
+    index = option.nextIndex;
+    if (flags.has(option.flag)) help = flags.has(value) && option.enabled;
+    else if (!option.known) help = false;
+    if (!help && option.mightTakeValue && flags.has(args[index]?.value ?? "")) index++;
+  }
+  return help;
+}
+
 export function consumeNpm(
   rest: readonly ResolvedArg[],
   sink: WrapperCollector,
 ): WrapperStep | null {
   const { nextIndex: k } = leadingPackageOptions("npm", rest);
   const sub = rest[k]?.value;
-  if (sub !== "exec" && sub !== "x") return null;
+  if (requestsPackageHelp("npm", rest)) {
+    return { nextIndex: rest.length, queryOnly: true };
+  }
+  // npm resolves abbreviations and aliases (`npm exe`, `npm x`) before running the command.
+  if (!sub || resolvePackageManagerCommand("npm", sub) !== "exec") return null;
   let next = k + 1;
   while (next < rest.length) {
     const v = rest[next]?.value;
