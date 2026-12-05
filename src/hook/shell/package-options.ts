@@ -7,6 +7,7 @@ interface PackageOption {
   readonly operand: string | null;
   readonly enabled: boolean;
   readonly nextIndex: number;
+  readonly known: boolean;
   readonly mightTakeValue: boolean;
 }
 
@@ -145,6 +146,8 @@ export function readPackageOption(
     operand,
     enabled: operand !== "false",
     nextIndex: index + (offset === null && takesValue ? 2 : 1),
+    known:
+      directory || filter || SWITCHES.has(flag) || (VALUE_FLAGS[manager]?.includes(flag) ?? false),
     mightTakeValue:
       offset === null && !takesValue && !SWITCHES.has(flag) && !flag.startsWith("--no-"),
   };

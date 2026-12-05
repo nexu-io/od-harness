@@ -197,6 +197,9 @@ const cases: readonly (readonly [string, string, "allow" | "deny" | "destructive
   ["GNU xargs attached limit", "xargs -l2 git status", "allow"],
   ["help with a package name", "npm rm left-pad --help", "allow"],
   ["disabled usage flag", "npm publish --help false", "deny"],
+  ["leading cleanup help", "pnpm --help clean", "allow"],
+  ["cleanup operand after separator", "pnpm clean -- --help", "destructive"],
+  ["help with registry options", "npm rm --help --offline", "allow"],
   ["cleanup help", "pnpm clean --help", "allow"],
   ["help as an operand", "npm publish -- --help", "deny"],
   [

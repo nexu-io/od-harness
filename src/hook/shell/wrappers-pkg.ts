@@ -326,12 +326,9 @@ export function consumePnpm(
     if (sub === null || sub === undefined) return null;
   }
   const command = resolvePackageManagerCommand("pnpm", sub);
-  if (
-    command === "clean" &&
-    k + 2 === rest.length &&
-    ["--help", "-h"].includes(rest[k + 1]?.value ?? "")
-  )
+  if (command === "clean" && requestsPackageHelp("pnpm", rest)) {
     return { nextIndex: rest.length, queryOnly: true };
+  }
   if (command === "exec" || command === "dlx") {
     return { nextIndex: consumePnpmExec(rest, k + 1, sink), ...withCwd };
   }
@@ -346,21 +343,25 @@ export function consumePnpm(
 
 const NPM_HELP = new Set(["--help", "--usage", "-h", "-H", "-?"]);
 
-function npmRequestsHelp(args: readonly ResolvedArg[]): boolean {
-  if (!args.some((arg) => NPM_HELP.has(arg.value ?? ""))) return false;
+const PNPM_HELP = new Set(["--help", "-h"]);
+
+function requestsPackageHelp(manager: "npm" | "pnpm", args: readonly ResolvedArg[]): boolean {
+  const flags = manager === "npm" ? NPM_HELP : PNPM_HELP;
+  if (!args.some((arg) => flags.has(arg.value ?? ""))) return false;
   let help = false;
   for (let index = 0; index < args.length;) {
     const value = args[index]?.value;
     if (value == null) return false;
     if (value === "--") break;
-    const option = readPackageOption("npm", args, index);
+    const option = readPackageOption(manager, args, index);
     if (!option) {
       index++;
       continue;
     }
     index = option.nextIndex;
-    help = NPM_HELP.has(value) && option.enabled;
-    if (!help && option.mightTakeValue && NPM_HELP.has(args[index]?.value ?? "")) index++;
+    if (flags.has(option.flag)) help = flags.has(value) && option.enabled;
+    else if (!option.known) help = false;
+    if (!help && option.mightTakeValue && flags.has(args[index]?.value ?? "")) index++;
   }
   return help;
 }
@@ -371,7 +372,7 @@ export function consumeNpm(
 ): WrapperStep | null {
   const { nextIndex: k } = leadingPackageOptions("npm", rest);
   const sub = rest[k]?.value;
-  if (npmRequestsHelp(rest)) {
+  if (requestsPackageHelp("npm", rest)) {
     return { nextIndex: rest.length, queryOnly: true };
   }
   // npm resolves abbreviations and aliases (`npm exe`, `npm x`) before running the command.
