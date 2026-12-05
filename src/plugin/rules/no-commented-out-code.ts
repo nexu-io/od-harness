@@ -9,7 +9,8 @@ const TOOL_MARKERS = [
   /^(?:prettier-ignore|biome-ignore|oxfmt-ignore|dprint-ignore|@format\b)/,
   /^(?:(?:istanbul|c8|v8) ignore|@(?:vitest|jest)-environment)/,
   /^(?:[#@]__(?:PURE|NO_SIDE_EFFECTS)__|@vite-ignore|webpack[A-Z]|@jsx|@refresh)/,
-  /^(?:@license|@preserve|sourceMappingURL|@internal\b$|#?(?:end)?region\b)/,
+  /^(?:@license|@preserve|sourceMappingURL|@internal\b$)/,
+  /^(?:#(?:end)?region\b|(?:end)?region$)/,
   /^(?:fail-open|knip-ignore|fallow-ignore|jscpd:|harness-|cspell:)/,
   /^(?:html|css|sql|gql|graphql|glsl|svg)$/,
 ];
@@ -43,6 +44,7 @@ function isToolMarker(value: string): boolean {
 
 function ownCommentLines(comments: readonly Comment[], lines: readonly string[]): Set<number> {
   const boundaries = new Map<number, { end: number; outside: string }>();
+  const own = new Set<number>();
 
   function cover(line: number, from: number, to: number): void {
     const previous = boundaries.get(line);
@@ -57,10 +59,15 @@ function ownCommentLines(comments: readonly Comment[], lines: readonly string[])
     } else {
       cover(start.line, start.column, lines[start.line - 1]?.length ?? 0);
       cover(end.line, 0, end.column);
+      if (
+        lines[start.line - 1]?.slice(0, start.column).trim() === "{" &&
+        lines[end.line - 1]?.slice(end.column).trim() === "}"
+      ) {
+        own.add(start.line);
+      }
     }
   }
 
-  const own = new Set<number>();
   for (const [line, { end, outside }] of boundaries) {
     const before = outside.trim();
     const after = lines[line - 1]?.slice(end).trim() ?? "";
@@ -69,17 +76,22 @@ function ownCommentLines(comments: readonly Comment[], lines: readonly string[])
   return own;
 }
 
-function isStrongExpression(expression: Expression, hasSemicolon: boolean): boolean {
+function isStrongExpression(
+  expression: Expression,
+  hasSemicolon: boolean,
+  hasJsxCode: boolean,
+): boolean {
   switch (expression.type) {
     case "ChainExpression":
-      return isStrongExpression(expression.expression, hasSemicolon);
+      return isStrongExpression(expression.expression, hasSemicolon, hasJsxCode);
     case "AwaitExpression":
     case "NewExpression":
     case "UpdateExpression":
     case "ArrowFunctionExpression":
+      return true;
     case "JSXElement":
     case "JSXFragment":
-      return true;
+      return hasJsxCode;
     case "CallExpression":
       return (
         expression.callee.type !== "Identifier" ||
@@ -96,15 +108,19 @@ function isStrongExpression(expression: Expression, hasSemicolon: boolean): bool
   }
 }
 
-function isStrongStatement(statement: Statement, hasSemicolon: boolean): boolean {
+function isStrongStatement(
+  statement: Statement,
+  hasSemicolon: boolean,
+  hasJsxCode: boolean,
+): boolean {
   switch (statement.type) {
     case "ReturnStatement":
     case "ThrowStatement":
       return hasSemicolon || !!(statement.argument && statement.argument.type !== "Identifier");
     case "ExpressionStatement":
-      return isStrongExpression(statement.expression, hasSemicolon);
+      return isStrongExpression(statement.expression, hasSemicolon, hasJsxCode);
     case "BlockStatement":
-      return statement.body.some((child) => isStrongStatement(child, hasSemicolon));
+      return statement.body.some((child) => isStrongStatement(child, hasSemicolon, hasJsxCode));
     default:
       return STRONG_STATEMENTS.has(statement.type);
   }
@@ -115,14 +131,19 @@ function parseBody(code: string): Program["body"] {
     const result = parseSync("comment.tsx", code);
     return result.errors.length === 0 ? result.program.body : [];
   } catch {
+    // fail-open: A parser failure leaves this comment inconclusive, so linting can continue.
     return [];
   }
 }
 
-function hasStrongStatement(body: readonly Statement[], hasSemicolon: boolean): boolean {
+function hasStrongStatement(
+  body: readonly Statement[],
+  hasSemicolon: boolean,
+  hasJsxCode: boolean,
+): boolean {
   return (
     body.every((statement) => statement.type !== "EmptyStatement") &&
-    body.some((statement) => isStrongStatement(statement, hasSemicolon))
+    body.some((statement) => isStrongStatement(statement, hasSemicolon, hasJsxCode))
   );
 }
 
@@ -131,16 +152,8 @@ function isCode(text: string): boolean {
   if (isToolMarker(text) || /^https?:\/\//.test(text)) return false;
 
   const hasSemicolon = /;\s*(?:\n|$)/.test(text);
-  const body = parseBody(text);
-  const first = body[0];
-  if (
-    body.length === 1 &&
-    first?.type === "ExpressionStatement" &&
-    (first.expression.type === "JSXElement" || first.expression.type === "JSXFragment")
-  ) {
-    return JSX_CODE.test(text);
-  }
-  if (hasStrongStatement(body, hasSemicolon)) return true;
+  const hasJsxCode = JSX_CODE.test(text);
+  if (hasStrongStatement(parseBody(text), hasSemicolon, hasJsxCode)) return true;
 
   const functionBody = parseBody(`async function wrapped() {\n${text}\n}`);
   const fn = functionBody[0];
@@ -148,7 +161,7 @@ function isCode(text: string): boolean {
     fn?.type === "FunctionDeclaration" &&
     functionBody.length === 1 &&
     fn.body &&
-    hasStrongStatement(fn.body.body, hasSemicolon)
+    hasStrongStatement(fn.body.body, hasSemicolon, hasJsxCode)
   ) {
     return true;
   }
@@ -167,7 +180,7 @@ function isCode(text: string): boolean {
     return true;
   }
 
-  if (!JSX_CODE.test(text)) return false;
+  if (!hasJsxCode) return false;
   const jsxBody = parseBody(`<>\n${text}\n</>`);
   const jsx = jsxBody[0];
   if (
