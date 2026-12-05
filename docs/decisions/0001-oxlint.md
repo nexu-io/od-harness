@@ -49,11 +49,37 @@ Benefits:
 
 Costs and follow-ups:
 
-- **Upgrade risk**: the JS plugin API is not covered by semver and the bulk suppression flags are undocumented. Before an Oxlint upgrade merges, two checks must agree completely: (1) the rule cases, including the 13 cases from the linter evaluation (in the `no-locale-branch`, `no-raw-storage` and `no-shell-imports-product` cases), under ESLint's RuleTester and through the Oxlint CLI (`test/oxlint-conformance.test.ts`); (2) the hit comparison on real code: ESLint and Oxlint must report the same lines for `od/no-locale-branch`, `od/no-raw-storage` and `od/no-shell-imports-product` (`node scripts/hit-compare.ts <snapshot-dir>...` on opengame and openmotion checkouts; at the measured commits 399 / 129 / 65 and 73 / 119 / 15 hits).
+- **Upgrade risk.** The JS plugin API is outside semver and the bulk suppression flags are undocumented. Before an Oxlint upgrade merges, Oxlint must match ESLint's RuleTester on every rule case (`test/oxlint-conformance.test.ts`). The two linters must also match on the file-and-line multiset of hits for every exported `od/*` rule on opengame and openmotion.
 - **Noise when a baseline is exceeded**: once a file × rule count is exceeded, the whole group is reported (in the evaluation: one new hit, 68 lines). Hooks and local verification must filter by changed lines before showing results to an agent.
 - **Unused disable directives** are not accepted into the ESLint baseline (opengame 39, openmotion 38); check the same for Oxlint and clean them up in the adoption change if needed.
 - **Baselines are keyed by file path**: moving a file resurfaces its debt, so a `baseline move` command is needed before directories move.
 - **`exhaustive-deps` is Oxlint's own implementation**, so counts change (opengame: ESLint 152, Oxlint 165); the differences were not reviewed one by one.
+
+### Upgrade risk: full rule comparison
+
+Run `pnpm build`, then `node scripts/hit-compare.ts <opengame-snapshot> <openmotion-snapshot>`. Oxlint loads the built plugin through the published `base`, `platform-boundary` and `product` presets. ESLint uses the source plugin and typescript-eslint and takes its rule settings, options and file overrides from the same configuration resolved by `oxlint --print-config`. The consumer configuration supplies the shell and product paths and the storage wrapper exemption. Each rule appears once in the report, with every preset that enables it.
+
+Both linters use the trial's archived TypeScript file list, which excludes `*.test.*`, declaration files and the studio i18n directory. The base preset's CJK exemptions still apply to any selected spec files, test helpers and fixtures.
+
+ESLint 10.16.0 and Oxlint 1.96.0 matched on all 12 rules in both snapshots:
+
+- opengame `85b8351bc97ebb25d78482fc8667654675957cb5` (1,743 files)
+- openmotion `69f15883f73694b7506282e4662cc071b6923b45` (1,857 files)
+
+| Rule                          | Enabling presets               | opengame ESLint / Oxlint | openmotion ESLint / Oxlint |
+| ----------------------------- | ------------------------------ | -----------------------: | -------------------------: |
+| `od/no-api-path-literal`      | `base`                         |                329 / 329 |                  405 / 405 |
+| `od/no-cjk-literal`           | `base`                         |              1538 / 1538 |                1720 / 1720 |
+| `od/no-constant-flag`         | `base`                         |                    1 / 1 |                      2 / 2 |
+| `od/no-error-message-match`   | `base`                         |                367 / 367 |                    20 / 20 |
+| `od/no-locale-branch`         | `base`                         |                  51 / 51 |                    71 / 71 |
+| `od/no-process-env`           | `base`                         |                141 / 141 |                    57 / 57 |
+| `od/no-product-literal`       | `platform-boundary`, `product` |                    9 / 9 |                      0 / 0 |
+| `od/no-raw-fetch`             | `base`                         |                  92 / 92 |                    51 / 51 |
+| `od/no-raw-storage`           | `base`                         |                111 / 111 |                  119 / 119 |
+| `od/no-shell-imports-product` | `platform-boundary`            |                  49 / 49 |                    15 / 15 |
+| `od/no-swallowed-catch`       | `base`                         |              1179 / 1179 |                1062 / 1062 |
+| `od/no-window-bus`            | `base`                         |                  66 / 66 |                    54 / 54 |
 
 ## Review triggers (any one of them reopens running the rules with ESLint)
 
