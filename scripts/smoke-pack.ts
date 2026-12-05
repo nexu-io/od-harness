@@ -1,5 +1,7 @@
 // Pack the package, install the tarball into fresh npm and pnpm projects, extend the presets and
-// check that Oxlint reports od rules and that the od-harness CLI works. Run: pnpm smoke [--keep]
+// check that Oxlint reports od rules and that the od-harness CLI works: size, ratchet, clones,
+// unused and baseline move, and the gates of gates.yml with clones and unused turned on.
+// Run: pnpm smoke [--keep]
 // Needs network access (the consumer installs oxlint and the eslint-comments plugin).
 import { spawnSync } from "node:child_process";
 import {
@@ -50,8 +52,8 @@ function must(cmd: string, args: string[], cwd: string): string {
   return result.stdout;
 }
 
-// The "Run gates" step of gates.yml with lint, size and ratchet on and no extra commands. When
-// this script runs under pnpm, `pnpm` is that pnpm (an exported function wins over PATH).
+// The "Run gates" step of gates.yml with every gate on and no extra commands. When this script
+// runs under pnpm, `pnpm` is that pnpm (an exported function wins over PATH).
 const GATE_SCRIPT =
   (
     parse(readFileSync(path.join(root, ".github/workflows/gates.yml"), "utf8")) as {
@@ -62,6 +64,7 @@ const GATE_SCRIPT =
 function runGates(
   cwd: string,
   manager: "npm" | "pnpm",
+  base = "HEAD",
 ): { status: number; ran: string[]; output: string } {
   const summary = path.join(cwd, "..", `gates-summary-${manager}.md`);
   const pnpmFunction = pnpm === "pnpm" ? "" : `pnpm() { "${pnpm}" "$@"; }\nexport -f pnpm\n`;
@@ -74,8 +77,10 @@ function runGates(
       HARNESS_LINT: "true",
       HARNESS_SIZE: "true",
       HARNESS_RATCHET: "true",
+      HARNESS_CLONES: "true",
+      HARNESS_UNUSED: "true",
       HARNESS_COMMANDS: "",
-      HARNESS_BASE_REF: "HEAD",
+      HARNESS_BASE_REF: base,
       GITHUB_STEP_SUMMARY: summary,
     },
   });
@@ -152,6 +157,27 @@ export function Clock() {
 `;
 const COMPILER_CODES = ["react(refs)", "react(purity)"];
 
+// A function large enough for jscpd (12 lines, 80 tokens), reached from the knip entry main.ts.
+const mathSource = (name: string): string => `export function ${name}(input: number[]): number {
+  let total = 0;
+  for (const value of input) {
+    if (value > 10) {
+      total += value * 2;
+    } else if (value < 0) {
+      total -= Math.abs(value) + 1;
+    } else {
+      total += value;
+    }
+  }
+  const scaled = total * 3 + input.length;
+  const shifted = scaled - Math.floor(scaled / 7);
+  return shifted > 100 ? shifted - 100 : shifted;
+}
+`;
+const MAIN_SOURCE = `import { score } from "./motion/math";
+console.log(score([1, 2, 3]));
+`;
+
 for (const manager of ["npm", "pnpm"] as const) {
   console.log(`\n== consumer: ${manager}`);
   const app = path.join(work, `app-${manager}`);
@@ -189,6 +215,13 @@ for (const manager of ["npm", "pnpm"] as const) {
     ),
   );
   writeFileSync(path.join(app, "studio/src/motion/Shell.tsx"), SOURCE);
+  writeFileSync(path.join(app, "studio/src/motion/math.ts"), mathSource("score"));
+  writeFileSync(path.join(app, "studio/src/main.ts"), MAIN_SOURCE);
+  // The consumer's own knip configuration, which od-harness unused uses.
+  writeFileSync(
+    path.join(app, "knip.json"),
+    JSON.stringify({ entry: ["studio/src/main.ts"], project: ["studio/src/**/*.{ts,tsx}"] }),
+  );
   // The consumer's root config does not set reportUnusedDisableDirectives; the base preset does.
   writeFileSync(path.join(app, "studio/src/Unused.ts"), UNUSED_SOURCE);
   writeFileSync(path.join(app, "studio/src/RuleLess.ts"), RULE_LESS_SOURCE);
@@ -321,12 +354,67 @@ for (const manager of ["npm", "pnpm"] as const) {
     ratchet.stdout.trim().split("\n").pop(),
   );
 
-  // The default gates of gates.yml, run with this package manager's exec command.
+  // The five gates of gates.yml (clones and unused turned on, as a caller does), run with this
+  // package manager's exec command.
   const gates = runGates(app, manager);
   check(
-    `gates.yml default gates pass (${manager === "pnpm" ? "pnpm exec" : "npx --no-install"})`,
-    gates.status === 0 && gates.ran.length === 3,
+    `gates.yml gates pass with clones and unused on (${manager === "pnpm" ? "pnpm exec" : "npx --no-install"})`,
+    gates.status === 0 && gates.ran.length === 5,
     gates.ran.join("; ") || gates.output.slice(-500),
+  );
+
+  // od-harness clones: a copied function fails; od-harness unused: a new unused export fails.
+  writeFileSync(path.join(app, "studio/src/motion/copy.ts"), mathSource("scoreAgain"));
+  const clones = run(cli, ["clones", "--base", "HEAD"], app);
+  check(
+    "od-harness clones fails on a new duplicated fragment",
+    clones.status === 1 && clones.stderr.includes("A new duplicated fragment"),
+    `exit ${clones.status}: ${clones.stderr.split("\n")[1] ?? clones.stderr}`,
+  );
+  rmSync(path.join(app, "studio/src/motion/copy.ts"));
+  writeFileSync(
+    path.join(app, "studio/src/motion/math.ts"),
+    `${mathSource("score")}export const unusedHelper = 1;\n`,
+  );
+  const unused = run(cli, ["unused", "--base", "HEAD"], app);
+  check(
+    "od-harness unused fails on a new unused export",
+    unused.status === 1 && /studio\/src\/motion\/math\.ts:\d+ unusedHelper/.test(unused.stderr),
+    `exit ${unused.status}: ${unused.stderr.slice(0, 300)}`,
+  );
+  writeFileSync(path.join(app, "studio/src/motion/math.ts"), mathSource("score"));
+
+  // Moving a file with baselined debt: `baseline move` takes its entries along and writes nothing
+  // but the baselines, then every gate passes against the commit before the move.
+  mkdirSync(path.join(app, "studio/src/shell"), { recursive: true });
+  must("git", ["mv", "studio/src/motion/Shell.tsx", "studio/src/shell/Shell.tsx"], app);
+  writeFileSync(
+    path.join(app, "studio/src/shell/Shell.tsx"),
+    SOURCE.replace("./game/GameStudio", "../motion/game/GameStudio"),
+  );
+  const beforeMove = run(oxlint, ["studio"], app);
+  const untracked = (): string =>
+    run("git", ["ls-files", "--others", "--exclude-standard"], app).stdout;
+  const untrackedBefore = untracked();
+  const move = run(
+    cli,
+    ["baseline", "move", "studio/src/motion/Shell.tsx", "studio/src/shell/Shell.tsx"],
+    app,
+  );
+  const afterMove = run(oxlint, ["studio"], app);
+  const untrackedAfter = untracked();
+  const created = untrackedAfter !== untrackedBefore;
+  must("git", ["add", "-A"], app);
+  must("git", ["commit", "-q", "-m", "move the shell"], app);
+  const moved = runGates(app, manager, "HEAD~1");
+  check(
+    "a moved file loses its baseline until `od-harness baseline move` (which adds no file), then every gate passes",
+    beforeMove.status === 1 &&
+      move.status === 0 &&
+      !created &&
+      afterMove.status === 0 &&
+      moved.status === 0,
+    `oxlint ${beforeMove.status} → move ${move.status}${created ? ` (untracked files: ${untrackedAfter.trim()})` : ""} → oxlint ${afterMove.status} → gates ${moved.status}: ${moved.status === 0 ? moved.ran.join("; ") : moved.output.slice(-800)}`,
   );
 
   // A baseline that grows fails the ratchet.
@@ -335,7 +423,7 @@ for (const manager of ["npm", "pnpm"] as const) {
     string,
     Record<string, { count: number }>
   >;
-  const entry = baseline["studio/src/motion/Shell.tsx"]?.["od/no-raw-storage"];
+  const entry = baseline["studio/src/shell/Shell.tsx"]?.["od/no-raw-storage"];
   if (entry) entry.count++;
   writeFileSync(suppressionsFile, JSON.stringify(baseline, null, 2));
   const grown = run(cli, ["ratchet", "--base", "HEAD"], app);
@@ -344,6 +432,40 @@ for (const manager of ["npm", "pnpm"] as const) {
     entry !== undefined && grown.status === 1 && grown.stderr.includes("od/no-raw-storage grew"),
     `exit ${grown.status}`,
   );
+
+  // A new rule ID enters the baseline only with the .oxlintrc.json change that turns the rule on,
+  // judged from the effective configurations: the presets and plugins of both sides load from
+  // this node_modules.
+  must("git", ["checkout", "--", "oxlint-suppressions.json"], app);
+  const configFile = path.join(app, ".oxlintrc.json");
+  const lintConfig = JSON.parse(readFileSync(configFile, "utf8")) as {
+    rules: Record<string, unknown>;
+  };
+  const withNewRule = JSON.parse(readFileSync(suppressionsFile, "utf8")) as typeof baseline;
+  withNewRule["studio/src/shell/Shell.tsx"] = {
+    ...withNewRule["studio/src/shell/Shell.tsx"],
+    "no-console": { count: 1 },
+  };
+  writeFileSync(suppressionsFile, JSON.stringify(withNewRule, null, 2));
+  writeFileSync(configFile, JSON.stringify({ ...lintConfig, ignorePatterns: ["tmp/**"] }));
+  const unrelated = run(cli, ["ratchet", "--base", "HEAD"], app);
+  writeFileSync(
+    configFile,
+    JSON.stringify({ ...lintConfig, rules: { ...lintConfig.rules, "no-console": "error" } }),
+  );
+  const turnedOn = run(cli, ["ratchet", "--base", "HEAD"], app);
+  const effective = "compared the effective configurations (oxlint --print-config)";
+  check(
+    "a new rule ID enters the baseline only with the .oxlintrc.json change that turns it on",
+    unrelated.status === 1 &&
+      unrelated.stderr.includes(`does not turn it on (${effective})`) &&
+      turnedOn.status === 0 &&
+      turnedOn.stdout.includes(
+        `no-console: enters the baseline with 1 (allowed: .oxlintrc.json turns it on in this change (${effective})`,
+      ),
+    `unrelated config change: exit ${unrelated.status}; turning no-console on: exit ${turnedOn.status}: ${`${turnedOn.stdout}${turnedOn.stderr}`.slice(0, 400)}`,
+  );
+  must("git", ["checkout", "--", "oxlint-suppressions.json", ".oxlintrc.json"], app);
 }
 
 if (keep) console.log(`\nkept ${work}`);

@@ -32,6 +32,12 @@
       }
     },
     {
+      "files": ["src/cli/child-env.ts"],
+      "rules": {
+        "od/no-process-env": "off"
+      }
+    },
+    {
       "files": ["src/plugin/rules/no-api-path-literal.ts"],
       "rules": {
         "od/no-api-path-literal": "off"

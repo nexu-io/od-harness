@@ -1,0 +1,27 @@
+{
+  "clones": {
+    "ignore": [
+      "**/node_modules/**",
+      "**/dist/**",
+      "**/build/**",
+      "**/coverage/**",
+      "**/vendor/**",
+      "**/*.d.ts",
+      "**/*.min.js",
+      "**/*.test.*",
+      "**/*.spec.*",
+      "**/__tests__/**",
+      "**/test/**",
+      "**/tests/**",
+      "**/__fixtures__/**",
+      "**/fixtures/**",
+      "**/__mocks__/**",
+      "**/generated/**",
+      "**/__generated__/**",
+      "**/*.generated.*",
+      "**/.github/**",
+      "**/template-library/**",
+      "**/templates/**"
+    ]
+  }
+}

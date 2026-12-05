@@ -1,4 +1,5 @@
-# Reusable merge gate. Callers make `harness-gates` their single required check:
+# Reusable merge gate. Callers make its check `harness-gates / harness-gates` (the caller's job,
+# then this job) their single required check:
 #
 #   jobs:
 #     harness-gates:
@@ -8,11 +9,15 @@
 #
 # The job checks out the caller with full history, picks the package manager from the lockfile
 # (pnpm-lock.yaml → pnpm, package-lock.json → npm ci), sets up Node from .node-version, installs,
-# then runs the gates: `oxlint --deny-warnings`, `od-harness size` and
-# `od-harness ratchet --base "$HARNESS_BASE_REF"` (through `pnpm exec` or `npx --no-install`),
-# followed by the `commands` lines in order. Every command runs even if an earlier one failed, so
-# one CI round shows all failures; the job fails if any command failed. Turning a gate off
-# (`lint: false`, ...) is a change to the caller's workflow, which the owner reviews.
+# then runs the gates: by default `oxlint --deny-warnings`, `od-harness size` and, against the base
+# commit, `od-harness ratchet --base "$HARNESS_BASE_REF"`. `od-harness clones` (new duplicated
+# code) and `od-harness unused` (new unused files, exports and dependencies) run, with the same
+# `--base`, only when the caller sets `clones: true` and `unused: true`: they are off by default
+# in v1, and a caller turns them on in the change that upgrades the harness to a version that has
+# them. Gates run through `pnpm exec` or `npx --no-install`, followed by the `commands` lines in
+# order. Every command runs even if an earlier one failed, so one CI round shows all failures; the
+# job fails if any command failed. Turning a gate off (`lint: false`, ...) or on is a change to the
+# caller's workflow, which the owner reviews.
 #
 # Commands see HARNESS_BASE_REF: the PR base commit, the merge-queue base, or the previous commit
 # of a push (HEAD when none exists, e.g. a new branch or workflow_dispatch).
@@ -33,6 +38,14 @@ on:
         description: Run `od-harness ratchet --base "$HARNESS_BASE_REF"` (baselines may only shrink).
         type: boolean
         default: true
+      clones:
+        description: Run `od-harness clones --base "$HARNESS_BASE_REF"` (no new duplicated code, jscpd). Off by default in v1; the caller turns it on.
+        type: boolean
+        default: false
+      unused:
+        description: Run `od-harness unused --base "$HARNESS_BASE_REF"` (no new unused files, exports or dependencies, knip). Off by default in v1; the caller turns it on.
+        type: boolean
+        default: false
       commands:
         description: Extra commands to run after the gates, one per line, in order (bash; blank lines and lines starting with # are skipped).
         type: string
@@ -46,7 +59,7 @@ on:
         type: string
         default: ".node-version"
       fetch-depth:
-        description: Commits to fetch; 0 (all) lets `od-harness ratchet` read the base commit.
+        description: Commits to fetch; 0 (all) lets ratchet, clones and unused read the base commit.
         type: number
         default: 0
       timeout-minutes:
@@ -133,7 +146,7 @@ jobs:
             base="$PUSH_BEFORE"
           fi
           echo "HARNESS_BASE_REF=${base:-HEAD}" >> "$GITHUB_ENV"
-          echo "Base ref for ratchet checks: ${base:-HEAD}"
+          echo "Base ref for ratchet, clones and unused: ${base:-HEAD}"
 
       - name: Run gates
         env:
@@ -141,6 +154,8 @@ jobs:
           HARNESS_LINT: ${{ inputs.lint }}
           HARNESS_SIZE: ${{ inputs.size }}
           HARNESS_RATCHET: ${{ inputs.ratchet }}
+          HARNESS_CLONES: ${{ inputs.clones }}
+          HARNESS_UNUSED: ${{ inputs.unused }}
           HARNESS_COMMANDS: ${{ inputs.commands }}
         run: |
           if [ "$MANAGER" = pnpm ]; then run_bin="pnpm exec"; else run_bin="npx --no-install"; fi
@@ -150,6 +165,12 @@ jobs:
           if [ "$HARNESS_RATCHET" = true ]; then
             commands+=("$run_bin od-harness ratchet --base \"\$HARNESS_BASE_REF\"")
           fi
+          if [ "$HARNESS_CLONES" = true ]; then
+            commands+=("$run_bin od-harness clones --base \"\$HARNESS_BASE_REF\"")
+          fi
+          if [ "$HARNESS_UNUSED" = true ]; then
+            commands+=("$run_bin od-harness unused --base \"\$HARNESS_BASE_REF\"")
+          fi
           while IFS= read -r command || [ -n "$command" ]; do
             trimmed="${command#"${command%%[![:space:]]*}"}"
             if [ -n "$trimmed" ] && [ "${trimmed:0:1}" != "#" ]; then
@@ -157,7 +178,7 @@ jobs:
             fi
           done <<< "$HARNESS_COMMANDS"
           if [ ${#commands[@]} -eq 0 ]; then
-            echo "::error title=harness-gates::Nothing to run: lint, size and ratchet are off and commands is empty."
+            echo "::error title=harness-gates::Nothing to run: every gate is off and commands is empty."
             exit 1
           fi
           failed=()

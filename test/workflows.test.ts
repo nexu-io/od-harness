@@ -45,9 +45,13 @@ describe("gates.yml", () => {
     expect(inputs["fetch-depth"]?.default).toBe(0);
   });
 
-  it("runs lint, size and ratchet by default; commands are optional extras", () => {
+  it("runs lint, size and ratchet by default, clones and unused only when turned on; commands are optional extras", () => {
     for (const gate of ["lint", "size", "ratchet"]) {
       expect(inputs[gate], gate).toMatchObject({ type: "boolean", default: true });
+    }
+    // Off in v1: callers turn them on when they upgrade; on by default is for v2.
+    for (const gate of ["clones", "unused"]) {
+      expect(inputs[gate], gate).toMatchObject({ type: "boolean", default: false });
     }
     expect(inputs.commands).toMatchObject({ type: "string", default: "" });
     expect(inputs.commands?.required).not.toBe(true);
@@ -113,6 +117,8 @@ export -f stub pnpm npx
         HARNESS_LINT: "true",
         HARNESS_SIZE: "true",
         HARNESS_RATCHET: "true",
+        HARNESS_CLONES: "true",
+        HARNESS_UNUSED: "true",
         HARNESS_COMMANDS: "",
         ...env,
       },
@@ -124,27 +130,37 @@ export -f stub pnpm npx
     };
   }
 
-  it("runs the three gates through pnpm exec, then the extra commands", () => {
+  it("runs the five gates through pnpm exec, then the extra commands", () => {
     const result = runGates({ HARNESS_COMMANDS: "# comment\n\n  pnpm test\n" });
     expect(result.status).toBe(0);
     expect(result.log).toEqual([
       "pnpm exec oxlint --deny-warnings",
       "pnpm exec od-harness size",
       "pnpm exec od-harness ratchet --base abc123",
+      "pnpm exec od-harness clones --base abc123",
+      "pnpm exec od-harness unused --base abc123",
       "pnpm test",
     ]);
     expect(result.summary).toContain("All commands passed.");
   });
 
   it("uses npx --no-install for npm and skips gates that are turned off", () => {
-    const result = runGates({ MANAGER: "npm", HARNESS_LINT: "false", HARNESS_SIZE: "false" });
-    expect(result.log).toEqual(["npx --no-install od-harness ratchet --base abc123"]);
+    const result = runGates({
+      MANAGER: "npm",
+      HARNESS_LINT: "false",
+      HARNESS_SIZE: "false",
+      HARNESS_CLONES: "false",
+    });
+    expect(result.log).toEqual([
+      "npx --no-install od-harness ratchet --base abc123",
+      "npx --no-install od-harness unused --base abc123",
+    ]);
   });
 
   it("keeps going after a failure and fails the job, listing every failed command", () => {
     const result = runGates({ FAIL: "size", HARNESS_COMMANDS: "pnpm test" });
     expect(result.status).not.toBe(0);
-    expect(result.log).toHaveLength(4);
+    expect(result.log).toHaveLength(6);
     expect(result.summary).toContain("- `pnpm exec od-harness size`");
     expect(result.summary).not.toContain("ratchet");
   });
@@ -154,6 +170,8 @@ export -f stub pnpm npx
       HARNESS_LINT: "false",
       HARNESS_SIZE: "false",
       HARNESS_RATCHET: "false",
+      HARNESS_CLONES: "false",
+      HARNESS_UNUSED: "false",
     });
     expect(result.status).not.toBe(0);
     expect(result.log).toEqual([]);
@@ -167,8 +185,12 @@ describe("ci.yml", () => {
     };
     const gate = ci.jobs["harness-gates"];
     expect(gate?.uses).toBe("./.github/workflows/gates.yml");
-    expect(gate?.with).toMatchObject({ size: false, ratchet: false });
+    expect(gate?.with).toMatchObject({ size: false, ratchet: false, clones: false, unused: false });
     expect(gate?.with.commands).toContain("pnpm check");
-    expect(gate?.with.commands).toContain("ratchet --base");
+    for (const command of ["ratchet", "clones", "unused"]) {
+      expect(gate?.with.commands).toContain(
+        `node dist/cli.mjs ${command} --base "$HARNESS_BASE_REF"`,
+      );
+    }
   });
 });

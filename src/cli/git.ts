@@ -4,13 +4,78 @@ export class UsageError extends Error {
   override name = "UsageError";
 }
 
+/** A check could not run (a tool failed or printed no report): exit code 2, without usage text. */
+export class EnvironmentError extends Error {
+  override name = "EnvironmentError";
+}
+
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
 }
 
-/** Tracked files plus untracked files that are not ignored, repo-relative with forward slashes. */
-export function listFiles(cwd: string): string[] {
-  return git(cwd, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+/**
+ * Tracked files plus untracked files that are not ignored, relative to `cwd` with forward
+ * slashes, limited to `pathspecs` when given.
+ */
+export function listFiles(cwd: string, pathspecs: string[] = []): string[] {
+  return git(cwd, [
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "--",
+    ...pathspecs,
+  ])
+    .split("\0")
+    .filter(Boolean);
+}
+
+/**
+ * Paths, relative to the repository root, that the working tree adds, changes, deletes or moves
+ * relative to `commit` anywhere in the repository (a move counts under both paths), plus untracked
+ * files that are not ignored.
+ */
+export function changedPaths(cwd: string, commit: string): string[] {
+  const top = git(cwd, ["rev-parse", "--show-toplevel"]).trim();
+  const diff = git(top, ["diff", "--name-only", "-z", "--no-renames", commit, "--"]);
+  const untracked = git(top, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  return `${diff}\0${untracked}`.split("\0").filter(Boolean);
+}
+
+/**
+ * Paths, relative to `cwd`, that the working tree adds, changes, deletes or moves relative to
+ * `commit` (a move counts under both paths), plus untracked files that are not ignored.
+ */
+export function changedFiles(cwd: string, commit: string): string[] {
+  const diff = git(cwd, [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--name-only",
+    "-z",
+    "--no-renames",
+    "--relative",
+    commit,
+    "--",
+  ]);
+  const untracked = git(cwd, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  return `${diff}\0${untracked}`.split("\0").filter(Boolean);
+}
+
+/**
+ * Tracked files that ignore rules exclude, relative to `cwd`, limited to `pathspecs`: the rules
+ * of .gitignore files, .git/info/exclude and core.excludesFile, or with `perDirectory` only those
+ * of the files with that name in each directory (for example `.ignore`).
+ */
+export function ignoredTrackedFiles(
+  cwd: string,
+  pathspecs: string[],
+  perDirectory?: string,
+): string[] {
+  const exclude =
+    perDirectory === undefined ? "--exclude-standard" : `--exclude-per-directory=${perDirectory}`;
+  return git(cwd, ["ls-files", "-z", "--cached", "--ignored", exclude, "--", ...pathspecs])
     .split("\0")
     .filter(Boolean);
 }
@@ -50,4 +115,173 @@ export function listFilesAt(cwd: string, commit: string): Set<string> {
   return new Set(
     git(cwd, ["ls-tree", "-r", "--name-only", "-z", commit]).split("\0").filter(Boolean),
   );
+}
+
+/** Renames git reports between `commit` and the working tree with `findRenames`, new → old path. */
+function renamePairs(cwd: string, commit: string, findRenames: string[]): Map<string, string> {
+  const fields = git(cwd, [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--name-status",
+    "-z",
+    ...findRenames,
+    "--relative",
+    commit,
+    "--",
+  ]).split("\0");
+  const renames = new Map<string, string>();
+  for (let i = 0; i < fields.length;) {
+    const status = fields[i++] ?? "";
+    if (status === "") break;
+    if (status.startsWith("R") || status.startsWith("C")) {
+      const from = fields[i++] ?? "";
+      const to = fields[i++] ?? "";
+      if (status.startsWith("R")) renames.set(to, from);
+    } else {
+      i++;
+    }
+  }
+  return renames;
+}
+
+/**
+ * Files git sees as renamed between `commit` and the working tree (tracked and staged files;
+ * untracked files are not compared), as new path → old path relative to `cwd`.
+ */
+export function renamesSince(cwd: string, commit: string): Map<string, string> {
+  return renamePairs(cwd, commit, ["--find-renames"]);
+}
+
+/**
+ * The similarity (percent of content) at which `ratchet` and `baseline move` see a rename, so that
+ * baseline entries follow the file. Below git's default of 50%, so a move that was also heavily
+ * edited still counts; an unrelated file stays far below it.
+ */
+export const MOVE_SIMILARITY = 30;
+
+/**
+ * The renames baseline entries may follow (`ratchet`, `baseline move`): files git sees as renamed
+ * between `commit` and the working tree at MOVE_SIMILARITY percent or more, over the whole change
+ * and without git's limit on the number of files it compares (`git diff -M30% -l0 <commit>`), as
+ * new path → old path relative to `cwd`. Only tracked files count: committed or staged (`git mv`,
+ * `git add`).
+ */
+export function movesSince(cwd: string, commit: string): Map<string, string> {
+  return renamePairs(cwd, commit, [`--find-renames=${MOVE_SIMILARITY}%`, "-l0"]);
+}
+
+const C_ESCAPES: Record<string, number> = {
+  a: 7,
+  b: 8,
+  t: 9,
+  n: 10,
+  v: 11,
+  f: 12,
+  r: 13,
+  '"': 34,
+  "\\": 92,
+};
+
+/**
+ * A C-quoted path from git ("a\"b", "a\tb", "\303\244"): git quotes paths with control
+ * characters, quotes or backslashes, and writes bytes as octal escapes (UTF-8).
+ */
+function unquote(quoted: string): string {
+  const bytes: number[] = [];
+  let i = 1;
+  while (i < quoted.length && quoted[i] !== '"') {
+    if (quoted[i] === "\\") {
+      const octal = /^[0-7]{3}/.exec(quoted.slice(i + 1, i + 4));
+      if (octal) {
+        bytes.push(Number.parseInt(octal[0], 8));
+        i += 4;
+      } else {
+        const next = quoted[i + 1] ?? "";
+        bytes.push(C_ESCAPES[next] ?? next.charCodeAt(0));
+        i += 2;
+      }
+      continue;
+    }
+    const char = String.fromCodePoint(quoted.codePointAt(i) ?? 0);
+    bytes.push(...Buffer.from(char, "utf8"));
+    i += char.length;
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+/**
+ * The path of a `--- ` or `+++ ` diff header: C-quoted when it has special characters; otherwise
+ * as is, except for the TAB git appends to a path that contains a space.
+ */
+function headerPath(text: string): string {
+  if (text.startsWith('"')) return unquote(text);
+  return text.endsWith("\t") ? text.slice(0, -1) : text;
+}
+
+/**
+ * Lines that the working tree adds or changes relative to `commit`, in the files `pathspecs`
+ * selects, per file relative to `cwd` (1-based, inclusive ranges). Renames are followed, so a
+ * moved file only counts its edited lines; untracked files count whole. Every file is compared as
+ * text (`--text`): otherwise a `-diff` or `binary` attribute in .gitattributes, or a NUL byte,
+ * makes git print "Binary files … differ" without lines, and the change would seem to touch none.
+ * `pathspecs` keeps binary files with other extensions out of that comparison (an empty list selects
+ * every file).
+ */
+export function changedLines(
+  cwd: string,
+  commit: string,
+  pathspecs: string[],
+): Map<string, [number, number][]> {
+  const diff = git(cwd, [
+    "-c",
+    "core.quotePath=false",
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--text",
+    "--no-color",
+    "--no-prefix",
+    "--unified=0",
+    "--find-renames",
+    "--relative",
+    commit,
+    "--",
+    ...pathspecs,
+  ]);
+  const changed = new Map<string, [number, number][]>();
+  let current: [number, number][] | null = null;
+  // A file's header runs from `diff --git` to its first hunk; only there is `+++ ` a header; in a
+  // hunk it is an added line that starts with "++". Hunk lines start with "+", "-", " " or "\",
+  // so neither `diff --git` nor `@@ ` can be one.
+  let header = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      header = true;
+      current = null;
+    } else if (header && line.startsWith("+++ ")) {
+      const file = headerPath(line.slice(4));
+      current = file === "/dev/null" ? null : [];
+      if (current) changed.set(file, current);
+    } else if (line.startsWith("@@ ")) {
+      header = false;
+      if (!current) continue;
+      const match = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      const start = Number(match?.[1] ?? 0);
+      const count = match?.[2] === undefined ? 1 : Number(match[2]);
+      if (count > 0) current.push([start, start + count - 1]);
+    }
+  }
+  const untracked = git(cwd, [
+    "ls-files",
+    "-z",
+    "--others",
+    "--exclude-standard",
+    "--",
+    ...pathspecs,
+  ]);
+  for (const file of untracked.split("\0").filter(Boolean)) {
+    changed.set(file, [[1, Number.MAX_SAFE_INTEGER]]);
+  }
+  return changed;
 }

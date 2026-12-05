@@ -1,7 +1,7 @@
 {
   "name": "@opendesignai/harness",
   "version": "0.1.0-alpha.0",
-  "description": "OpenDesign harness: od/* lint rules for Oxlint (ESLint plugin format), presets, file size budget and baseline ratchet",
+  "description": "OpenDesign harness: od/* lint rules for Oxlint (ESLint plugin format), presets, file size budget, baseline ratchet and incremental duplication and unused-code gates",
   "keywords": [
     "eslint-plugin",
     "harness",
@@ -52,14 +52,16 @@
     "check": "pnpm format:check && pnpm lint && pnpm size && pnpm build && pnpm typecheck && pnpm test && pnpm knip"
   },
   "dependencies": {
-    "@eslint-community/eslint-plugin-eslint-comments": "catalog:"
+    "@eslint-community/eslint-plugin-eslint-comments": "catalog:",
+    "jscpd": "catalog:",
+    "knip": "catalog:",
+    "oxc-parser": "catalog:"
   },
   "devDependencies": {
     "@od-harness/ts-eslint-parser": "workspace:*",
     "@types/node": "catalog:",
     "@typescript-eslint/types": "catalog:",
     "eslint": "catalog:",
-    "knip": "catalog:",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
     "tsdown": "catalog:",

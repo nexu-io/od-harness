@@ -28,6 +28,23 @@ describe("od-harness exit codes", () => {
     expect(main(["size", "--bogus"], repo.dir)).toBe(2);
     expect(main(["nope"], repo.dir)).toBe(2);
     expect(main(["help"], repo.dir)).toBe(0);
+    expect(main(["clones"], repo.dir)).toBe(2);
+    expect(main(["unused", "--bogus"], repo.dir)).toBe(2);
+    expect(main(["baseline"], repo.dir)).toBe(2);
+    expect(main(["baseline", "move", "a"], repo.dir)).toBe(2);
+    expect(main(["baseline", "move", "a", "b", "c"], repo.dir)).toBe(2);
+  });
+
+  it("2 with a readable message, not a stack, when a check cannot run", () => {
+    repo.write("src/a.ts", "export const a = 1;\n");
+    repo.commit();
+    expect(main(["clones", "--base", "HEAD"], repo.dir)).toBe(2);
+    const printed = vi
+      .mocked(console.error)
+      .mock.calls.map((c) => String(c[0]))
+      .join("\n");
+    expect(printed).toMatch(/^od-harness clones: jscpd scanned no file/);
+    expect(printed).not.toMatch(/\n\s+at /);
   });
 
   it("2 with a readable message, not a stack, for an invalid .harness/config.json", () => {
