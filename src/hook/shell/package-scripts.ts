@@ -11,6 +11,7 @@ interface ScriptBody {
 
 interface ScriptInvocation {
   readonly name: string | null;
+  readonly explicit: boolean;
   readonly directory: string | null;
   readonly filters: readonly (string | null)[];
   readonly forwarded: readonly ResolvedArg[];
@@ -86,7 +87,7 @@ function scriptInvocation(manager: string, args: readonly ResolvedArg[]): Script
   }
   if (manager !== "pnpm" && args[index]?.value === "--") index++;
   forwarded.push(...args.slice(index));
-  return { name: script.value, directory, filters, forwarded };
+  return { name: script.value, explicit, directory, filters, forwarded };
 }
 
 function quoteArgument(argument: ResolvedArg): string {
@@ -117,6 +118,7 @@ export function readPackageScriptBodies(
   const suffix = forwarded.map(quoteArgument).join(" ");
   for (const manifest of manifests.packages) {
     const scripts = manifest.scripts;
+    if (scripts === null) opaque = true;
     if (!scripts || !Object.hasOwn(scripts, name)) continue;
     const main = scripts[name];
     if (typeof main !== "string") {
@@ -138,5 +140,8 @@ export function readPackageScriptBodies(
       });
     }
   }
-  return { bodies, opaque: opaque || !found };
+  return {
+    bodies,
+    opaque: opaque || (!found && (invocation.explicit || !manifests.packages.length)),
+  };
 }

@@ -151,16 +151,51 @@ describe("package script policy", () => {
     expect(evaluate("pnpm run list").verdict.ruleId).toBe("write-baseline");
   });
 
-  it.each(["npm run missing", 'npm run "$SCRIPT"', 'pnpm run "$SCRIPT"', 'yarn "$SCRIPT"'])(
-    "passes unresolved script invocations through opaque policy for %s",
-    (command) => {
-      manifest(".", {});
-      expect(evaluate(command)).toMatchObject({
-        verdict: { decision: "allow", logNotice: expect.stringContaining("opaque") },
-        opaque: true,
+  it.each([
+    "pnpm vitest run test/hook/git-push.test.ts",
+    "pnpm oxfmt --check package.json",
+    "pnpm oxlint .github/scripts/check.ts",
+    "yarn vitest run test/hook/git-push.test.ts",
+    "pnpm tsc --noEmit",
+  ])("allows implicit binaries without a matching script for %s", (command) => {
+    manifest(".", { check: "vitest run" });
+    for (const agent of ["cc", "codex", "agy"] as const) {
+      expect(evaluateShellCommand(command, { agent, repoRoot: root, cwd: root })).toMatchObject({
+        verdict: { decision: "allow" },
+        opaque: false,
       });
+    }
+  });
+
+  it("still checks an implicit binary when no script matches", () => {
+    manifest(".", {});
+    expect(evaluate("pnpm oxlint --suppress-all")).toMatchObject({
+      verdict: { decision: "deny", ruleId: "write-baseline" },
+      opaque: false,
+    });
+  });
+
+  it.each(['{"scripts": null}', '{"scripts": []}', '{"scripts": {"vitest": 42}}', "{"])(
+    "keeps implicit commands opaque when script lookup is invalid in %s",
+    (json) => {
+      write("package.json", json);
+      expect(evaluate("pnpm vitest run test/hook/git-push.test.ts").opaque).toBe(true);
     },
   );
+
+  it.each([
+    "npm run missing",
+    "pnpm run missing",
+    'npm run "$SCRIPT"',
+    'pnpm run "$SCRIPT"',
+    'yarn "$SCRIPT"',
+  ])("passes unresolved script invocations through opaque policy for %s", (command) => {
+    manifest(".", {});
+    expect(evaluate(command)).toMatchObject({
+      verdict: { decision: "allow", logNotice: expect.stringContaining("opaque") },
+      opaque: true,
+    });
+  });
 
   it("uses the opaque keyword fallback when a manifest is malformed", () => {
     manifest(".", { build: "echo root" });

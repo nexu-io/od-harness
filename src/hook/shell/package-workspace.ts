@@ -6,7 +6,7 @@ import { readOptional } from "../runtime/io.ts";
 interface PackageManifest {
   readonly cwd: string;
   readonly name: string | undefined;
-  readonly scripts: Record<string, unknown> | undefined;
+  readonly scripts: Record<string, unknown> | undefined | null;
   readonly workspaces: unknown;
 }
 
@@ -25,7 +25,7 @@ function readManifest(cwd: string): PackageManifest | undefined {
   return {
     cwd,
     name: typeof data["name"] === "string" ? data["name"] : undefined,
-    scripts: record(data["scripts"]),
+    scripts: Object.hasOwn(data, "scripts") ? (record(data["scripts"]) ?? null) : undefined,
     workspaces: data["workspaces"],
   };
 }
