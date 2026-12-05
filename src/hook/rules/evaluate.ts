@@ -14,10 +14,10 @@ import { evaluateGitCommand } from "./git.ts";
 import { evaluateOpaqueKeywordFallback, evaluatePowerShellIdioms } from "./opaque.ts";
 import {
   evaluateOxlintOrHarnessCommand,
-  evaluatePackageManagerCommand,
   evaluateRmAndBulkWriteCommands,
   evaluateWriteTargets,
 } from "./pkg-and-fs.ts";
+import { evaluatePackageManagerCommand } from "./pkg.ts";
 import { makeVerdict } from "./verdict.ts";
 
 const DECISION_RANK: Readonly<Record<PreToolDecision, number>> = {

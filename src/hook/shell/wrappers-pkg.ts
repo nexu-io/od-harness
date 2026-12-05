@@ -1,4 +1,5 @@
 // Package-runner wrappers: npx, bunx, uvx, uv run, corepack, pnpm, npm and yarn (Plan 2.1.6).
+import { resolvePackageManagerCommand } from "../rules/pm-commands.ts";
 import { isLongOption } from "./options.ts";
 import { readPackageOption } from "./package-options.ts";
 import type { ResolvedArg, WrapperCollector, WrapperStep } from "./types.ts";
@@ -315,9 +316,19 @@ export function consumePnpm(
 ): WrapperStep | null {
   const { nextIndex: k, cwdOverride } = leadingPackageOptions("pnpm", rest);
   const withCwd = cwdOverride ? { cwdOverride } : {};
-  const sub = rest[k]?.value;
+  let sub = rest[k]?.value;
   if (sub === null || sub === undefined) return null;
-  if (sub === "exec" || sub === "dlx" || sub === "x") {
+  // `pnpm recursive exec ...` (also `pnpm m`, `pnpm multi`) runs the next command in every project.
+  if (resolvePackageManagerCommand("pnpm", sub) === "recursive") {
+    k++;
+    while (k < rest.length && rest[k]?.value?.startsWith("-")) {
+      k += PNPM_GLOBAL_VALUE_FLAGS.has(rest[k]?.value ?? "") ? 2 : 1;
+    }
+    sub = rest[k]?.value;
+    if (sub === null || sub === undefined) return null;
+  }
+  const command = resolvePackageManagerCommand("pnpm", sub);
+  if (command === "exec" || command === "dlx") {
     return { nextIndex: consumePnpmExec(rest, k + 1, sink), ...withCwd };
   }
   if (isImplicitPackageCommand("pnpm", sub)) {
@@ -335,7 +346,8 @@ export function consumeNpm(
 ): WrapperStep | null {
   const { nextIndex: k } = leadingPackageOptions("npm", rest);
   const sub = rest[k]?.value;
-  if (sub !== "exec" && sub !== "x") return null;
+  // npm resolves abbreviations and aliases (`npm exe`, `npm x`) before running the command.
+  if (!sub || resolvePackageManagerCommand("npm", sub) !== "exec") return null;
   let next = k + 1;
   while (next < rest.length) {
     const v = rest[next]?.value;
