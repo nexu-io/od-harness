@@ -5,7 +5,7 @@
 import type { TSESTree } from "@typescript-eslint/types";
 import { docsUrl, message } from "../meta.ts";
 import type { Comment, Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
-import { calleeName, propertyName, staticString, unwrap } from "../utils/ast.ts";
+import { calleeName, propertyName, someNode, staticString, unwrap } from "../utils/ast.ts";
 
 const RULE = "no-swallowed-catch";
 const FAIL_OPEN = /^\s*fail-open:\s*\S/;
@@ -84,10 +84,46 @@ function swallows(statement: Node | null | undefined): boolean {
   );
 }
 
-function returnsBoolean(statement: Node | null | undefined, value: boolean): boolean {
+function returnsBoolean(statement: Node | undefined, value: boolean): boolean {
   if (statement?.type !== "ReturnStatement") return false;
   const argument = unwrap(statement.argument);
   return argument?.type === "Literal" && argument.value === value;
+}
+
+function isChainedCall(callee: Node): boolean {
+  let target = unwrap(callee);
+  while (target?.type === "MemberExpression") target = unwrap(target.object);
+  return target?.type === "CallExpression" || target?.type === "NewExpression";
+}
+
+function isProbePredicate(
+  tryBlock: TSESTree.BlockStatement,
+  catchBlock: TSESTree.BlockStatement,
+  visitorKeys: RuleContext["sourceCode"]["visitorKeys"],
+): boolean {
+  const [probe, success] = tryBlock.body;
+  if (
+    tryBlock.body.length !== 2 ||
+    probe?.type !== "ExpressionStatement" ||
+    !returnsBoolean(success, true) ||
+    catchBlock.body.length !== 1 ||
+    !returnsBoolean(catchBlock.body[0], false)
+  ) {
+    return false;
+  }
+  let expression = unwrap(probe.expression);
+  if (expression?.type === "AwaitExpression") expression = unwrap(expression.argument);
+  if (expression?.type !== "CallExpression") return false;
+  return !someNode(
+    expression,
+    visitorKeys,
+    (node) =>
+      node.type === "AssignmentExpression" ||
+      node.type === "UpdateExpression" ||
+      node.type === "FunctionExpression" ||
+      node.type === "ArrowFunctionExpression" ||
+      (node.type === "CallExpression" && isChainedCall(node.callee)),
+  );
 }
 
 function isSwallowingHandler(input: Node | undefined): boolean {
@@ -131,7 +167,7 @@ export const noSwallowedCatch: RuleModule = {
       swallowed: message(RULE, {
         violation:
           "{{what}} discards the error without logging, reporting or rethrowing it, so failures (including failed writes) vanish silently.",
-        fix: "handle it: log with context and report it to telemetry, return an explicit error result, or rethrow; if the caller can proceed, say why in code.",
+        fix: "log with context and report it to telemetry, return an explicit error result, or rethrow.",
         exemption:
           "when ignoring the error is genuinely correct, put a `// fail-open: <reason>` comment inside the handler or on the line of (or just above) the catch; best-effort cleanup calls (close, cancel, rm, …) are allowed without a comment. Inline disable comments are rejected.",
       }),
@@ -174,8 +210,7 @@ export const noSwallowedCatch: RuleModule = {
         const tryStatement = node.parent;
         if (
           tryStatement?.type === "TryStatement" &&
-          returnsBoolean(tryStatement.block.body.at(-1), true) &&
-          returnsBoolean(statement, false)
+          isProbePredicate(tryStatement.block, node.body, context.sourceCode.visitorKeys)
         ) {
           return;
         }

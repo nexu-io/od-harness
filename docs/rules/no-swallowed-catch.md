@@ -24,7 +24,7 @@ const config = await load().then(parse, () => ({}));
 
 Not reported:
 
-- a probe whose `try` block ends with `return true` and whose `catch` block only returns `false`;
+- a probe with exactly two statements in `try`: a direct call (optionally `await`ed) followed by `return true`. Its `catch` must contain exactly one statement, `return false`. Assignments, increments, decrements, function expressions, arrow functions and chained calls anywhere in the call expression disqualify the probe. Plain helper calls in arguments are allowed, as in `await access(path.join(dir, file))`;
 - non-empty string literals such as `'retry' as const` and non-empty template literals without interpolations, in both catch blocks and promise rejection handlers;
 - a `try` block that only calls cleanup functions (`close`, `cancel`, `abort`, `destroy`, `dispose`, `release`, `rm`, `unlink`, `removeItem`, …), and `.catch()` / `.then()` on such a call: `body.cancel().catch(() => {})`;
 - catch blocks and handlers that use the error or return a real fallback value (`.catch(() => defaultConfig)`, `catch (e) { return toResult(e); }`);
@@ -36,14 +36,14 @@ Swallowed errors make failures invisible: a failed write followed by "success" U
 
 ## How to fix
 
-Log with context and report to telemetry, return an explicit error result, or rethrow. If the caller can genuinely proceed, say why in code:
+Log with context and report to telemetry, return an explicit error result, or rethrow.
 
 ```ts
 try {
-  await warmCache();
+  await save();
 } catch (error) {
-  // fail-open: the cache only speeds up the first paint; the page loads without it
-  logger.warn("cache warm-up failed", { error });
+  logger.error("save failed", { error });
+  telemetry.captureException(error);
 }
 ```
 
@@ -81,5 +81,7 @@ try {
 ```
 
 ## Limits
+
+Calls with side effects such as `writeFile`, `addAsset`, or `postMessage` can have the same syntax as a probe. Check what those calls do during code review.
 
 The rule cannot judge whether a returned fallback is correct (`.catch(() => game)` after a failed write is still a swallowed failure); that stays a review item.
