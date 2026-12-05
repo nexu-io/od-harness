@@ -1,0 +1,233 @@
+import { parseAllDocuments } from "yaml";
+import { HARNESS_PACKAGE, parseProjectJson, readProjectFile, record } from "./agent-project.ts";
+import { UsageError } from "./git.ts";
+
+const DEPENDENCY_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies"];
+const EXACT_VERSION =
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const ALIAS = `npm:${HARNESS_PACKAGE}@`;
+const REGISTRY = `https://registry.npmjs.org/${HARNESS_PACKAGE}/-/`;
+
+function yamlDocuments(root: string, file: string): unknown[] {
+  const content = readProjectFile(root, file);
+  if (content === undefined) return [];
+  try {
+    const docs = parseAllDocuments(content);
+    if (docs.length > 0 && docs.every((doc) => doc.errors.length === 0)) {
+      return docs.map((doc) => doc.toJS());
+    }
+  } catch {
+    throw new UsageError(`${file} must contain valid YAML`);
+  }
+  throw new UsageError(`${file} must contain valid YAML`);
+}
+
+function dependencyEntries(manifest: Record<string, unknown>): [string, unknown][] {
+  return DEPENDENCY_SECTIONS.flatMap((section) => Object.entries(record(manifest[section]) ?? {}));
+}
+
+function isAlias(value: unknown): value is string {
+  return (
+    typeof value === "string" && (value.startsWith(ALIAS) || value === `npm:${HARNESS_PACKAGE}`)
+  );
+}
+
+function isHarnessKey(key: string): boolean {
+  const packageSelector = key.split("/").slice(-2).join("/");
+  return packageSelector === HARNESS_PACKAGE || packageSelector.startsWith(`${HARNESS_PACKAGE}@`);
+}
+
+function exactVersion(value: unknown): string | undefined {
+  if (typeof value !== "string" || !EXACT_VERSION.test(value)) return undefined;
+  const prerelease = value.split("+", 1)[0]?.split("-").slice(1).join("-");
+  return prerelease?.split(".").some((identifier) => /^0\d+$/.test(identifier)) ? undefined : value;
+}
+
+function resolveSpecifier(
+  workspace: Record<string, unknown> | undefined,
+  name: string,
+  value: unknown,
+): unknown {
+  if (typeof value !== "string" || !value.startsWith("catalog:")) return value;
+  const catalogName = value.slice("catalog:".length);
+  const catalog =
+    catalogName === "" || catalogName === "default"
+      ? workspace?.["catalog"]
+      : record(workspace?.["catalogs"])?.[catalogName];
+  return record(catalog)?.[name];
+}
+
+function pin(value: unknown): string | undefined {
+  return exactVersion(isAlias(value) ? value.slice(ALIAS.length) : value);
+}
+
+function readManifest(root: string): Record<string, unknown> {
+  const content = readProjectFile(root, "package.json");
+  if (content === undefined) throw new UsageError("missing package.json");
+  return parseProjectJson(content, "package.json");
+}
+
+export function declaredHarnessVersions(root: string): (string | undefined)[] {
+  const [workspace] = yamlDocuments(root, "pnpm-workspace.yaml");
+  return dependencyEntries(readManifest(root))
+    .filter(([name]) => name === HARNESS_PACKAGE)
+    .map(([name, value]) => pin(resolveSpecifier(record(workspace), name, value)));
+}
+
+function overrideEntries(value: unknown): [string, unknown][] {
+  const overrides: [string, unknown][] = [];
+  for (const [key, entry] of Object.entries(record(value) ?? {})) {
+    const name = key.split(/\s*>\s*/).at(-1) ?? key;
+    const children = record(entry);
+    if (children) {
+      const { ".": version, ...nested } = children;
+      if (version !== undefined) overrides.push([name, version]);
+      overrides.push(...overrideEntries(nested));
+    } else {
+      overrides.push([name, entry]);
+    }
+  }
+  return overrides;
+}
+
+function hasIntegrity(value: unknown): boolean {
+  return typeof value === "string" && /\bsha(?:1|256|384|512)-[A-Za-z0-9+/]+=*(?:\s|$)/.test(value);
+}
+
+function checkNpmLock(content: string, pins: Map<string, string>): boolean {
+  const lock = parseProjectJson(content, "package-lock.json");
+  const packages = record(lock["packages"]);
+  const matched = new Set<string>();
+  const entries = packages ?? record(lock["dependencies"]) ?? {};
+  const visit = (entriesToVisit: Record<string, unknown>, topLevel: boolean): boolean => {
+    for (const [key, value] of Object.entries(entriesToVisit)) {
+      const entry = record(value);
+      const name = packages ? (key.split(/(?:^|\/)node_modules\//).at(-1) ?? key) : key;
+      const resolved = entry?.["resolved"];
+      const rawVersion = entry?.["version"];
+      if (
+        name === HARNESS_PACKAGE ||
+        entry?.["name"] === HARNESS_PACKAGE ||
+        isAlias(rawVersion) ||
+        pins.has(name)
+      ) {
+        const version = pin(rawVersion);
+        if (
+          !version ||
+          resolved !== `${REGISTRY}harness-${version}.tgz` ||
+          !hasIntegrity(entry?.["integrity"]) ||
+          entry?.["link"] === true
+        ) {
+          return false;
+        }
+        const expected = pins.get(name);
+        if (expected && (packages ? key === `node_modules/${name}` : topLevel)) {
+          if (version !== expected) return false;
+          matched.add(name);
+        }
+      }
+      const nested = packages ? undefined : record(entry?.["dependencies"]);
+      if (nested && !visit(nested, false)) return false;
+    }
+    return true;
+  };
+  return visit(entries, true) && matched.size === pins.size;
+}
+
+function checkPnpmLock(documents: unknown[], pins: Map<string, string>): boolean {
+  const lock = documents
+    .map(record)
+    .findLast(
+      (doc) =>
+        record(doc?.["importers"])?.["."] !== undefined && record(doc?.["packages"]) !== undefined,
+    );
+  const importer = record(record(lock?.["importers"])?.["."]);
+  if (!importer) return false;
+  const entries = new Map(dependencyEntries(importer));
+  const versions = new Set<string>();
+  for (const [key, value] of Object.entries(record(lock?.["packages"]) ?? {})) {
+    if (!key.startsWith(`${HARNESS_PACKAGE}@`)) continue;
+    const version = exactVersion(key.slice(HARNESS_PACKAGE.length + 1).split("(")[0]);
+    const resolution = record(record(value)?.["resolution"]);
+    if (
+      !version ||
+      !resolution ||
+      !hasIntegrity(resolution["integrity"]) ||
+      ["tarball", "directory", "repo", "type"].some((field) => field in resolution)
+    )
+      return false;
+    versions.add(version);
+  }
+  return (
+    versions.size > 0 &&
+    [...pins].every(([name, pin]) => {
+      const locked = record(entries.get(name))?.["version"];
+      if (typeof locked !== "string") return false;
+      const version = locked.split("(")[0];
+      return (
+        versions.has(pin) &&
+        (name === HARNESS_PACKAGE ? version === pin : version === `${HARNESS_PACKAGE}@${pin}`)
+      );
+    })
+  );
+}
+
+export function checkHarnessSource(root: string): string[] {
+  const manifest = readManifest(root);
+  const [workspaceDocument] = yamlDocuments(root, "pnpm-workspace.yaml");
+  const workspace = record(workspaceDocument);
+  const errors: string[] = [];
+  const pins = new Map<string, string>();
+  for (const [name, specifier] of dependencyEntries(manifest)) {
+    const resolved = resolveSpecifier(workspace, name, specifier);
+    if (name !== HARNESS_PACKAGE && !isAlias(resolved)) continue;
+    const version = pin(resolved);
+    if (!version || (pins.has(name) && pins.get(name) !== version)) {
+      errors.push(
+        `package.json must pin ${HARNESS_PACKAGE} to one exact npm version or catalog entry.`,
+      );
+    } else {
+      pins.set(name, version);
+    }
+  }
+  for (const overrides of [
+    manifest["overrides"],
+    record(manifest["pnpm"])?.["overrides"],
+    manifest["resolutions"],
+    workspace?.["overrides"],
+  ]) {
+    for (const [name, specifier] of overrideEntries(overrides)) {
+      const resolved = resolveSpecifier(
+        workspace,
+        isHarnessKey(name) ? HARNESS_PACKAGE : name,
+        specifier,
+      );
+      if ((isHarnessKey(name) || isAlias(resolved)) && !pin(resolved)) {
+        errors.push(
+          `package.json overrides and resolutions for ${HARNESS_PACKAGE} must use an exact npm version.`,
+        );
+      }
+    }
+  }
+  if (errors.length > 0) return errors;
+  if (pins.size === 0)
+    return [`Declare ${HARNESS_PACKAGE} as an exact npm dependency in package.json.`];
+  const npmLock = readProjectFile(root, "package-lock.json");
+  const pnpmLock = yamlDocuments(root, "pnpm-lock.yaml");
+  if (npmLock === undefined && pnpmLock.length === 0) {
+    return [
+      `Commit package-lock.json or pnpm-lock.yaml with the registry resolution for ${HARNESS_PACKAGE}.`,
+    ];
+  }
+  if (npmLock !== undefined && !checkNpmLock(npmLock, pins)) {
+    errors.push(
+      `package-lock.json must resolve ${HARNESS_PACKAGE} from registry.npmjs.org at the pinned version with integrity.`,
+    );
+  }
+  if (pnpmLock.length > 0 && !checkPnpmLock(pnpmLock, pins)) {
+    errors.push(
+      `pnpm-lock.yaml must resolve ${HARNESS_PACKAGE} from the npm registry at the pinned version with integrity.`,
+    );
+  }
+  return errors;
+}
