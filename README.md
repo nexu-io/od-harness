@@ -81,6 +81,8 @@ od-harness ratchet --base <ref>       baselines may only shrink relative to <ref
 od-harness clones --base <ref>        no duplicated code that <ref> does not have (jscpd)
 od-harness unused --base <ref>        no unused files, exports, dependencies that <ref> does not have (knip)
 od-harness baseline move <from> <to>  move baseline entries along with moved files
+od-harness init [--check]             generate or check repository agent configuration
+od-harness doctor                     check the installed harness version and Codex hook trust
 od-harness --version                  print the version
 ```
 
@@ -89,6 +91,8 @@ See the [lint scope policy](docs/adopting.md#lint-scope) and the command guides 
 Manage and check agent instructions with [the `agents` commands](docs/agents.md).
 
 File-based checks support `--format text|json|github`. Consumer scripts can reuse the reporter from `@opendesignai/harness/report`. [CLI diagnostics](docs/diagnostics.md)
+
+Generate and check repository hook configuration with [the agent setup commands](docs/agent-setup.md).
 
 ## CI
 

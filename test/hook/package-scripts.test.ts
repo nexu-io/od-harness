@@ -22,7 +22,7 @@ function evaluate(command: string, cwd = root) {
 }
 
 beforeEach(() => {
-  sandbox = realpathSync(mkdtempSync(path.join(tmpdir(), "od-hook-scripts-")));
+  sandbox = mkdtempSync(path.join(realpathSync.native(tmpdir()), "od-hook-scripts-"));
   root = path.join(sandbox, "repo");
   mkdirSync(root);
 });

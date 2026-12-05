@@ -7,10 +7,12 @@ import { runBaselineMove } from "./baseline-move.ts";
 import { runClones } from "./clones.ts";
 import { HarnessConfigError } from "./config.ts";
 import { diagnosticMessage } from "./diagnostic.ts";
+import { runDoctor } from "./doctor.ts";
 import { systemErrorLine } from "./fs-errors.ts";
 import { VERSION } from "../plugin/version.ts";
 import { formatOption, outputFormat, print, printGate } from "./gate-output.ts";
 import { EnvironmentError, MOVE_SIMILARITY, UsageError, requireWorkTree } from "./git.ts";
+import { runInit } from "./init.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
 import { runRatchet } from "./ratchet.ts";
 import { runSize } from "./size.ts";
@@ -47,6 +49,8 @@ Commands:
                              --suppressions <path>  default: oxlint-suppressions.json
                              --base <ref>           check the move against <ref>; default HEAD
                                                     (a pre-check: ratchet decides)
+  init [--check]             Generate repository agent configuration or check it without writing.
+  doctor                     Check the installed harness version and Codex hook trust.
 
 Options:
   --format text|json|github   Diagnostic output for lint-scope, size, ratchet, clones, unused,
@@ -65,7 +69,7 @@ function nonEmpty(option: string, value: string): string {
 }
 
 /** The commands that read the repository: they run inside a git work tree only. */
-const REPOSITORY_COMMANDS = new Set([
+const REPOSITORY_COMMANDS = [
   "lint-scope",
   "size",
   "ratchet",
@@ -73,14 +77,17 @@ const REPOSITORY_COMMANDS = new Set([
   "unused",
   "baseline",
   "agents",
-]);
+  "init",
+  "doctor",
+] as const;
+type SynchronousRepositoryCommand = Exclude<(typeof REPOSITORY_COMMANDS)[number], "doctor">;
 
-function run(command: string | undefined, rest: string[], cwd: string): number {
+function run(command: string | undefined, rest: string[], cwd: string): number | Promise<number> {
   if (command === "--version" || command === "-v") {
     console.log(VERSION);
     return 0;
   }
-  if (command !== undefined && REPOSITORY_COMMANDS.has(command)) requireWorkTree(cwd);
+  if (REPOSITORY_COMMANDS.some((candidate) => candidate === command)) requireWorkTree(cwd);
   if (command === "lint-scope") {
     const { values } = parseArgs({ args: rest, options: { format: formatOption }, strict: true });
     const format = outputFormat(values.format);
@@ -142,6 +149,18 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
     const { values } = parseArgs({ args, options: { check: { type: "boolean" } }, strict: true });
     const result = runAgentsSync({ cwd, check: values.check ?? false });
     return print("agents sync", result, `${result.bytes} B managed block`);
+  }
+  if (command === "init") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { check: { type: "boolean" } },
+      strict: true,
+    });
+    return print(command, runInit(cwd, values.check ?? false), "");
+  }
+  if (command === "doctor") {
+    parseArgs({ args: rest, strict: true });
+    return runDoctor(cwd).then((result) => print(command, result, ""));
   }
   if (command === "size") {
     const { values } = parseArgs({
@@ -212,30 +231,39 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
   throw new UsageError(`unknown command "${command}"`);
 }
 
-export function main(argv: string[], cwd: string = process.cwd()): number {
+function printError(command: string | undefined, error: unknown): number {
+  if (
+    error instanceof UsageError ||
+    (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")
+  ) {
+    console.error(`od-harness: ${(error as Error).message}\n\n${HELP}`);
+    return 2;
+  }
+  const name = command === "baseline" ? "baseline move" : command;
+  if (error instanceof EnvironmentError) {
+    const prefix = error instanceof HarnessConfigError ? "od-harness" : `od-harness ${name}`;
+    console.error(`${prefix}: ${error.message}`);
+    return 2;
+  }
+  const systemError = systemErrorLine(error);
+  if (systemError !== null) {
+    console.error(`od-harness ${name}: ${systemError}`);
+    return 2;
+  }
+  console.error(`od-harness: ${(error as Error).stack ?? String(error)}`);
+  return 2;
+}
+
+export function main(argv: [SynchronousRepositoryCommand, ...string[]], cwd?: string): number;
+export function main(argv: string[], cwd?: string): number | Promise<number>;
+export function main(argv: string[], cwd: string = process.cwd()): number | Promise<number> {
   const [command, ...rest] = argv;
   try {
-    return run(command, rest, cwd);
+    const result = run(command, rest, cwd);
+    return typeof result === "number"
+      ? result
+      : result.catch((error) => printError(command, error));
   } catch (error) {
-    if (
-      error instanceof UsageError ||
-      (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")
-    ) {
-      console.error(`od-harness: ${(error as Error).message}\n\n${HELP}`);
-      return 2;
-    }
-    const name = command === "baseline" ? "baseline move" : command;
-    if (error instanceof EnvironmentError) {
-      const prefix = error instanceof HarnessConfigError ? "od-harness" : `od-harness ${name}`;
-      console.error(`${prefix}: ${error.message}`);
-      return 2;
-    }
-    const systemError = systemErrorLine(error);
-    if (systemError !== null) {
-      console.error(`od-harness ${name}: ${systemError}`);
-      return 2;
-    }
-    console.error(`od-harness: ${(error as Error).stack ?? String(error)}`);
-    return 2;
+    return printError(command, error);
   }
 }

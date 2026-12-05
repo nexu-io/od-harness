@@ -1,0 +1,428 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { childEnv } from "../../src/cli/child-env.ts";
+import { runInit } from "../../src/cli/init.ts";
+import { main } from "../../src/cli/main.ts";
+import { createCoreHookRegistry, dispatchHook, type AgentKind } from "../../src/hook/index.ts";
+import { createRepo, type TempRepo } from "./repo.ts";
+
+const PACKAGE = "@opendesignai/harness";
+const VERSION = "0.2.0-alpha.0";
+const CODEX = ".codex/hooks.json";
+const CLAUDE = ".claude/settings.json";
+const AGY = ".agents/hooks.json";
+
+let repo: TempRepo;
+
+interface Hook {
+  command: string;
+  args?: string[];
+  timeout: number;
+  onFailure?: string;
+}
+
+interface Group {
+  matcher?: string;
+  hooks: Hook[];
+}
+
+function read(file: string, root = repo.dir): string {
+  return readFileSync(path.join(root, file), "utf8");
+}
+
+function json(file: string, value: object): void {
+  repo.write(file, JSON.stringify(value));
+}
+
+function manifest(spec: string, name = PACKAGE): void {
+  json("package.json", { devDependencies: { [name]: spec } });
+}
+
+function packageLock(name = PACKAGE, ...aliases: string[]): void {
+  json("package-lock.json", {
+    lockfileVersion: 3,
+    packages: Object.fromEntries(
+      [name, ...aliases].map((entry) => [
+        `node_modules/${entry}`,
+        {
+          name: PACKAGE,
+          version: VERSION,
+          resolved: `https://registry.npmjs.org/${PACKAGE}/-/harness-${VERSION}.tgz`,
+          integrity: "sha512-Zml4dHVyZQ==",
+        },
+      ]),
+    ),
+  });
+}
+
+beforeEach(() => {
+  repo = createRepo();
+  repo.write(".github/CODEOWNERS", "* @platform/owners\n");
+  repo.write("AGENTS.md", "Keep agent instructions here.\n");
+  manifest(VERSION);
+  packageLock();
+});
+afterEach(() => {
+  repo.cleanup();
+  vi.restoreAllMocks();
+});
+
+it("generates byte-identical Codex hooks in two clones and gives each a clean rerun", () => {
+  repo.commit();
+  const holder = createRepo();
+  try {
+    const clones = [path.join(holder.dir, "first clone"), path.join(holder.dir, "second clone")];
+    for (const dir of clones) {
+      holder.git("clone", "-q", repo.dir, dir);
+      expect(runInit(dir, false).notes).toHaveLength(6);
+      holder.git("-C", dir, "add", "-A");
+      expect(runInit(dir, false).notes).toEqual([]);
+      expect(holder.git("-C", dir, "diff", "--exit-code")).toBe("");
+      expect(runInit(dir, true).ok).toBe(true);
+    }
+    expect(read(CODEX, clones[0])).toBe(read(CODEX, clones[1]));
+  } finally {
+    holder.cleanup();
+  }
+});
+
+it("checks via the CLI without writing and restores a hand-edited hook", () => {
+  vi.spyOn(console, "log").mockImplementation(() => undefined);
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  expect(main(["init", "--check"], repo.dir)).toBe(1);
+  expect(main(["init"], repo.dir)).toBe(0);
+  const original = read(CODEX);
+  repo.write(CODEX, original.replace('"timeout": 10', '"timeout": 9'));
+  expect(main(["init", "--check"], repo.dir)).toBe(1);
+  expect(read(CODEX)).toContain('"timeout": 9');
+  expect(main(["init"], repo.dir)).toBe(0);
+  expect(read(CODEX)).toBe(original);
+  expect(main(["init", "--bogus"], repo.dir)).toBe(2);
+});
+
+it("reports disabled Claude Code hooks both when generating and when checking", () => {
+  json(CLAUDE, { disableAllHooks: true });
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  expect(main(["init"], repo.dir)).toBe(1);
+  expect(log).not.toHaveBeenCalledWith("od-harness init: OK");
+  expect(error).toHaveBeenCalledWith(expect.stringContaining("Remove disableAllHooks"));
+  expect(JSON.parse(read(CLAUDE)).disableAllHooks).toBe(true);
+  expect(runInit(repo.dir, true).errors).toEqual([
+    expect.stringContaining("Remove disableAllHooks"),
+  ]);
+});
+
+it("retains Claude settings and unrelated attributes while repairing managed entries", () => {
+  const userGroup = { matcher: "Bash", hooks: [{ type: "command", command: "user-check" }] };
+  json(CLAUDE, {
+    env: { CUSTOM_SETTING: "enabled" },
+    hooks: { PreToolUse: [userGroup], UserPromptSubmit: [{ hooks: [] }] },
+    permissions: { allow: ["Read"], deny: ["Bash(user-command *)"] },
+  });
+  repo.write(".gitattributes", "*.png binary\r\n");
+  expect(runInit(repo.dir, false).ok).toBe(true);
+  const clean = read(CLAUDE);
+  expect(JSON.parse(clean)).toMatchObject({
+    env: { CUSTOM_SETTING: "enabled" },
+    hooks: {
+      UserPromptSubmit: [{ hooks: [] }],
+      PreToolUse: [
+        userGroup,
+        { hooks: [{ onFailure: "block" }] },
+        { hooks: [{ onFailure: "block" }] },
+      ],
+    },
+    permissions: {
+      allow: ["Read"],
+      deny: expect.arrayContaining(["Bash(user-command *)", "Edit(/oxlint-suppressions.json)"]),
+    },
+  });
+  expect(read(".gitattributes")).toMatch(/^\*\.png binary\r\n/);
+  expect(read(".gitattributes").match(/linguist-generated=true/g)).toHaveLength(2);
+  repo.write(CLAUDE, clean.replace('"onFailure": "block"', '"onFailure": "continue"'));
+  expect(runInit(repo.dir, true).errors).toContainEqual(expect.stringContaining(CLAUDE));
+  expect(runInit(repo.dir, false).notes).toEqual([`Wrote ${CLAUDE}`]);
+  expect(read(CLAUDE)).toBe(clean);
+  repo.write(CODEX, read(CODEX).replaceAll("\n", "\r\n"));
+  expect(runInit(repo.dir, true).ok).toBe(true);
+});
+
+it.each([
+  ["gh pr merge 12 --admin", "Bash(gh pr merge * --admin)"],
+  ["gh pr merge --admin", "Bash(gh pr merge --admin *)"],
+  ["gh pr merge 12 --admin --squash", "Bash(gh pr merge * --admin *)"],
+])("generates a Claude Code deny rule for %s", (_command, rule) => {
+  runInit(repo.dir, false);
+  expect(JSON.parse(read(CLAUDE)).permissions.deny).toContain(rule);
+});
+
+it("respects CODEOWNERS location precedence, scope, and the last matching rule", () => {
+  runInit(repo.dir, false);
+  repo.write("CODEOWNERS", "* @ignored\n");
+  repo.write(
+    ".github/CODEOWNERS",
+    "* @global\n/.codex/\n/.codex/* @direct # excludes rules subdirectory\n**/CLAUDE.md @docs\n",
+  );
+  expect(runInit(repo.dir, true).errors).toEqual([
+    ".github/CODEOWNERS has no effective owner for .codex/rules/od-harness.rules.",
+  ]);
+  repo.write(".github/CODEOWNERS", "* @global\n/.codex/\n/.codex/** @override\n");
+  expect(runInit(repo.dir, true).ok).toBe(true);
+});
+
+it.each(["/**", "**"])("applies the CODEOWNERS pattern %s to every generated path", (pattern) => {
+  runInit(repo.dir, false);
+  repo.write(".github/CODEOWNERS", `${pattern} @platform/owners\n`);
+  expect(runInit(repo.dir, true).ok).toBe(true);
+});
+
+it("covers descendants with a CODEOWNERS directory path without a trailing slash", () => {
+  runInit(repo.dir, false);
+  repo.write(".github/CODEOWNERS", "* @global\n/.codex/\n/.codex @codex-owner\n");
+  expect(runInit(repo.dir, true).ok).toBe(true);
+});
+
+it.each([
+  "file:../harness",
+  "git+https://example.invalid/repo",
+  "^0.2.0",
+  "workspace:*",
+  "https://example.invalid/harness.tgz",
+])("rejects the harness declaration %s", (specifier) => {
+  runInit(repo.dir, false);
+  manifest(specifier);
+  expect(runInit(repo.dir, true).errors).toContainEqual(
+    expect.stringContaining("exact npm version"),
+  );
+});
+
+it("validates npm aliases, overrides and registry resolutions", () => {
+  runInit(repo.dir, false);
+  json("package.json", {
+    devDependencies: { [PACKAGE]: VERSION, "harness-alias": `npm:${PACKAGE}@${VERSION}` },
+  });
+  packageLock(PACKAGE, "harness-alias");
+  expect(runInit(repo.dir, true).ok).toBe(true);
+  const originalLock = read("package-lock.json");
+  repo.write("package-lock.json", originalLock.replace("registry.npmjs.org", "example.invalid"));
+  expect(runInit(repo.dir, true).errors).toContainEqual(
+    expect.stringContaining("registry.npmjs.org"),
+  );
+  repo.write("package-lock.json", originalLock);
+  json("package.json", {
+    devDependencies: { [PACKAGE]: VERSION },
+    overrides: { parent: { [PACKAGE]: { ".": "file:../harness" } } },
+  });
+  expect(runInit(repo.dir, true).errors).toContainEqual(expect.stringContaining("overrides"));
+});
+
+it("requires a dependency under the package name used by doctor and the launcher", () => {
+  runInit(repo.dir, false);
+  manifest(`npm:${PACKAGE}@${VERSION}`, "harness-alias");
+  packageLock("harness-alias");
+  expect(runInit(repo.dir, true).errors).toEqual([
+    expect.stringContaining("under its original name"),
+  ]);
+});
+
+it("validates named catalogs and pnpm 12 multi-document locks", () => {
+  runInit(repo.dir, false);
+  repo.remove("package-lock.json");
+  manifest("catalog:platform");
+  repo.write("pnpm-workspace.yaml", `catalogs:\n  platform:\n    '${PACKAGE}': ${VERSION}\n`);
+  const lock = `---\nimporters: { .: {} }\npackages: {}\n---\nimporters:\n  .:\n    devDependencies:\n      '${PACKAGE}':\n        specifier: 'catalog:platform'\n        version: ${VERSION}(oxlint@1.96.0)\npackages:\n  '${PACKAGE}@${VERSION}':\n    resolution: { integrity: sha512-Zml4dHVyZQ== }\n`;
+  repo.write("pnpm-lock.yaml", lock);
+  expect(runInit(repo.dir, true).ok).toBe(true);
+  repo.write(
+    "pnpm-lock.yaml",
+    lock.replace("integrity:", "tarball: https://example.invalid/archive.tgz, integrity:"),
+  );
+  expect(runInit(repo.dir, true).errors).toContainEqual(expect.stringContaining("pnpm-lock.yaml"));
+});
+
+const registryDependency = { [PACKAGE]: { specifier: VERSION, version: VERSION } };
+
+function pnpmLock(importers: Record<string, unknown>): void {
+  json("pnpm-lock.yaml", {
+    importers,
+    packages: { [`${PACKAGE}@${VERSION}`]: { resolution: { integrity: "sha512-Zml4dHVyZQ==" } } },
+  });
+}
+
+it("checks repeated pnpm importer entries across dependency sections", () => {
+  runInit(repo.dir, false);
+  pnpmLock({
+    ".": {
+      dependencies: { [PACKAGE]: { specifier: "link:../harness", version: "link:../harness" } },
+      devDependencies: registryDependency,
+    },
+  });
+  expect(runInit(repo.dir, true).errors).toEqual([expect.stringContaining("pnpm-lock.yaml")]);
+});
+
+it.each(["link", "file", "portal"])(
+  "rejects a %s: resolution in another pnpm importer",
+  (protocol) => {
+    runInit(repo.dir, false);
+    pnpmLock({
+      ".": { devDependencies: registryDependency },
+      "packages/app": {
+        dependencies: { [PACKAGE]: { specifier: VERSION, version: `${protocol}:../../harness` } },
+      },
+    });
+    expect(runInit(repo.dir, true).errors).toEqual([expect.stringContaining("pnpm-lock.yaml")]);
+  },
+);
+
+it("checks pnpm workspace aliases that declare the harness in a lockfile specifier", () => {
+  runInit(repo.dir, false);
+  pnpmLock({
+    ".": { devDependencies: registryDependency },
+    "packages/app": {
+      optionalDependencies: {
+        tooling: { specifier: `npm:${PACKAGE}@${VERSION}`, version: "file:../../harness" },
+      },
+    },
+  });
+  expect(runInit(repo.dir, true).errors).toEqual([expect.stringContaining("pnpm-lock.yaml")]);
+});
+
+it.each([
+  ["overrides", "harness-alias"],
+  ["overrides", "parent@>=1>harness-alias@>=0.1"],
+  ["resolutions", "**/@tooling/harness-alias@*"],
+  ["resolutions", "**/@tooling/harness-alias@>=0.1"],
+])("rejects non-registry %s for %s", (field, selector) => {
+  runInit(repo.dir, false);
+  const alias = field === "resolutions" ? "@tooling/harness-alias" : "harness-alias";
+  const devDependencies = { [PACKAGE]: VERSION, [alias]: `npm:${PACKAGE}@${VERSION}` };
+  packageLock(PACKAGE, alias);
+  json("package.json", { devDependencies, [field]: { [selector]: "file:../harness" } });
+  expect(runInit(repo.dir, true).errors).toEqual([expect.stringContaining("overrides")]);
+  json("package.json", { devDependencies });
+  expect(runInit(repo.dir, true).ok).toBe(true);
+});
+
+function agentHooks(agent: AgentKind): { pre: Group[]; stop: Hook } {
+  const file = { cc: CLAUDE, codex: CODEX, agy: AGY }[agent];
+  const config = JSON.parse(read(file))[agent === "agy" ? "od-harness" : "hooks"];
+  return {
+    pre: config.PreToolUse,
+    stop: agent === "agy" ? config.Stop[0] : config.Stop[0].hooks[0],
+  };
+}
+
+function shellRun(command: string, shell: "sh" | "cmd" | "powershell") {
+  const options = { cwd: repo.dir, encoding: "utf8" as const, timeout: 10_000 };
+  if (shell === "sh") return spawnSync("sh", ["-c", command], options);
+  if (shell === "cmd") {
+    return spawnSync("cmd.exe", ["/d", "/s", "/c", command], {
+      ...options,
+      windowsVerbatimArguments: true,
+    });
+  }
+  return spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "-"], {
+    ...options,
+    input: `${command}\r\nexit $LASTEXITCODE\r\n`,
+  });
+}
+
+function runGeneratedHook(agent: AgentKind, hook: Hook) {
+  if (agent === "cc") {
+    const result = spawnSync(hook.command, hook.args ?? [], {
+      cwd: repo.dir,
+      encoding: "utf8",
+      env: childEnv({ CLAUDE_PROJECT_DIR: repo.dir }),
+    });
+    return [{ launcher: "exec", result }];
+  }
+  const shells =
+    process.platform === "win32" ? (["cmd", "powershell"] as const) : (["sh"] as const);
+  return shells.map((launcher) => ({ launcher, result: shellRun(hook.command, launcher) }));
+}
+
+it.each(["cc", "codex", "agy"] as const)(
+  "routes %s deny and Stop hooks and keeps the instruction stub small",
+  async (agent) => {
+    runInit(repo.dir, false);
+    const { pre, stop } = agentHooks(agent);
+    const tool = agent === "agy" ? "run_command" : "Bash";
+    const command = "git push origin main";
+    const result = await dispatchHook(createCoreHookRegistry(), {
+      agent,
+      event: "pre-bash",
+      repoRoot: repo.dir,
+      rawStdin: JSON.stringify(
+        agent === "agy"
+          ? { cwd: repo.dir, toolCall: { name: tool, args: { CommandLine: command } } }
+          : { cwd: repo.dir, tool_name: tool, tool_input: { command } },
+      ),
+    });
+    const output = JSON.parse(result.output.stdout);
+    expect(agent === "agy" ? output.decision : output.hookSpecificOutput.permissionDecision).toBe(
+      "deny",
+    );
+    expect(pre.some((entry) => new RegExp(entry.matcher ?? "^$").test(tool))).toBe(true);
+    expect(stop.args?.at(-1) ?? stop.command.split(" ").at(-1)).toBe("stop");
+    expect(stop.timeout).toBe(180);
+    expect(read("CLAUDE.md")).toBe("@AGENTS.md\n");
+    expect(Buffer.byteLength(read("AGENTS.md"))).toBeLessThanOrEqual(12_288);
+  },
+);
+
+it.each(["cc", "codex", "agy"] as const)("passes the generated %s arguments to Node", (agent) => {
+  runInit(repo.dir, false);
+  json(`node_modules/${PACKAGE}/package.json`, {
+    name: PACKAGE,
+    exports: { "./hook": "./hook.cjs" },
+  });
+  repo.write(
+    `node_modules/${PACKAGE}/hook.cjs`,
+    "exports.runHook = (...args) => console.log(JSON.stringify(args));\n",
+  );
+  const config = agentHooks(agent).pre[0]?.hooks[0];
+  if (!config) throw new Error("missing generated command");
+  for (const { launcher, result } of runGeneratedHook(agent, config)) {
+    expect(result.status, `${launcher}: ${result.stderr}`).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([agent, "pre-bash"]);
+  }
+});
+
+it.each(["cc", "codex", "agy"] as const)(
+  "lets %s continue when the harness is missing",
+  (agent) => {
+    runInit(repo.dir, false);
+    const { pre } = agentHooks(agent);
+    for (const hook of pre.flatMap((group) => group.hooks)) {
+      for (const { launcher, result } of runGeneratedHook(agent, hook)) {
+        expect(result.status, `${launcher}: ${result.stderr}`).toBe(0);
+        const notice = expect.stringContaining("od-harness is not installed");
+        expect(JSON.parse(result.stdout)).toEqual(
+          agent === "agy" ? { decision: "allow", reason: notice } : { systemMessage: notice },
+        );
+      }
+    }
+  },
+);
+
+it.each(["cc", "codex", "agy"] as const)(
+  "reports a %s hook load error and blocks only pre-tool hooks",
+  (agent) => {
+    runInit(repo.dir, false);
+    json(`node_modules/${PACKAGE}/package.json`, {
+      name: PACKAGE,
+      exports: { "./hook": "./hook.cjs" },
+    });
+    repo.write(`node_modules/${PACKAGE}/hook.cjs`, "throw new Error('fixture load failure');\n");
+    const { pre, stop } = agentHooks(agent);
+    for (const hook of [...pre.flatMap((group) => group.hooks), stop]) {
+      for (const { launcher, result } of runGeneratedHook(agent, hook)) {
+        expect(result.status, `${launcher}: ${result.stderr}`).toBe(hook === stop ? 0 : 2);
+        expect(result.stderr).toContain("od-harness hook could not load");
+      }
+    }
+  },
+);

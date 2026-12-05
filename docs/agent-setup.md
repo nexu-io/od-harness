@@ -1,0 +1,21 @@
+# Set up the agent harness
+
+Pin `@opendesignai/harness` to an exact registry version in the repository, commit the npm or pnpm lockfile, and install the dependencies with `npm ci` or `pnpm install --frozen-lockfile`. Run `od-harness init` from the repository root through `npm exec -- od-harness init` or `pnpm exec od-harness init`.
+
+Declare the dependency as `@opendesignai/harness` in `package.json` so the launchers and `doctor` can find the installation.
+
+Review and commit `.claude/settings.json`, `.codex/hooks.json`, `.codex/rules/od-harness.rules`, `.agents/hooks.json`, `CLAUDE.md`, and `.gitattributes`. Keep shared instructions in `AGENTS.md`, which the generated `CLAUDE.md` imports. `init` merges Claude Code hooks and deny rules with existing settings. It regenerates the other agents' hook files and the harness rules file. Put repository-specific Codex rules in a separate `.rules` file.
+
+Give each generated path an owner in CODEOWNERS. `od-harness init --check` checks the generated configuration, the last matching CODEOWNERS rule for each generated file, and the harness pin and registry resolution. It reads files without writing them.
+
+If either command reports `disableAllHooks`, remove the setting from `.claude/settings.json` to enable the Claude Code hooks.
+
+## Trust each checkout
+
+- **Claude Code.** Start `claude` from the repository root and accept the workspace trust prompt after reviewing the repository. Claude Code loads the committed `.claude/settings.json` from the launch directory, so starting in a subdirectory leaves the project hooks and deny rules inactive.
+- **Codex.** Start `codex` in the checkout and trust the project. Open `/hooks`, review each repository hook, and trust it. If a hook definition changes or you create a new clone, recheck trust with `od-harness doctor` and review any pending entries in `/hooks`.
+- **Antigravity CLI.** Start `agy` in the workspace and approve folder trust when prompted. Use `/hooks` to check that the `od-harness` hooks from `.agents/hooks.json` are active.
+
+`od-harness doctor` checks the package under the repository's `node_modules` against the declared version. It reads project configuration and hook trust from the local Codex app-server. It starts no agent session and changes no trust settings.
+
+The repository's CI gates determine merge eligibility. Keep root `AGENTS.md` within 12,288 bytes, each instruction file within 24,000 bytes, and each instruction chain within 28,672 bytes.
