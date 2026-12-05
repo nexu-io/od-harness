@@ -3,6 +3,9 @@
 rules:
   self-repository:
     ignore:
-      # ci.yml calls gates.yml as ./.github/workflows/gates.yml. Whether to switch to the `$/`
-      # form is decided in the next change to ci.yml.
-      - ci.yml:20
+      # ci.yml calls gates.yml as ./.github/workflows/gates.yml. It stays so: actionlint 1.7.12,
+      # the latest release, rejects the `$/` form (rhysd/actionlint#780), and a reusable workflow
+      # called with ./ comes from the caller's commit, not from the runner's file system. Switch
+      # to `$/` once actionlint accepts it. test/workflow-lint.test.ts checks that the line below
+      # is still that call.
+      - ci.yml:22

@@ -488,6 +488,6 @@ describe("Plan 2.4.3 fault-injection suite across all registered handlers and ag
 
     // Confirm registry keys match ALL_HOOK_EVENTS exactly
     const reg: HookRegistry = coreRegistry;
-    expect(Object.keys(reg).sort()).toEqual([...ALL_HOOK_EVENTS].sort());
+    expect(Object.keys(reg).toSorted()).toEqual([...ALL_HOOK_EVENTS].toSorted());
   });
 });

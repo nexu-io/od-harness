@@ -52,18 +52,20 @@
     "check": "pnpm format:check && pnpm lint && pnpm size && pnpm build && pnpm typecheck && pnpm test && pnpm knip"
   },
   "dependencies": {
-    "@eslint-community/eslint-plugin-eslint-comments": "catalog:",
     "jscpd": "catalog:",
     "knip": "catalog:",
     "oxc-parser": "catalog:"
   },
   "devDependencies": {
+    "@arethetypeswrong/core": "catalog:",
+    "@eslint-community/eslint-plugin-eslint-comments": "catalog:",
     "@od-harness/ts-eslint-parser": "workspace:*",
     "@types/node": "catalog:",
     "@typescript-eslint/types": "catalog:",
     "eslint": "catalog:",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
+    "publint": "catalog:",
     "tsdown": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",

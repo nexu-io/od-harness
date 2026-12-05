@@ -41,7 +41,7 @@ function oxlint(
 }
 
 function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
+  const sorted = values.toSorted((a, b) => a - b);
   return Math.round(sorted[Math.floor(sorted.length / 2)] as number);
 }
 
@@ -97,7 +97,7 @@ for (const snapshot of snapshots) {
   // 4. Single-file cold start (new process each time, 5 runs, median).
   const bySize = files
     .map((f) => ({ f, lines: readFileSync(path.join(tree, f), "utf8").split("\n").length }))
-    .sort((a, b) => a.lines - b.lines);
+    .toSorted((a, b) => a.lines - b.lines);
   const largest = bySize[bySize.length - 1];
   const medianFile = bySize[Math.floor(bySize.length / 2)];
   const timing: Record<string, { file: string; lines: number; ms: number }> = {};
@@ -132,7 +132,7 @@ for (const snapshot of snapshots) {
   // 6. Overflow: one new locale branch in the file with the most existing ones.
   const localeFiles = Object.entries(baseline)
     .map(([file, rules]) => [file, rules["od/no-locale-branch"]?.count ?? 0] as const)
-    .sort((a, b) => b[1] - a[1]);
+    .toSorted((a, b) => b[1] - a[1]);
   let overflow: Record<string, unknown> = {};
   const target = localeFiles[0];
   if (target && target[1] > 0) {
@@ -162,7 +162,9 @@ for (const snapshot of snapshots) {
     fullRunMs: Math.round(full.ms),
     parseErrors: parseErrors.length,
     parseErrorSamples: parseErrors.slice(0, 5).map((d) => `${d.filename}: ${d.message}`),
-    perRule: Object.fromEntries(Object.entries(perRule).sort((a, b) => b[1].total - a[1].total)),
+    perRule: Object.fromEntries(
+      Object.entries(perRule).toSorted((a, b) => b[1].total - a[1].total),
+    ),
     timing,
     baseline: {
       exit: suppress.status,

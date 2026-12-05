@@ -159,6 +159,13 @@ function line(item: KnipItem): { line?: number } {
   return item.line === undefined ? {} : { line: item.line };
 }
 
+function readPackageJson(dir: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")) as Record<
+    string,
+    unknown
+  >;
+}
+
 /**
  * Both sides are analysed with the working tree's knip configuration, so only code changes count:
  * a configuration change (owner-reviewed) neither creates nor hides findings by itself.
@@ -169,10 +176,8 @@ function applyWorkingConfig(cwd: string, baseDir: string): void {
     if (existsSync(path.join(cwd, file)))
       copyFileSync(path.join(cwd, file), path.join(baseDir, file));
   }
-  const read = (dir: string): Record<string, unknown> =>
-    JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")) as Record<string, unknown>;
-  const head = read(cwd);
-  const base = read(baseDir);
+  const head = readPackageJson(cwd);
+  const base = readPackageJson(baseDir);
   if (JSON.stringify(head.knip) === JSON.stringify(base.knip)) return;
   if (head.knip === undefined) delete base.knip;
   else base.knip = head.knip;

@@ -116,7 +116,7 @@ describe("release.yml", () => {
       "Upload the tarball",
     ];
     const positions = order.map((name) => position(verify, name));
-    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    expect(positions).toEqual(positions.toSorted((a, b) => a - b));
     expect(stepIn(verify, "Install").run).toBe("pnpm install --frozen-lockfile");
     expect(stepIn(verify, "Check").run).toBe("pnpm check");
     expect(stepIn(verify, "Smoke test the packed tarball").run).toBe("pnpm smoke");
@@ -143,7 +143,7 @@ describe("release.yml", () => {
     );
     const order = ["Download the tarball", "Verify the tarball", "Publish"];
     const positions = order.map((name) => position(publish, name));
-    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    expect(positions).toEqual(positions.toSorted((a, b) => a - b));
     expect(stepIn(publish, "Verify the tarball").env).toEqual({
       TARBALL: "${{ needs.verify.outputs.tarball }}",
       SHA256: "${{ needs.verify.outputs.sha256 }}",
@@ -292,7 +292,7 @@ export -f pnpm
       .update(readFileSync(path.join(result.dir, "pkg-1.tgz")))
       .digest("hex");
     expect(result.outputs.sha256).toBe(sha256);
-    expect(readdirSync(result.dir).sort()).toEqual(["pkg-1.tgz", "pkg-1.tgz.sha256"]);
+    expect(readdirSync(result.dir).toSorted()).toEqual(["pkg-1.tgz", "pkg-1.tgz.sha256"]);
     expect(readFileSync(path.join(result.dir, "pkg-1.tgz.sha256"), "utf8")).toBe(
       `${sha256}  pkg-1.tgz\n`,
     );

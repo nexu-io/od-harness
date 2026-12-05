@@ -73,6 +73,17 @@ describe("workflow-lint.yml", () => {
   });
 });
 
+describe("zizmor.yml", () => {
+  it("ignores self-repository only on the lines that call a workflow of this repository with ./", () => {
+    const config = load<{ rules: Record<string, { ignore: string[] }> }>(".github/zizmor.yml");
+    for (const entry of config.rules["self-repository"]?.ignore ?? []) {
+      const [workflow = "", line = "0"] = entry.split(":");
+      const source = read(path.join(".github/workflows", workflow)).split("\n")[Number(line) - 1];
+      expect(source, entry).toMatch(/^\s*(?:- )?uses: \.\//);
+    }
+  });
+});
+
 describe("dependabot.yml", () => {
   it("updates GitHub Actions once a week, and nothing else", () => {
     const config = load<{ version: number; updates: Record<string, unknown>[] }>(

@@ -1,11 +1,12 @@
 // od-harness size: file size budget. New non-test source files stay within 800 lines, tests and
 // stylesheets within 1,500. Files that were already over budget are frozen at their current size
 // in .harness/size-baseline.json and may only shrink.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
 import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
-import { UsageError, listFiles } from "./git.ts";
+import { errorCode } from "./fs-errors.ts";
+import { EnvironmentError, UsageError, listFiles } from "./git.ts";
 
 const SOURCE_LIMIT = 800;
 const LARGE_LIMIT = 1500;
@@ -48,15 +49,16 @@ export function readSizeBaseline(text: string, origin: string): SizeBaseline {
   try {
     parsed = JSON.parse(text);
   } catch (error) {
-    throw new UsageError(`${origin} is not valid JSON: ${String(error)}`);
+    throw new EnvironmentError(`${origin} is not valid JSON: ${String(error)}`);
   }
-  const files = (parsed as { files?: unknown }).files;
+  const files =
+    typeof parsed === "object" && parsed !== null ? (parsed as { files?: unknown }).files : null;
   if (typeof files !== "object" || files === null || Array.isArray(files)) {
-    throw new UsageError(`${origin} must look like {"files": {"path": lines}}`);
+    throw new EnvironmentError(`${origin} must look like {"files": {"path": lines}}`);
   }
   for (const [file, lines] of Object.entries(files)) {
     if (!Number.isInteger(lines) || (lines as number) < 0) {
-      throw new UsageError(`${origin}: "${file}" must map to a non-negative integer`);
+      throw new EnvironmentError(`${origin}: "${file}" must map to a non-negative integer`);
     }
   }
   return { files: files as Record<string, number> };
@@ -64,9 +66,24 @@ export function readSizeBaseline(text: string, origin: string): SizeBaseline {
 
 export function formatSizeBaseline(baseline: SizeBaseline): string {
   const files = Object.fromEntries(
-    Object.entries(baseline.files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    Object.entries(baseline.files).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   );
   return `${JSON.stringify({ files }, null, 2)}\n`;
+}
+
+/**
+ * Classifies a path without following a symbolic link at its final component.
+ */
+function kindOf(cwd: string, file: string): "missing" | "file" | "other" {
+  const abs = path.join(cwd, file);
+  try {
+    return lstatSync(abs).isFile() ? "file" : "other";
+  } catch (error) {
+    const code = errorCode(error);
+    if (code === "ENOENT" || code === "ENOTDIR") return "missing";
+    if (code === "ELOOP") return "other";
+    throw error;
+  }
 }
 
 export function runSize(options: SizeOptions): SizeResult {
@@ -86,9 +103,10 @@ export function runSize(options: SizeOptions): SizeResult {
   const sizes = new Map<string, number>();
   for (const file of listFiles(cwd)) {
     if (!SOURCE_EXT.test(file) || ignored(file)) continue;
-    const abs = path.join(cwd, file);
-    if (!existsSync(abs)) continue; // deleted in the working tree but still in the index
-    sizes.set(file, countLines(readFileSync(abs, "utf8")));
+    // Only regular files count. Git also lists files deleted in the working tree but still in the
+    // index, symbolic links (to a file or a directory) and submodules (directories).
+    if (kindOf(cwd, file) !== "file") continue;
+    sizes.set(file, countLines(readFileSync(path.join(cwd, file), "utf8")));
   }
 
   const errors: string[] = [];
@@ -100,8 +118,13 @@ export function runSize(options: SizeOptions): SizeResult {
     const lines = sizes.get(file);
     const limit = limitFor(file);
     if (lines === undefined) {
-      const exists = existsSync(path.join(cwd, file));
-      const why = exists ? `is excluded by ${HARNESS_CONFIG} (size.ignore)` : "no longer exists";
+      const kind = kindOf(cwd, file);
+      const exists = kind !== "missing";
+      const why = !exists
+        ? "no longer exists"
+        : kind === "file"
+          ? `is excluded by ${HARNESS_CONFIG} (size.ignore)`
+          : "is not a regular file (a symbolic link or a submodule), which size does not count";
       // A moved file keeps its frozen size only through `baseline move`; --update would drop it.
       const moved = exists
         ? ""

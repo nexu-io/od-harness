@@ -37,6 +37,64 @@ function setup(): string {
   return repo.commit("base");
 }
 
+/** A module with a tagged export list that holds a brace in a comment, plus `names`. */
+const taggedList = (names: string): string =>
+  `const other = 1;\nconst hidden = 2;\n/** @public */\nexport {\n  other, // see {}\n${names}};\n`;
+
+/** A package in the repository's node_modules. */
+const pkg = (name: string, extra = ""): void =>
+  repo.write(
+    `node_modules/${name}/package.json`,
+    `{"name":"${name}","version":"1.0.0","type":"module","main":"index.js"${extra}}`,
+  );
+
+/** The version of oxc-parser that `from` resolves. */
+const parserVersion = (from: string): string =>
+  (createRequire(from)("oxc-parser/package.json") as { version: string }).version;
+
+// U8 of the review: knip loads vite.config.ts at the base, which imports fake-plugin; a change
+// that drops the plugin leaves the working tree's node_modules without it.
+function setupPlugin(): string {
+  repo.write(".gitignore", "node_modules/\n");
+  pkg("vite");
+  repo.write("node_modules/vite/index.js", "export const defineConfig = (c) => c;\n");
+  pkg("fake-plugin");
+  repo.write("node_modules/fake-plugin/index.js", 'export default () => ({ name: "fake" });\n');
+  repo.write(
+    "package.json",
+    JSON.stringify({
+      name: "app",
+      private: true,
+      type: "module",
+      main: "src/index.ts",
+      devDependencies: { vite: "1.0.0", "fake-plugin": "1.0.0" },
+    }),
+  );
+  repo.write(
+    "vite.config.ts",
+    'import { defineConfig } from "vite";\nimport fake from "fake-plugin";\nexport default defineConfig({ plugins: [fake()] });\n',
+  );
+  repo.write("src/index.ts", "console.log(1);\n");
+  const base = repo.commit("base");
+  repo.write(
+    "package.json",
+    JSON.stringify({
+      name: "app",
+      private: true,
+      type: "module",
+      main: "src/index.ts",
+      devDependencies: { vite: "1.0.0" },
+    }),
+  );
+  repo.write(
+    "vite.config.ts",
+    'import { defineConfig } from "vite";\nexport default defineConfig({});\n',
+  );
+  rmSync(path.join(repo.dir, "node_modules/fake-plugin"), { recursive: true });
+  repo.commit("drop the plugin");
+  return base;
+}
+
 describe("od-harness unused", () => {
   it("tolerates what the base already has, and leaves the installed node_modules alone", () => {
     const base = setup();
@@ -151,11 +209,9 @@ describe("od-harness unused", () => {
   );
 
   it("fails on a name added to a tagged export list that holds a brace in a comment", () => {
-    const list = (names: string): string =>
-      `const other = 1;\nconst hidden = 2;\n/** @public */\nexport {\n  other, // see {}\n${names}};\n`;
-    repo.write("src/api.ts", list(""));
+    repo.write("src/api.ts", taggedList(""));
     const base = setup();
-    repo.write("src/api.ts", list("  hidden,\n"));
+    repo.write("src/api.ts", taggedList("  hidden,\n"));
     repo.commit("add a name to the list");
     const errors = runUnused({ cwd: repo.dir, base }).errors.join("\n");
     expect(errors).toMatch(/or exports under such a tag: src\/api\.ts:3 \(@public\)\./);
@@ -368,51 +424,6 @@ describe("od-harness unused", () => {
   describe("a change that removes a package a configuration file of the base imports", () => {
     // U8 of the review: knip loads vite.config.ts at the base, which imports fake-plugin; the
     // change drops the plugin, so the working tree's node_modules no longer has it.
-    const pkg = (name: string, extra = ""): void =>
-      repo.write(
-        `node_modules/${name}/package.json`,
-        `{"name":"${name}","version":"1.0.0","type":"module","main":"index.js"${extra}}`,
-      );
-    function setupPlugin(): string {
-      repo.write(".gitignore", "node_modules/\n");
-      pkg("vite");
-      repo.write("node_modules/vite/index.js", "export const defineConfig = (c) => c;\n");
-      pkg("fake-plugin");
-      repo.write("node_modules/fake-plugin/index.js", 'export default () => ({ name: "fake" });\n');
-      repo.write(
-        "package.json",
-        JSON.stringify({
-          name: "app",
-          private: true,
-          type: "module",
-          main: "src/index.ts",
-          devDependencies: { vite: "1.0.0", "fake-plugin": "1.0.0" },
-        }),
-      );
-      repo.write(
-        "vite.config.ts",
-        'import { defineConfig } from "vite";\nimport fake from "fake-plugin";\nexport default defineConfig({ plugins: [fake()] });\n',
-      );
-      repo.write("src/index.ts", "console.log(1);\n");
-      const base = repo.commit("base");
-      repo.write(
-        "package.json",
-        JSON.stringify({
-          name: "app",
-          private: true,
-          type: "module",
-          main: "src/index.ts",
-          devDependencies: { vite: "1.0.0" },
-        }),
-      );
-      repo.write(
-        "vite.config.ts",
-        'import { defineConfig } from "vite";\nexport default defineConfig({});\n',
-      );
-      rmSync(path.join(repo.dir, "node_modules/fake-plugin"), { recursive: true });
-      repo.commit("drop the plugin");
-      return base;
-    }
 
     it("installs the base's own dependencies and analyses it again", () => {
       const base = setupPlugin();
@@ -503,9 +514,9 @@ describe("KNIP_CONFIGS", () => {
 describe("oxc-parser", () => {
   it("is the version knip reads JSDoc tags with", () => {
     // The comments od-harness checks are the comments knip reads only with the same parser.
-    const version = (from: string): string =>
-      (createRequire(from)("oxc-parser/package.json") as { version: string }).version;
-    expect(version(import.meta.url)).toBe(version(createRequire(import.meta.url).resolve("knip")));
+    expect(parserVersion(import.meta.url)).toBe(
+      parserVersion(createRequire(import.meta.url).resolve("knip")),
+    );
   });
 });
 
@@ -619,9 +630,9 @@ describe("taggedDeclarations", () => {
   });
 });
 
-describe("addedFindings and followRenames", () => {
-  const f = (type: Finding["type"], file: string, name = file): Finding => ({ type, file, name });
+const f = (type: Finding["type"], file: string, name = file): Finding => ({ type, file, name });
 
+describe("addedFindings and followRenames", () => {
   it("counts duplicates and ignores lines", () => {
     const base = [f("exports", "a.ts", "x"), { ...f("exports", "a.ts", "y"), line: 3 }];
     const head = [

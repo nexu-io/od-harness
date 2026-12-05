@@ -2,7 +2,7 @@
 // check that Oxlint reports od rules and that the od-harness CLI works: size, ratchet, clones,
 // unused and baseline move, and the gates of gates.yml with clones and unused turned on.
 // Run: pnpm smoke [--keep]
-// Needs network access (the consumer installs oxlint and the eslint-comments plugin).
+// Needs network access (the consumers install oxlint and the harness dependencies).
 import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import {
   type Diagnostic,
@@ -107,6 +108,18 @@ console.log(`packed ${path.basename(tarball)}`);
 // What the tarball ships: the license, no internal drafts, and a publishable package.json.
 const packed = must("tar", ["-tzf", tarball], work).split("\n");
 check("the tarball contains LICENSE", packed.includes("package/LICENSE"));
+check(
+  "the tarball contains the licenses of the bundled packages",
+  packed.includes("package/dist/THIRD-PARTY-LICENSES.md"),
+);
+// Declarations only for the package's export "."; the CLI and dist/eslint-comments.mjs are run, not
+// imported.
+const declarations = packed.filter((f) => /\.d\.[cm]?ts$/.test(f));
+check(
+  "the tarball ships declarations for the library entry only",
+  JSON.stringify(declarations) === JSON.stringify(["package/dist/plugin.d.mts"]),
+  declarations.join(", "),
+);
 check(
   "the tarball leaves out docs/upstream (issue drafts)",
   !packed.some((f) => f.startsWith("package/docs/upstream/")),
@@ -241,6 +254,45 @@ for (const manager of ["npm", "pnpm"] as const) {
   writeFileSync(path.join(app, "studio/src/__fixtures__/copy.ts"), CJK_SOURCE);
   if (manager === "npm") must("npm", ["install", "--no-audit", "--no-fund"], app);
   else must(pnpm, ["install", "--config.confirmModulesPurge=false"], app);
+  // The eslint-comments plugin is bundled into dist, so its peer dependency eslint is not installed.
+  const installed =
+    manager === "pnpm"
+      ? readdirSync(path.join(app, "node_modules/.pnpm"))
+      : readdirSync(path.join(app, "node_modules")).flatMap((name) =>
+          name.startsWith("@")
+            ? readdirSync(path.join(app, "node_modules", name)).map((sub) => `${name}/${sub}`)
+            : [name],
+        );
+  const eslintPackages = installed.filter((name) =>
+    /^(?:eslint|@eslint(?:-community)?[+/][^@]+)(?:@|$)/.test(name),
+  );
+  check(
+    "installing the harness installs no eslint package",
+    eslintPackages.length === 0,
+    eslintPackages.join(", "),
+  );
+
+  // The public entry exports the plugin and VERSION; the plugin file the base preset loads exports
+  // the plugin alone (no internal helpers).
+  const commentsUrl = pathToFileURL(
+    path.join(app, "node_modules/@opendesignai/harness/dist/eslint-comments.mjs"),
+  ).href;
+  const exported = run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const lib = await import("@opendesignai/harness");
+const comments = await import(${JSON.stringify(commentsUrl)});
+console.log(JSON.stringify([Object.keys(lib).toSorted(), Object.keys(comments)]));`,
+    ],
+    app,
+  );
+  check(
+    "the package exports the plugin and VERSION; dist/eslint-comments.mjs only the plugin",
+    exported.stdout.trim() === JSON.stringify([["VERSION", "default"], ["default"]]),
+    exported.stdout.trim() || exported.stderr.trim(),
+  );
 
   const oxlint = path.join(app, "node_modules/.bin/oxlint");
   const lint = run(oxlint, ["-f", "json", "studio"], app);
@@ -326,6 +378,12 @@ for (const manager of ["npm", "pnpm"] as const) {
   must("git", ["config", "user.name", "smoke"], app);
   writeFileSync(path.join(app, ".gitignore"), "node_modules/\n");
   const cli = path.join(app, "node_modules/.bin/od-harness");
+  const version = run(cli, ["--version"], app);
+  check(
+    "od-harness --version prints the packed version",
+    version.status === 0 && version.stdout.trim() === manifest.version,
+    `exit ${version.status}: ${version.stdout.trim() || version.stderr.trim()}`,
+  );
   const size = run(cli, ["size"], app);
   check("od-harness size passes on a small project", size.status === 0, size.stdout.trim());
 

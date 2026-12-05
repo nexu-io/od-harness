@@ -405,7 +405,7 @@ const inFile = (file: string): string[] =>
   diagnostics
     .filter((d) => d.filename === file)
     .map((d) => `${d.labels?.[0]?.span.line ?? 0} ${d.code ?? `${d.severity} ${d.message}`}`)
-    .sort();
+    .toSorted();
 
 beforeAll(() => {
   // Oxlint resolves `extends` from the real path (macOS: /tmp -> /private/tmp).
@@ -514,9 +514,9 @@ afterAll(() => {
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("presets under Oxlint", () => {
-  const shell = (): string[] => inFile("studio/src/motion/Shell.tsx");
+const shell = (): string[] => inFile("studio/src/motion/Shell.tsx");
 
+describe("presets under Oxlint", () => {
   it("fails the run", () => {
     expect(exitCode).toBe(1);
   });
@@ -549,6 +549,13 @@ describe("od/no-cjk-literal in tests and fixtures", () => {
   });
 });
 
+// Rejected twice: by the eslint-comments guard and by Oxlint's native no-abusive-eslint-disable,
+// which still works if the JS plugins fail to load.
+const rejectedTwice = (line: number): string[] => [
+  `${line} eslint-comments(no-restricted-disable)`,
+  `${line} unicorn(no-abusive-eslint-disable)`,
+];
+
 describe("disable comments that name no rule", () => {
   it("never crash a JS plugin (only directives that target a guard throw an unsuppressible error)", () => {
     const guardFiles = new Set(
@@ -558,20 +565,14 @@ describe("disable comments that name no rule", () => {
     expect(crashes.filter((d) => !guardFiles.has(d.filename ?? ""))).toEqual([]);
   });
 
-  // Rejected twice: by the eslint-comments guard and by Oxlint's native no-abusive-eslint-disable,
-  // which still works if the JS plugins fail to load.
-  const rejected = (line: number): string[] => [
-    `${line} eslint-comments(no-restricted-disable)`,
-    `${line} unicorn(no-abusive-eslint-disable)`,
-  ];
   it.each([
-    ["block.ts", [...rejected(1), "4 od(no-raw-storage)"]],
-    ["whole-file.ts", rejected(1)],
-    ["next-line.ts", [...rejected(1), "3 od(no-raw-storage)"]],
-    ["same-line.ts", [...rejected(1), "2 od(no-raw-storage)"]],
-    ["oxlint-block.ts", [...rejected(1), "4 od(no-raw-storage)"]],
-    ["oxlint-next-line.ts", [...rejected(2), "4 od(no-raw-storage)"]],
-    ["indented.ts", rejected(2)],
+    ["block.ts", [...rejectedTwice(1), "4 od(no-raw-storage)"]],
+    ["whole-file.ts", rejectedTwice(1)],
+    ["next-line.ts", [...rejectedTwice(1), "3 od(no-raw-storage)"]],
+    ["same-line.ts", [...rejectedTwice(1), "2 od(no-raw-storage)"]],
+    ["oxlint-block.ts", [...rejectedTwice(1), "4 od(no-raw-storage)"]],
+    ["oxlint-next-line.ts", [...rejectedTwice(2), "4 od(no-raw-storage)"]],
+    ["indented.ts", rejectedTwice(2)],
   ])(
     "%s: rejected on the comment's line; od/* still runs on the rest of the file",
     (file, want) => {

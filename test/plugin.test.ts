@@ -9,7 +9,7 @@ import { ruleCases } from "./rules/index.ts";
 const root = path.resolve(import.meta.dirname, "..");
 const readJson = <T>(file: string): T =>
   JSON.parse(readFileSync(path.join(root, file), "utf8")) as T;
-const rules = Object.keys(plugin.rules).sort();
+const rules = Object.keys(plugin.rules).toSorted();
 const PRESETS = ["base", "platform-boundary", "product"] as const;
 // Oxlint's React Compiler-derived correctness rules: off in base, on in the opt-in react-compiler
 // preset (docs/decisions/0002-react-compiler-rules.md).
@@ -31,7 +31,7 @@ describe("plugin", () => {
   });
 
   it("every rule has RuleTester cases with valid and invalid entries", () => {
-    expect(Object.keys(ruleCases).sort()).toEqual(rules);
+    expect(Object.keys(ruleCases).toSorted()).toEqual(rules);
     for (const name of rules) {
       expect(ruleCases[name]?.valid.length, name).toBeGreaterThan(0);
       expect(ruleCases[name]?.invalid.length, name).toBeGreaterThan(0);
@@ -39,7 +39,7 @@ describe("plugin", () => {
   });
 
   it("docs/rules holds one page per rule and nothing else", () => {
-    expect(readdirSync(path.join(root, "docs/rules")).sort()).toEqual(
+    expect(readdirSync(path.join(root, "docs/rules")).toSorted()).toEqual(
       rules.map((name) => `${name}.md`),
     );
   });
@@ -94,12 +94,12 @@ describe("presets", () => {
     const enabled = new Set<string>();
     for (const name of PRESETS) {
       const preset = readJson<{ rules: Record<string, unknown> }>(`presets/rules/${name}.json`);
-      for (const id of Object.keys(preset.rules).filter((id) => id.startsWith("od/"))) {
+      for (const id of Object.keys(preset.rules).filter((key) => key.startsWith("od/"))) {
         expect(rules, id).toContain(id.slice(3));
         enabled.add(id.slice(3));
       }
     }
-    expect([...enabled].sort()).toEqual(rules);
+    expect([...enabled].toSorted()).toEqual(rules);
   });
 
   it("base forbids disabling od/*, rules-of-hooks and its guards inline, reports unused directives and fails on warnings", () => {
@@ -126,6 +126,20 @@ describe("presets", () => {
     expect(readJson("presets/react-compiler.json")).toEqual({
       plugins: ["react"],
       rules: Object.fromEntries(REACT_COMPILER_RULES.map((id) => [id, "error"])),
+    });
+  });
+
+  it("this repository also turns on what od-platform does: import, vitest, suspicious, no-explicit-any, no-cycle", () => {
+    const own = readJson<{
+      plugins?: string[];
+      categories?: Record<string, string>;
+      rules?: Record<string, unknown>;
+    }>(".oxlintrc.json");
+    expect(own.plugins).toEqual(expect.arrayContaining(["import", "vitest"]));
+    expect(own.categories).toMatchObject({ suspicious: "error" });
+    expect(own.rules).toMatchObject({
+      "typescript/no-explicit-any": "error",
+      "import/no-cycle": "error",
     });
   });
 

@@ -127,6 +127,9 @@ afterAll(() => {
   if (root) rmSync(root, { recursive: true, force: true });
 });
 
+const sortByPosition = <T extends { line: number; column: number }>(list: T[]): T[] =>
+  list.toSorted((a, b) => a.line - b.line || a.column - b.column);
+
 describe("Oxlint reports exactly what RuleTester expects", () => {
   it("covers every RuleTester case", () => {
     expect(results.size).toBe(jobs.length);
@@ -137,10 +140,8 @@ describe("Oxlint reports exactly what RuleTester expects", () => {
     it.each(ruleJobs.map((j) => [j.index, j] as const))("case %i", (_index, job) => {
       const actual = results.get(`${job.rule}#${job.index}`);
       if (actual instanceof Error) throw actual;
-      const sort = <T extends { line: number; column: number }>(list: T[]): T[] =>
-        [...list].sort((a, b) => a.line - b.line || a.column - b.column);
-      const got = sort(actual ?? []);
-      const want = sort(job.expected);
+      const got = sortByPosition(actual ?? []);
+      const want = sortByPosition(job.expected);
       expect(
         got.map((d) => ({ rule: d.rule, line: d.line, column: d.column })),
         job.code,

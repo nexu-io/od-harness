@@ -41,6 +41,20 @@ import {
 import { unwrapCommand } from "./wrappers.ts";
 import { extractCommandWriteTargets } from "./writes.ts";
 
+/** Name of the shell reading this pipeline stage's stdin as its program, if any (row 21). */
+function stdinShellOf(cmd: CommandNode, state: ShellState): string | null {
+  if (cmd.type === "subshell" || cmd.type === "group") return firstStdinShell(cmd.body, state);
+  if (cmd.type !== "simple") return null;
+  const unwrapped = unwrapCommand(
+    cmd.words.map((w) => resolveWordStaticOnly(w, state)),
+    state.cwd,
+  );
+  const name = unwrapped.cmdName;
+  if (name !== null && SHELL_INTERPRETERS.has(name)) return name;
+  if ((name === "source" || name === ".") && isStdinPath(unwrapped.args[0]?.value)) return name;
+  return null;
+}
+
 export function analyzeShellCommand(command: string, initialCwd: string): ShellAnalysis {
   const commands: AnalyzedCommand[] = [];
   const envAssignments: AnalyzedEnvAssignment[] = [];
@@ -222,20 +236,6 @@ export function analyzeShellCommand(command: string, initialCwd: string): ShellA
         walkPipeline(item.pipeline, state);
       }
     }
-  }
-
-  /** Name of the shell reading this pipeline stage's stdin as its program, if any (row 21). */
-  function stdinShellOf(cmd: CommandNode, state: ShellState): string | null {
-    if (cmd.type === "subshell" || cmd.type === "group") return firstStdinShell(cmd.body, state);
-    if (cmd.type !== "simple") return null;
-    const unwrapped = unwrapCommand(
-      cmd.words.map((w) => resolveWordStaticOnly(w, state)),
-      state.cwd,
-    );
-    const name = unwrapped.cmdName;
-    if (name !== null && SHELL_INTERPRETERS.has(name)) return name;
-    if ((name === "source" || name === ".") && isStdinPath(unwrapped.args[0]?.value)) return name;
-    return null;
   }
 
   function walkPipeline(pipeline: PipelineNode, state: ShellState): void {

@@ -2,7 +2,10 @@
 import { parseArgs } from "node:util";
 import { runBaselineMove } from "./baseline-move.ts";
 import { runClones } from "./clones.ts";
-import { EnvironmentError, MOVE_SIMILARITY, UsageError } from "./git.ts";
+import { HarnessConfigError } from "./config.ts";
+import { systemErrorLine } from "./fs-errors.ts";
+import { VERSION } from "../plugin/version.ts";
+import { EnvironmentError, MOVE_SIMILARITY, UsageError, requireWorkTree } from "./git.ts";
 import { runRatchet } from "./ratchet.ts";
 import { runSize } from "./size.ts";
 import { runUnused } from "./unused.ts";
@@ -18,6 +21,10 @@ Commands:
                              relative to <ref>, lists files <ref> does not have (unless they
                              moved there), still lists deleted files, or appears outside the
                              adoption change.
+                             --merge-base <ref>     instead of --base, for local runs: compare
+                                                    with \`git merge-base HEAD <ref>\` (for
+                                                    example origin/main); skipped with a warning
+                                                    when there is none
                              --suppressions <path>  default: oxlint-suppressions.json
                              --lint-config <path>   default: .oxlintrc.json
   clones --base <ref>        Fail on duplicated code (jscpd) that <ref> does not have.
@@ -29,6 +36,10 @@ Commands:
                              --suppressions <path>  default: oxlint-suppressions.json
                              --base <ref>           check the move against <ref>; default HEAD
                                                     (a pre-check: ratchet decides)
+
+Options:
+  --version                  Print the version of od-harness.
+  --help                     Print this help.
 
 Run from the repository root.`;
 
@@ -54,7 +65,21 @@ function baseOption(rest: string[]): string {
   return values.base ?? "";
 }
 
+/** An option's value, which must not be empty. */
+function nonEmpty(option: string, value: string): string {
+  if (value.trim() === "") throw new UsageError(`${option} needs a value`);
+  return value;
+}
+
+/** The commands that read the repository: they run inside a git work tree only. */
+const REPOSITORY_COMMANDS = new Set(["size", "ratchet", "clones", "unused", "baseline"]);
+
 function run(command: string | undefined, rest: string[], cwd: string): number {
+  if (command === "--version" || command === "-v") {
+    console.log(VERSION);
+    return 0;
+  }
+  if (command !== undefined && REPOSITORY_COMMANDS.has(command)) requireWorkTree(cwd);
   if (command === "size") {
     const { values } = parseArgs({
       args: rest,
@@ -70,15 +95,25 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
       args: rest,
       options: {
         base: { type: "string" },
+        "merge-base": { type: "string" },
         suppressions: { type: "string" },
         "lint-config": { type: "string" },
       },
       strict: true,
     });
-    const options: Parameters<typeof runRatchet>[0] = { cwd, base: values.base ?? "" };
+    const options: Parameters<typeof runRatchet>[0] = { cwd };
+    if (values.base !== undefined) options.base = nonEmpty("--base", values.base);
+    if (values["merge-base"] !== undefined) {
+      options.mergeBase = nonEmpty("--merge-base", values["merge-base"]);
+    }
     if (values.suppressions) options.suppressions = values.suppressions;
     if (values["lint-config"]) options.lintConfig = values["lint-config"];
-    return print("ratchet", runRatchet(options), "");
+    const result = runRatchet(options);
+    if (result.skipped !== undefined) {
+      console.warn(`od-harness ratchet: skipped: ${result.skipped}.`);
+      return 0;
+    }
+    return print("ratchet", result, "");
   }
   if (command === "clones") {
     const result = runClones({ cwd, base: baseOption(rest) });
@@ -125,8 +160,15 @@ export function main(argv: string[], cwd: string = process.cwd()): number {
       console.error(`od-harness: ${(error as Error).message}\n\n${HELP}`);
       return 2;
     }
+    const name = command === "baseline" ? "baseline move" : command;
     if (error instanceof EnvironmentError) {
-      console.error(`od-harness ${command}: ${error.message}`);
+      const prefix = error instanceof HarnessConfigError ? "od-harness" : `od-harness ${name}`;
+      console.error(`${prefix}: ${error.message}`);
+      return 2;
+    }
+    const systemError = systemErrorLine(error);
+    if (systemError !== null) {
+      console.error(`od-harness ${name}: ${systemError}`);
       return 2;
     }
     console.error(`od-harness: ${(error as Error).stack ?? String(error)}`);

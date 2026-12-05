@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runBaselineMove } from "../../src/cli/baseline-move.ts";
+import { UsageError } from "../../src/cli/git.ts";
 import { runRatchet } from "../../src/cli/ratchet.ts";
 import { runSize } from "../../src/cli/size.ts";
 import { createRepo, lines, type TempRepo } from "./repo.ts";
@@ -210,7 +211,9 @@ describe("od-harness baseline move", () => {
       ["src/game", "src/game/inner"],
       ["src/game", "src/game/"],
     ] as const) {
-      expect(() => runBaselineMove({ cwd: repo.dir, from, to }), `${from} → ${to}`).toThrow();
+      expect(() => runBaselineMove({ cwd: repo.dir, from, to }), `${from} → ${to}`).toThrow(
+        UsageError,
+      );
     }
   });
 

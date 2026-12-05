@@ -183,6 +183,8 @@ function consumeArch(rest: readonly ResolvedArg[], sink: WrapperCollector): Wrap
   return { nextIndex: i };
 }
 
+const isScriptFlag = (v: string | null | undefined) => v === "-c" || v === "--command";
+
 function consumeWrapper(
   base: string,
   rest: readonly ResolvedArg[],
@@ -381,7 +383,6 @@ function consumeWrapper(
 
     case "flock": {
       const valueFlags = new Set(["-w", "--timeout", "--wait", "-E", "--conflict-exit-code"]);
-      const isScriptFlag = (v: string | null | undefined) => v === "-c" || v === "--command";
       i = skipOptions(rest, valueFlags, { isScriptFlag, sink }).nextIndex;
       // Skip lockfile / fd positional arg
       if (i < rest.length) i++;

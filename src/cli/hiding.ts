@@ -3,9 +3,10 @@
 // comments with which knip never reports an export, and tracked files that ignore rules keep away
 // from the tools. Markers count anywhere in a line's text, as jscpd reads them; tags only in
 // comments, as the parser knip uses reads them (`scriptComments`).
-import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 import { type Comment, parseSync } from "oxc-parser";
+import { errorCode } from "./fs-errors.ts";
 import { changedPaths, ignoredTrackedFiles, listFiles } from "./git.ts";
 
 export type ChangedLines = Map<string, [number, number][]>;
@@ -30,8 +31,27 @@ export const JSCPD_EXTENSIONS: string[] = [...SCRIPT_EXTENSIONS, "es", "es6"];
  */
 const NODE_SHEBANG = /^#![^\n]*node/;
 
-/** The first line of `file` up to `\n`, however long, when it starts with `#!`; otherwise "". */
+/**
+ * Whether `file` (relative to `cwd`) is a regular file or a symbolic link to one. statSync returns
+ * undefined when it is missing or a parent is not a directory; a symbolic link in a loop (ELOOP)
+ * leads to no file either.
+ */
+function isFile(cwd: string, file: string): boolean {
+  try {
+    return statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile() ?? false;
+  } catch (error) {
+    if (errorCode(error) === "ELOOP") return false;
+    throw error;
+  }
+}
+
+/**
+ * The first line of `file` up to `\n`, however long, when it starts with `#!`; otherwise "". Also
+ * "" when `file` is not a regular file (deleted in the working tree, a submodule): jscpd cannot
+ * scan it either. Other read errors fail the command.
+ */
 function readFirstLine(cwd: string, file: string): string {
+  if (!isFile(cwd, file)) return "";
   let fd: number | undefined;
   try {
     fd = openSync(path.join(cwd, file), "r");
@@ -39,16 +59,14 @@ function readFirstLine(cwd: string, file: string): string {
     for (let position = 0; ;) {
       const chunk = Buffer.alloc(4096);
       const bytes = readSync(fd, chunk, 0, chunk.length, position);
-      const read = chunk.subarray(0, bytes);
-      if (position === 0 && (read[0] !== 0x23 || read[1] !== 0x21)) return "";
-      const end = read.indexOf(0x0a);
-      chunks.push(end === -1 ? read : read.subarray(0, end));
+      const data = chunk.subarray(0, bytes);
+      if (position === 0 && (data[0] !== 0x23 || data[1] !== 0x21)) return "";
+      const end = data.indexOf(0x0a);
+      chunks.push(end === -1 ? data : data.subarray(0, end));
       if (end !== -1 || bytes === 0) break;
       position += bytes;
     }
     return Buffer.concat(chunks).toString("utf8");
-  } catch {
-    return "";
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
@@ -89,12 +107,12 @@ export function scriptPathspecs(
 const touches = (ranges: [number, number][] | undefined, start: number, end: number): boolean =>
   (ranges ?? []).some(([from, to]) => from <= end && to >= start);
 
+/**
+ * The text of `file`, or null when it is not a regular file (deleted in the working tree, a
+ * submodule): there is nothing in it to scan. Other read errors fail the command.
+ */
 function read(cwd: string, file: string): string | null {
-  try {
-    return readFileSync(path.join(cwd, file), "utf8");
-  } catch {
-    return null;
-  }
+  return isFile(cwd, file) ? readFileSync(path.join(cwd, file), "utf8") : null;
 }
 
 /**
@@ -171,7 +189,9 @@ export function changedIgnoredFiles(
   const rulesChanged = changedPaths(cwd, commit).some((file) =>
     ignoreFiles.includes(path.posix.basename(file)),
   );
-  return [...ignored].filter((file) => rulesChanged || (changed.get(file) ?? []).length > 0).sort();
+  return [...ignored]
+    .filter((file) => rulesChanged || (changed.get(file) ?? []).length > 0)
+    .toSorted();
 }
 
 /** The tags with which knip never reports an export (knip's `isAlwaysIgnored`). */

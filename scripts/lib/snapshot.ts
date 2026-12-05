@@ -64,7 +64,7 @@ function lintScope(tree: string): string[] {
     }
   };
   walk(tree);
-  return files.sort();
+  return files.toSorted();
 }
 
 /**

@@ -51,6 +51,13 @@ function setup(): string {
   return repo.commit("base");
 }
 
+/** A module of 40 distinct lines named after `name`, so git recognises a moved copy. */
+const moduleSource = (name: string): string =>
+  Array.from(
+    { length: 40 },
+    (_, i) => `export const ${name}${i} = localStorage.getItem("${name}${i}");`,
+  ).join("\n") + "\n";
+
 describe("od-harness ratchet: moved files", () => {
   it("accepts entries that follow a rename git sees, in both baselines", () => {
     const base = setup();
@@ -103,12 +110,7 @@ describe("od-harness ratchet: moved files", () => {
     // Three modules that are moved, renamed and edited: git's exhaustive rename detection, which
     // pairs them, is skipped above diff.renameLimit unless the limit is lifted (-l0).
     const names = ["alpha", "beta", "gamma"];
-    const module = (name: string): string =>
-      Array.from(
-        { length: 40 },
-        (_, i) => `export const ${name}${i} = localStorage.getItem("${name}${i}");`,
-      ).join("\n") + "\n";
-    for (const name of names) repo.write(`src/old/${name}.ts`, module(name));
+    for (const name of names) repo.write(`src/old/${name}.ts`, moduleSource(name));
     repo.write(".oxlintrc.json", "{}\n");
     repo.write(
       "package.json",
@@ -126,7 +128,7 @@ describe("od-harness ratchet: moved files", () => {
     repo.git("config", "diff.renameLimit", "1");
     for (const name of names) {
       repo.remove(`src/old/${name}.ts`);
-      repo.write(`src/stores/${name}-store.ts`, `// moved\n${module(name)}`);
+      repo.write(`src/stores/${name}-store.ts`, `// moved\n${moduleSource(name)}`);
     }
     repo.write(
       "oxlint-suppressions.json",

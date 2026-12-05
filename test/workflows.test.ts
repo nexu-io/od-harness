@@ -178,7 +178,21 @@ export -f stub pnpm npx
   });
 });
 
+describe("gates.yml messages", () => {
+  it("asks for a .node-version without naming a Node version", () => {
+    const script = (gates.jobs["harness-gates"]?.steps ?? []).map((s) => s.run ?? "").join("\n");
+    const hint = script.split("\n").find((line) => line.includes("not found in"));
+    expect(hint).toBeDefined();
+    expect(hint).not.toMatch(/echo \d+/);
+  });
+});
+
 describe("ci.yml", () => {
+  it("allows only pull request events to cancel runs already in progress", () => {
+    const ci = load("ci.yml") as { concurrency: Record<string, unknown> };
+    expect(ci.concurrency["cancel-in-progress"]).toBe("${{ github.event_name == 'pull_request' }}");
+  });
+
   it("runs this repository through its own gate", () => {
     const ci = load("ci.yml") as {
       jobs: Record<string, { uses: string; with: Record<string, unknown> & { commands: string } }>;
