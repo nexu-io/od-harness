@@ -2,7 +2,7 @@
 // check that Oxlint reports od rules and that the od-harness CLI works: size, ratchet, clones,
 // unused and baseline move, and the gates of gates.yml with clones and unused turned on.
 // Run: pnpm smoke [--keep]
-// Needs network access (the consumer installs oxlint and the eslint-comments plugin).
+// Needs network access (the consumers install oxlint and the harness dependencies).
 import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
@@ -107,6 +107,10 @@ console.log(`packed ${path.basename(tarball)}`);
 // What the tarball ships: the license, no internal drafts, and a publishable package.json.
 const packed = must("tar", ["-tzf", tarball], work).split("\n");
 check("the tarball contains LICENSE", packed.includes("package/LICENSE"));
+check(
+  "the tarball contains the licenses of the bundled packages",
+  packed.includes("package/dist/THIRD-PARTY-LICENSES.md"),
+);
 check(
   "the tarball leaves out docs/upstream (issue drafts)",
   !packed.some((f) => f.startsWith("package/docs/upstream/")),
@@ -241,6 +245,23 @@ for (const manager of ["npm", "pnpm"] as const) {
   writeFileSync(path.join(app, "studio/src/__fixtures__/copy.ts"), CJK_SOURCE);
   if (manager === "npm") must("npm", ["install", "--no-audit", "--no-fund"], app);
   else must(pnpm, ["install", "--config.confirmModulesPurge=false"], app);
+  // The eslint-comments plugin is bundled into dist, so its peer dependency eslint is not installed.
+  const installed =
+    manager === "pnpm"
+      ? readdirSync(path.join(app, "node_modules/.pnpm"))
+      : readdirSync(path.join(app, "node_modules")).flatMap((name) =>
+          name.startsWith("@")
+            ? readdirSync(path.join(app, "node_modules", name)).map((sub) => `${name}/${sub}`)
+            : [name],
+        );
+  const eslintPackages = installed.filter((name) =>
+    /^(?:eslint|@eslint(?:-community)?[+/][^@]+)(?:@|$)/.test(name),
+  );
+  check(
+    "installing the harness installs no eslint package",
+    eslintPackages.length === 0,
+    eslintPackages.join(", "),
+  );
 
   const oxlint = path.join(app, "node_modules/.bin/oxlint");
   const lint = run(oxlint, ["-f", "json", "studio"], app);

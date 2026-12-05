@@ -52,12 +52,12 @@
     "check": "pnpm format:check && pnpm lint && pnpm size && pnpm build && pnpm typecheck && pnpm test && pnpm knip"
   },
   "dependencies": {
-    "@eslint-community/eslint-plugin-eslint-comments": "catalog:",
     "jscpd": "catalog:",
     "knip": "catalog:",
     "oxc-parser": "catalog:"
   },
   "devDependencies": {
+    "@eslint-community/eslint-plugin-eslint-comments": "catalog:",
     "@od-harness/ts-eslint-parser": "workspace:*",
     "@types/node": "catalog:",
     "@typescript-eslint/types": "catalog:",
