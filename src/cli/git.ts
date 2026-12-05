@@ -130,7 +130,7 @@ export function resolveRef(cwd: string, ref: string): string {
     encoding: "utf8",
   });
   if (result.status !== 0) {
-    throw new UsageError(
+    throw new EnvironmentError(
       `cannot resolve base ref "${ref}". In CI, check out with full history (fetch-depth: 0) or fetch the base commit first.`,
     );
   }

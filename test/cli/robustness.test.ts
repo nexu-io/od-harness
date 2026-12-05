@@ -101,6 +101,15 @@ describe("od-harness size", () => {
       /link\.ts: listed in .* but the file is not a regular file/,
     );
   });
+
+  it("identifies a dangling symbolic link in the baseline as a non-regular file", () => {
+    symlinkSync("missing.ts", path.join(repo.dir, "link.ts"));
+    repo.write(".harness/size-baseline.json", json({ files: { "link.ts": 900 } }));
+    repo.commit();
+    expect(runSize({ cwd: repo.dir }).errors.join("\n")).toMatch(
+      /link\.ts: listed in .* but the file is not a regular file/,
+    );
+  });
 });
 
 /** A symbolic link `name` that points to itself. */
@@ -260,6 +269,50 @@ describe("od-harness ratchet", () => {
     repo.write(SUPPRESSIONS, json({ "src/a.ts": { "no-console": { count: 1 } } }));
     expect(main(["ratchet", "--base", "HEAD"], repo.dir)).toBe(1);
     expect(printed().join("\n")).toMatch(/no-console grew from 0 to 1/);
+  });
+});
+
+describe("errors in the repository, not in the command line", () => {
+  it.each([
+    [["ratchet", "--base", "no-such-ref"]],
+    [["clones", "--base", "no-such-ref"]],
+    [["unused", "--base", "no-such-ref"]],
+    [["baseline", "move", "a.ts", "b.ts", "--base", "no-such-ref"]],
+  ])("od-harness %j names an unknown base ref in one line", (argv) => {
+    repo.write("a.ts", "export const a = 1;\n");
+    repo.write(".harness/size-baseline.json", json({ files: { "a.ts": 900 } }));
+    repo.commit();
+    const command = argv[0] === "baseline" ? "baseline move" : argv[0];
+    expectOneLine(
+      argv,
+      repo.dir,
+      new RegExp(
+        `^od-harness ${command}: cannot resolve base ref "no-such-ref"\\..*fetch-depth: 0`,
+      ),
+    );
+  });
+
+  it.each([
+    ["{ size: ", /is not valid JSON/],
+    ["[]", /must be a JSON object/],
+    ['{"size": []}', /"size" must be an object/],
+    ['{"size": {"ignore": "x"}}', /size\.ignore must be an array of path patterns/],
+  ])("od-harness size reports .harness/config.json %s in one line", (text, pattern) => {
+    repo.write("src/a.ts", lines(3));
+    repo.write(".harness/config.json", text);
+    expectOneLine(
+      ["size"],
+      repo.dir,
+      new RegExp(`^od-harness: \\.harness/config\\.json.*${pattern.source}`),
+    );
+  });
+
+  it("prints the usage text after a usage error", () => {
+    repo.commit();
+    expect(main(["ratchet", "--base", "HEAD", "--merge-base", "HEAD"], repo.dir)).toBe(2);
+    expect(printed().join("\n")).toMatch(
+      /^od-harness: use --base or --merge-base, not both\n\nUsage: /,
+    );
   });
 });
 

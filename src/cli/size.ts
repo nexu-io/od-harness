@@ -1,7 +1,7 @@
 // od-harness size: file size budget. New non-test source files stay within 800 lines, tests and
 // stylesheets within 1,500. Files that were already over budget are frozen at their current size
 // in .harness/size-baseline.json and may only shrink.
-import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
 import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
@@ -72,20 +72,18 @@ export function formatSizeBaseline(baseline: SizeBaseline): string {
 }
 
 /**
- * What is at `file` (relative to `cwd`): nothing (also when a parent is not a directory, or a
- * symbolic link dangles), a regular file, or something else (a symbolic link, also one in a loop,
- * or a directory such as a submodule).
+ * Classifies a path without following a symbolic link at its final component.
  */
 function kindOf(cwd: string, file: string): "missing" | "file" | "other" {
   const abs = path.join(cwd, file);
   try {
-    // statSync, unlike lstatSync, also returns undefined when a parent is not a directory.
-    if (statSync(abs, { throwIfNoEntry: false }) === undefined) return "missing";
+    return lstatSync(abs).isFile() ? "file" : "other";
   } catch (error) {
-    if (errorCode(error) === "ELOOP") return "other";
+    const code = errorCode(error);
+    if (code === "ENOENT" || code === "ENOTDIR") return "missing";
+    if (code === "ELOOP") return "other";
     throw error;
   }
-  return lstatSync(abs).isFile() ? "file" : "other";
 }
 
 export function runSize(options: SizeOptions): SizeResult {

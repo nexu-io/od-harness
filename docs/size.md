@@ -51,4 +51,4 @@ Generated or vendored sources can be excluded in `.harness/config.json` (owner r
 
 Patterns are repo-relative: `dir/` matches a directory, globs support `**`, `*` and `?`. A file that is not valid JSON fails with exit code 2 and the parse error.
 
-Exit codes: 0 pass, 1 a check failed, 2 usage or environment error (not inside a git work tree, a `.harness/size-baseline.json` or `.harness/config.json` that is not valid JSON or not shaped like the examples above), with one line that says what is wrong.
+Exit code 0 means the check passed and 1 means it failed. Exit code 2 means a usage or environment error. Usage errors print the diagnostic and help text. Environment errors print one line, for example when the command runs outside a git work tree or `.harness/size-baseline.json` or `.harness/config.json` is malformed.

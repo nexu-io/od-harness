@@ -2,6 +2,7 @@
 import { parseArgs } from "node:util";
 import { runBaselineMove } from "./baseline-move.ts";
 import { runClones } from "./clones.ts";
+import { HarnessConfigError } from "./config.ts";
 import { systemErrorLine } from "./fs-errors.ts";
 import { VERSION } from "../plugin/version.ts";
 import { EnvironmentError, MOVE_SIMILARITY, UsageError, requireWorkTree } from "./git.ts";
@@ -161,7 +162,8 @@ export function main(argv: string[], cwd: string = process.cwd()): number {
     }
     const name = command === "baseline" ? "baseline move" : command;
     if (error instanceof EnvironmentError) {
-      console.error(`od-harness ${name}: ${error.message}`);
+      const prefix = error instanceof HarnessConfigError ? "od-harness" : `od-harness ${name}`;
+      console.error(`${prefix}: ${error.message}`);
       return 2;
     }
     const systemError = systemErrorLine(error);
