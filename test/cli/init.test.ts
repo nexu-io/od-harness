@@ -292,8 +292,10 @@ it("checks pnpm workspace aliases that declare the harness in a lockfile specifi
 
 it.each([
   ["overrides", "harness-alias"],
+  ["overrides", "parent@>=1>harness-alias@>=0.1"],
   ["resolutions", "**/@tooling/harness-alias@*"],
-])("rejects non-registry %s for a declared alias key", (field, selector) => {
+  ["resolutions", "**/@tooling/harness-alias@>=0.1"],
+])("rejects non-registry %s for %s", (field, selector) => {
   runInit(repo.dir, false);
   const alias = field === "resolutions" ? "@tooling/harness-alias" : "harness-alias";
   const devDependencies = { [PACKAGE]: VERSION, [alias]: `npm:${PACKAGE}@${VERSION}` };

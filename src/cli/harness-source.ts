@@ -77,7 +77,11 @@ export function declaredHarnessVersions(root: string): (string | undefined)[] {
 function overrideEntries(value: unknown): [string, unknown][] {
   const overrides: [string, unknown][] = [];
   for (const [key, entry] of Object.entries(record(value) ?? {})) {
-    const name = key.split(/\s*>\s*/).at(-1) ?? key;
+    const name =
+      key
+        .split(/(?<=[^ |@])>/)
+        .at(-1)
+        ?.trim() ?? key;
     const children = record(entry);
     if (children) {
       const { ".": version, ...nested } = children;
