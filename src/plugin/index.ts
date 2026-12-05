@@ -13,7 +13,8 @@ import { noRawStorage } from "./rules/no-raw-storage.ts";
 import { noShellImportsProduct } from "./rules/no-shell-imports-product.ts";
 import { noSwallowedCatch } from "./rules/no-swallowed-catch.ts";
 import { noWindowBus } from "./rules/no-window-bus.ts";
-import type { Plugin } from "./public-types.ts";
+import type { Plugin, PluginRule } from "./public-types.ts";
+import type { RuleOptions } from "./rule-options.ts";
 import { VERSION } from "./version.ts";
 
 export type { Plugin, PluginRule, RuleContextLike, RuleMeta } from "./public-types.ts";
@@ -37,7 +38,7 @@ const plugin: Plugin = {
     "no-cjk-literal": noCjkLiteral,
     "no-constant-flag": noConstantFlag,
     "no-commented-out-code": noCommentedOutCode,
-  },
+  } satisfies Record<keyof RuleOptions, PluginRule>,
 };
 
 export default plugin;

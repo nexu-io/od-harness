@@ -2,6 +2,7 @@
 // global object, `new CustomEvent(...)`, or listening for a custom (non-DOM) event name there.
 import type { TSESTree } from "@typescript-eslint/types";
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
+import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
 import {
   findVariable,
@@ -17,10 +18,6 @@ const LISTENER_METHODS = new Set(["addEventListener", "removeEventListener"]);
 // Built-in DOM event names consist of letters only ("resize", "visibilitychange",
 // "DOMContentLoaded"); names with ':' '-' '_' '.' or digits are application events.
 const DOM_EVENT_NAME = /^[A-Za-z]+$/;
-
-interface Options {
-  allowEvents?: string[];
-}
 
 export const noWindowBus: RuleModule = {
   meta: {
@@ -46,7 +43,7 @@ export const noWindowBus: RuleModule = {
     },
   },
   create(context: RuleContext): RuleListener {
-    const options = (context.options[0] ?? {}) as Options;
+    const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     const allowed = new Set(options.allowEvents ?? []);
 
     function isGlobalTarget(node: Node): boolean {

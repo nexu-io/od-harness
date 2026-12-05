@@ -4,6 +4,7 @@
 // fail silently, and `// fail-open: <reason>` marks a deliberate, explained exception.
 import type { TSESTree } from "@typescript-eslint/types";
 import { docsUrl, message } from "../meta.ts";
+import type { RuleOptions } from "../rule-options.ts";
 import type { Comment, Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
 import { calleeName, propertyName, someNode, staticString, unwrap } from "../utils/ast.ts";
 
@@ -28,10 +29,6 @@ const DEFAULT_CLEANUP = [
   "unlink",
   "unlinkSync",
 ];
-
-interface Options {
-  cleanupCallees?: string[];
-}
 
 /**
  * A value that carries nothing about the error: no value, a literal (`null`, `false`, `0`, `""`),
@@ -174,7 +171,7 @@ export const noSwallowedCatch: RuleModule = {
     },
   },
   create(context: RuleContext): RuleListener {
-    const options = (context.options[0] ?? {}) as Options;
+    const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     const cleanup = new Set(options.cleanupCallees ?? DEFAULT_CLEANUP);
     let failOpen: Comment[] | null = null;
 

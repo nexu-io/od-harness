@@ -1,6 +1,6 @@
-// Pack the package, install the tarball into fresh npm and pnpm projects, extend the presets and
-// check that Oxlint reports od rules and that the od-harness CLI works: size, ratchet, clones,
-// unused, lint-scope and baseline move, and the gates of gates.yml with clones and unused turned on.
+// Pack the package, install the tarball into fresh npm and pnpm projects, type-check and generate
+// the lint configuration, then check that Oxlint reports od rules and that the CLI works: size,
+// ratchet, clones, unused, lint-scope and baseline move, and gates.yml with clones and unused on.
 // Run: pnpm smoke [--keep]
 // Needs network access (the consumers install oxlint and the harness dependencies).
 import { spawnSync } from "node:child_process";
@@ -121,6 +121,7 @@ check(
   "the tarball ships declarations for all public code entry points",
   JSON.stringify(declarations) ===
     JSON.stringify([
+      "package/dist/config.d.mts",
       "package/dist/hook.d.mts",
       "package/dist/plugin.d.mts",
       "package/dist/report.d.mts",
@@ -210,6 +211,66 @@ const MAIN_SOURCE = `import { score } from "./motion/math";
 console.log(score([1, 2, 3]));
 `;
 
+function writeLintConfig(app: string): void {
+  const valid = "lint-config.mts";
+  const invalid = "lint-config.invalid.mts";
+  writeFileSync(
+    path.join(app, valid),
+    `import { presets, type OxlintConfig } from "@opendesignai/harness/config";
+
+const config = {
+  extends: [presets.base, presets["platform-boundary"]],
+  rules: {
+    "od/no-shell-imports-product": [
+      "error",
+      { shell: ["studio/src/"], product: ["studio/src/motion/game/"] },
+    ],
+  },
+  overrides: [
+    {
+      files: ["**/*.generated.ts"],
+      rules: {
+        "od/no-raw-storage": ["warn", { wrapper: "studio/src/storage.ts" }],
+        "no-console": ["warn", { allow: ["warn"] }],
+      },
+    },
+  ],
+} satisfies OxlintConfig;
+
+console.log(JSON.stringify(config, null, 2));
+`,
+  );
+  writeFileSync(
+    path.join(app, invalid),
+    `import { presets, type OxlintConfig } from "@opendesignai/harness/config";
+
+export const config = {
+  extends: [presets.bsae],
+  rules: { "od/no-raw-storage": ["error", { wrapper: true }] },
+  overrides: [
+    { files: ["**/*.ts"], rules: { "od/no-locale-branch": ["warn", { trackAliases: "yes" }] } },
+  ],
+} satisfies OxlintConfig;
+`,
+  );
+  const tsc = path.join(root, "node_modules/.bin/tsc");
+  const args = ["--noEmit", "--strict", "--module", "NodeNext", "--pretty", "false"];
+  const good = run(tsc, [...args, valid], app);
+  check("the packed config example type-checks", good.status === 0, good.stderr + good.stdout);
+  const bad = run(tsc, [...args, invalid], app);
+  check(
+    "the packed types reject a mistyped preset and invalid rule options at both levels",
+    bad.status !== 0 &&
+      bad.stdout.includes("Property 'bsae' does not exist") &&
+      bad.stdout.includes("Type 'boolean' is not assignable to type 'string'") &&
+      bad.stdout.includes("Type 'string' is not assignable to type 'boolean | undefined'"),
+    (bad.stdout + bad.stderr).trim(),
+  );
+  writeFileSync(path.join(app, ".oxlintrc.json"), must(process.execPath, [valid], app));
+  rmSync(path.join(app, valid));
+  rmSync(path.join(app, invalid));
+}
+
 for (const manager of ["npm", "pnpm"] as const) {
   console.log(`\n== consumer: ${manager}`);
   const app = path.join(work, `app-${manager}`);
@@ -222,25 +283,6 @@ for (const manager of ["npm", "pnpm"] as const) {
         private: true,
         type: "module",
         devDependencies: { "@opendesignai/harness": `file:${tarball}`, oxlint: OXLINT_VERSION },
-      },
-      null,
-      2,
-    ),
-  );
-  writeFileSync(
-    path.join(app, ".oxlintrc.json"),
-    JSON.stringify(
-      {
-        extends: [
-          "./node_modules/@opendesignai/harness/presets/base.json",
-          "./node_modules/@opendesignai/harness/presets/platform-boundary.json",
-        ],
-        rules: {
-          "od/no-shell-imports-product": [
-            "error",
-            { shell: ["studio/src/"], product: ["studio/src/motion/game/"] },
-          ],
-        },
       },
       null,
       2,
@@ -273,6 +315,7 @@ for (const manager of ["npm", "pnpm"] as const) {
   writeFileSync(path.join(app, "studio/src/__fixtures__/copy.ts"), CJK_SOURCE);
   if (manager === "npm") must("npm", ["install", "--no-audit", "--no-fund"], app);
   else must(pnpm, ["install", "--config.confirmModulesPurge=false"], app);
+  writeLintConfig(app);
   // The eslint-comments plugin is bundled into dist, so its peer dependency eslint is not installed.
   const installed =
     manager === "pnpm"

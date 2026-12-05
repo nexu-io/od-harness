@@ -3,16 +3,11 @@
 import path from "node:path";
 import type { TSESTree } from "@typescript-eslint/types";
 import { docsUrl, message } from "../meta.ts";
+import type { RuleOptions } from "../rule-options.ts";
 import type { RuleContext, RuleListener, RuleModule } from "../types.ts";
 import { compilePathPatterns, repoRelativePath } from "../utils/paths.ts";
 
 const RULE = "no-shell-imports-product";
-
-interface Options {
-  shell?: string[];
-  product?: string[];
-  aliases?: Record<string, string>;
-}
 
 type ImportLike =
   | TSESTree.ImportDeclaration
@@ -82,7 +77,7 @@ export const noShellImportsProduct: RuleModule = {
     },
   },
   create(context: RuleContext): RuleListener {
-    const options = (context.options[0] ?? {}) as Options;
+    const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     if (!options.shell?.length || !options.product?.length) return {};
     const isShell = compilePathPatterns(options.shell.map(repoPattern));
     const isProduct = compilePathPatterns(options.product.map(repoPattern));

@@ -2,6 +2,7 @@
 // `currentProductId() === …`, `case "openmotion":`) instead of asking the manifest or a capability.
 import type { TSESTree } from "@typescript-eslint/types";
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
+import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
 import { calleeName, staticString, unwrap } from "../utils/ast.ts";
 
@@ -9,11 +10,6 @@ const RULE = "no-product-literal";
 const EQ_OPS = new Set(["===", "!==", "==", "!="]);
 const DEFAULT_PRODUCTS: readonly string[] = ["opengame", "openmotion"];
 const DEFAULT_ACCESSORS: readonly string[] = ["currentProductId"];
-
-interface Options {
-  products?: string[];
-  accessors?: string[];
-}
 
 export const noProductLiteral: RuleModule = {
   meta: {
@@ -41,7 +37,7 @@ export const noProductLiteral: RuleModule = {
     },
   },
   create(context: RuleContext): RuleListener {
-    const options = (context.options[0] ?? {}) as Options;
+    const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     const products = new Set(options.products ?? DEFAULT_PRODUCTS);
     const accessors = new Set(options.accessors ?? DEFAULT_ACCESSORS);
 

@@ -1,0 +1,47 @@
+/** Option objects shared by the od rules and the typed Oxlint configuration. */
+export interface RuleOptions {
+  "no-api-path-literal": {
+    prefixes?: string[];
+    client?: string;
+  };
+  "no-cjk-literal": {
+    pattern?: string;
+  };
+  "no-commented-out-code": never;
+  "no-constant-flag": {
+    pattern?: string;
+  };
+  "no-error-message-match": {
+    identifierPattern?: string;
+    errorPattern?: string;
+    trackAliases?: boolean;
+  };
+  "no-locale-branch": {
+    trackAliases?: boolean;
+    aliasPattern?: string;
+  };
+  "no-process-env": {
+    registry?: string;
+  };
+  "no-product-literal": {
+    products?: string[];
+    accessors?: string[];
+  };
+  "no-raw-fetch": {
+    client?: string;
+  };
+  "no-raw-storage": {
+    wrapper?: string;
+  };
+  "no-shell-imports-product": {
+    shell?: string[];
+    product?: string[];
+    aliases?: Record<string, string>;
+  };
+  "no-swallowed-catch": {
+    cleanupCallees?: string[];
+  };
+  "no-window-bus": {
+    allowEvents?: string[];
+  };
+}

@@ -3,6 +3,7 @@
 // ESLint and Oxlint).
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
 import type { TSESTree } from "@typescript-eslint/types";
+import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
 import {
   compileRegExp,
@@ -24,11 +25,6 @@ const EQ_OPS = new Set(["===", "!==", "==", "!="]);
 /** Names written as constants: `DEFAULT_LOCALE`, and enum-like objects such as `Locale.ZhCN`. */
 const CONSTANT_NAME = /^[A-Z][A-Z0-9_]*$/;
 const TYPE_NAME = /^[A-Z]/;
-
-interface Options {
-  trackAliases?: boolean;
-  aliasPattern?: string;
-}
 
 type MethodCall = TSESTree.CallExpression & { callee: TSESTree.MemberExpression };
 
@@ -84,7 +80,7 @@ export const noLocaleBranch: RuleModule = {
     },
   },
   create(context: RuleContext): RuleListener {
-    const options = (context.options[0] ?? {}) as Options;
+    const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     const trackAliases = options.trackAliases !== false;
     const aliasRe = compileRegExp(
       options.aliasPattern ?? DEFAULT_ALIAS_PATTERN,

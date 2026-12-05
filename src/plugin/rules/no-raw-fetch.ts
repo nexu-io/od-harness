@@ -1,14 +1,11 @@
 // od/no-raw-fetch: calling the global fetch() outside the API client layer.
 import type { TSESTree } from "@typescript-eslint/types";
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
+import type { RuleOptions } from "../rule-options.ts";
 import type { RuleContext, RuleListener, RuleModule } from "../types.ts";
 import { isGlobalName, isGlobalObject, propertyName, unwrap } from "../utils/ast.ts";
 
 const RULE = "no-raw-fetch";
-
-interface Options {
-  client?: string;
-}
 
 export const noRawFetch: RuleModule = {
   meta: {
@@ -34,7 +31,7 @@ export const noRawFetch: RuleModule = {
     },
   },
   create(context: RuleContext): RuleListener {
-    const options = (context.options[0] ?? {}) as Options;
+    const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     const client = options.client ? `the API client in ${options.client}` : "the typed API client";
     return {
       CallExpression(node: TSESTree.CallExpression) {
