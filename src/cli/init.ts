@@ -107,11 +107,11 @@ export function runInit(
       notes.push(`Wrote ${file}`);
     }
   }
+  const claude = files.find(({ file }) => file === CLAUDE_SETTINGS)?.expected;
+  if (claude && parseProjectJson(claude, CLAUDE_SETTINGS)["disableAllHooks"] === true) {
+    errors.push(`Remove disableAllHooks from ${CLAUDE_SETTINGS} to enable Claude Code hooks.`);
+  }
   if (check) {
-    const claude = files.find(({ file }) => file === CLAUDE_SETTINGS)?.expected;
-    if (claude && parseProjectJson(claude, CLAUDE_SETTINGS)["disableAllHooks"] === true) {
-      errors.push(`${CLAUDE_SETTINGS} disables all Claude Code hooks.`);
-    }
     errors.push(...checkCodeowners(root, Object.keys(templates)), ...checkHarnessSource(root));
   }
   return { ok: errors.length === 0, errors, notes };

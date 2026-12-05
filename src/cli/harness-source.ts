@@ -242,8 +242,11 @@ export function checkHarnessSource(root: string): string[] {
     }
   }
   if (errors.length > 0) return errors;
-  if (pins.size === 0)
-    return [`Declare ${HARNESS_PACKAGE} as an exact npm dependency in package.json.`];
+  if (!pins.has(HARNESS_PACKAGE)) {
+    return [
+      `Declare ${HARNESS_PACKAGE} under its original name in package.json and pin it to an exact npm version or catalog entry.`,
+    ];
+  }
   const npmLock = readProjectFile(root, "package-lock.json");
   const pnpmLock = yamlDocuments(root, "pnpm-lock.yaml");
   if (npmLock === undefined && pnpmLock.length === 0) {

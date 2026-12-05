@@ -2,9 +2,13 @@
 
 Pin `@opendesignai/harness` to an exact registry version in the repository, commit the npm or pnpm lockfile, and install the dependencies with `npm ci` or `pnpm install --frozen-lockfile`. Run `od-harness init` from the repository root through `npm exec -- od-harness init` or `pnpm exec od-harness init`.
 
+Declare the dependency as `@opendesignai/harness` in `package.json` so the launchers and `doctor` can find the installation.
+
 Review and commit `.claude/settings.json`, `.codex/hooks.json`, `.codex/rules/od-harness.rules`, `.agents/hooks.json`, `CLAUDE.md`, and `.gitattributes`. Keep shared instructions in `AGENTS.md`, which the generated `CLAUDE.md` imports. `init` merges Claude Code hooks and deny rules with existing settings. It regenerates the other agents' hook files and the harness rules file. Put repository-specific Codex rules in a separate `.rules` file.
 
 Give each generated path an owner in CODEOWNERS. `od-harness init --check` checks the generated configuration, the last matching CODEOWNERS rule for each generated file, and the harness pin and registry resolution. It reads files without writing them.
+
+If either command reports `disableAllHooks`, remove the setting from `.claude/settings.json` to enable the Claude Code hooks.
 
 ## Trust each checkout
 
