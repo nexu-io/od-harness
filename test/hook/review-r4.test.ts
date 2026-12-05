@@ -77,6 +77,7 @@ const REVIEW_CASES: readonly ReviewCase[] = [
     command: "GIT -c CORE.HooksPath=/dev/null commit -m wip",
     expected: DENY_ALL,
   },
+  { id: "AC09", fix: "B2", command: "git gc --prune=all", expected: ASK_DENY },
   { id: "AC10", fix: null, command: "GIT gc --pru=now", expected: ASK_DENY },
   { id: "AC13", fix: null, command: "RM -R node_modules", expected: ASK_DENY },
   { id: "AC14", fix: "B1", command: "npm pub", expected: DENY_ALL },
@@ -92,6 +93,16 @@ const REVIEW_CASES: readonly ReviewCase[] = [
   { id: "AC19", fix: "B1", command: "npm isntall --omit=dev", expected: ASK_DENY },
   { id: "AC20", fix: "B1", command: "Npm insta --production", expected: ASK_DENY },
   { id: "AC21", fix: "B1", command: "npm exe -- git push origin main", expected: DENY_ALL },
+  { id: "AC22", fix: "B2", command: "nice -n5 git push origin main", expected: DENY_ALL },
+  { id: "AC23", fix: "B2", command: "/usr/bin/time -l git push origin main", expected: DENY_ALL },
+  { id: "AC24", fix: "B2", command: "exec -cl git push origin main", expected: DENY_ALL },
+  { id: "AC25", fix: "B2", command: "sudo --user root git push origin main", expected: DENY_ALL },
+  {
+    id: "AC26",
+    fix: "B2",
+    command: "timeout --sig KILL 60 git push origin main",
+    expected: DENY_ALL,
+  },
   { id: "AC27", fix: null, command: "Command GIT push origin main", expected: DENY_ALL },
   {
     id: "AC28",
@@ -113,9 +124,22 @@ const REVIEW_CASES: readonly ReviewCase[] = [
     expected: DENY_ALL,
   },
   {
+    id: "NS01",
+    fix: "B3",
+    command: "env env env env env env env env env env env env env env env env git push origin main",
+    expected: DENY_ALL,
+  },
+  {
     id: "NS01b",
     fix: null,
     command: "env env env env env env env env env env env env env env env git push origin main",
+    expected: DENY_ALL,
+  },
+  {
+    id: "NS02",
+    fix: "B3",
+    command:
+      "nohup nice nohup nice nohup nice nohup nice nohup nice nohup nice nohup nice nohup nice rm -rf .git",
     expected: DENY_ALL,
   },
   {
@@ -408,10 +432,10 @@ function renderedDecision(agent: AgentKind, stdout: string): string {
 }
 
 describe("independent review round 4, appendix A (126 cases)", () => {
-  it("lists 89 cases with unique ids", () => {
+  it("lists 97 cases with unique ids", () => {
     const ids = [...REVIEW_CASES, ...KNOWN_LIMIT_CASES].map((c) => c.id);
-    expect(ids.length).toBe(89);
-    expect(new Set(ids).size).toBe(89);
+    expect(ids.length).toBe(97);
+    expect(new Set(ids).size).toBe(97);
     expect(KNOWN_LIMIT_CASES.length).toBe(34);
   });
 

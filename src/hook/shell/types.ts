@@ -180,6 +180,8 @@ export interface AnalyzedCommand {
 export interface OpaqueSegment {
   readonly raw: string;
   readonly reason: string;
+  /** Denied outright (row 22 `opaque-deny`) instead of going through the keyword fallback. */
+  readonly deny?: boolean;
 }
 
 export interface PipeToInterpreter {
@@ -199,6 +201,8 @@ export interface WrapperStep {
   readonly nextIndex: number;
   readonly queryOnly?: boolean;
   readonly cwdOverride?: string;
+  /** Command the wrapper runs when no command follows (`sudo -s` starts a shell reading stdin). */
+  readonly impliedCommand?: string;
 }
 
 export interface ShellAnalysis {

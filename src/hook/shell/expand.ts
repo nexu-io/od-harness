@@ -39,7 +39,7 @@ import {
   type ShellWord,
   type SimpleCommandNode,
 } from "./types.ts";
-import { unwrapCommand } from "./wrappers.ts";
+import { MAX_WRAPPER_LAYERS, unwrapCommand } from "./wrappers.ts";
 import { extractCommandWriteTargets } from "./writes.ts";
 
 /** Name of the shell reading this pipeline stage's stdin as its program, if any (row 21). */
@@ -497,6 +497,15 @@ export function analyzeShellCommand(
     }
 
     const unwrapped = unwrapCommand(resolvedArgs, state.cwd);
+    if (unwrapped.overflow) {
+      opaqueSegments.push({
+        raw: rawCommand,
+        reason: `more than ${MAX_WRAPPER_LAYERS} wrapper layers`,
+        deny: true,
+      });
+      return;
+    }
+    for (const reason of unwrapped.opaqueReasons) opaqueSegments.push({ raw: rawCommand, reason });
     for (const a of unwrapped.extraAssignments) envAssignments.push(a);
 
     const cwd = {
