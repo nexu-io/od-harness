@@ -76,6 +76,30 @@ describe("gates.yml", () => {
     expect(steps[node + 2]?.name).toBe("Install");
   });
 
+  it("retries the checker downloads and explains missing workflow metadata before downloading", () => {
+    const source = job?.steps.find((step) => step.name === "Check harness source")?.run ?? "";
+    expect(source.match(/--retry 3 --retry-all-errors/g)).toHaveLength(2);
+    const result = spawnSync("bash", ["-e", "-c", source], {
+      env: { WORKFLOW_REPOSITORY: "", WORKFLOW_SHA: "", PATH: "/usr/bin:/bin" },
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toMatch(/::error.*workflow repository and commit/);
+  });
+
+  it("checks the installed harness bin before running gates", () => {
+    const steps = job?.steps ?? [];
+    const install = steps.findIndex((step) => step.name === "Install");
+    const bin = steps[install + 1];
+    expect(steps[install]?.run).toContain("--config.prefer-symlinked-executables=true");
+    expect(bin?.name).toBe("Check harness bin");
+    expect(bin?.run).toContain("check-harness-bin.ts");
+    expect(bin?.env?.HARNESS_BIN_PACKAGES).toContain("steps.harness-source.outputs.packages");
+    expect(bin?.env?.HARNESS_BIN_REQUIRED).toContain("inputs.use-verify");
+    expect(bin?.env?.HARNESS_BIN_REQUIRED).toContain("inputs.lint-scope");
+    expect(steps.findIndex((step) => step.name === "Run gates")).toBeGreaterThan(install + 1);
+  });
+
   it("checks out, picks the package manager from the lockfile, sets up Node, installs, runs", () => {
     const steps = job?.steps ?? [];
     expect(steps[0]?.uses).toMatch(/^actions\/checkout@/);
