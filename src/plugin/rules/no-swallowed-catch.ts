@@ -5,7 +5,7 @@
 import type { TSESTree } from "@typescript-eslint/types";
 import { docsUrl, message } from "../meta.ts";
 import type { Comment, Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
-import { calleeName, propertyName, unwrap } from "../utils/ast.ts";
+import { calleeName, propertyName, staticString, unwrap } from "../utils/ast.ts";
 
 const RULE = "no-swallowed-catch";
 const FAIL_OPEN = /^\s*fail-open:\s*\S/;
@@ -64,15 +64,30 @@ function isInert(statement: Node): boolean {
   return statement.type === "BlockStatement" && statement.body.every(isInert);
 }
 
-/** What a block does once inert statements are dropped: nothing, or only `return <constant>`. */
-function swallows(block: TSESTree.BlockStatement): "empty" | "constant" | null {
+/** The sole effective statement, null for an empty block, or undefined for multiple statements. */
+function onlyStatement(block: TSESTree.BlockStatement): Node | null | undefined {
   const statements = block.body.filter((s) => !isInert(s));
-  if (statements.length === 0) return "empty";
-  const only = statements[0];
-  if (statements.length === 1 && only?.type === "ReturnStatement" && isConstant(only.argument)) {
-    return "constant";
-  }
-  return null;
+  if (statements.length === 0) return null;
+  if (statements.length > 1) return undefined;
+  const [statement] = statements;
+  return statement?.type === "BlockStatement" ? onlyStatement(statement) : statement;
+}
+
+function isSwallowedValue(input: Node | null | undefined): boolean {
+  return isConstant(input) && (staticString(input)?.length ?? 0) === 0;
+}
+
+function swallows(statement: Node | null | undefined): boolean {
+  return (
+    statement === null ||
+    (statement?.type === "ReturnStatement" && isSwallowedValue(statement.argument))
+  );
+}
+
+function returnsBoolean(statement: Node | null | undefined, value: boolean): boolean {
+  if (statement?.type !== "ReturnStatement") return false;
+  const argument = unwrap(statement.argument);
+  return argument?.type === "Literal" && argument.value === value;
 }
 
 function isSwallowingHandler(input: Node | undefined): boolean {
@@ -80,8 +95,8 @@ function isSwallowingHandler(input: Node | undefined): boolean {
   if (!fn || (fn.type !== "ArrowFunctionExpression" && fn.type !== "FunctionExpression")) {
     return false;
   }
-  if (fn.body.type !== "BlockStatement") return isConstant(fn.body);
-  return swallows(fn.body) !== null;
+  if (fn.body.type !== "BlockStatement") return isSwallowedValue(fn.body);
+  return swallows(onlyStatement(fn.body));
 }
 
 /** The rejection handler of `.catch(handler)` or `.then(onFulfilled, handler)`. */
@@ -154,9 +169,16 @@ export const noSwallowedCatch: RuleModule = {
 
     return {
       CatchClause(node: TSESTree.CatchClause) {
-        const kind = swallows(node.body);
-        if (kind === null) return;
+        const statement = onlyStatement(node.body);
+        if (!swallows(statement)) return;
         const tryStatement = node.parent;
+        if (
+          tryStatement?.type === "TryStatement" &&
+          returnsBoolean(tryStatement.block.body.at(-1), true) &&
+          returnsBoolean(statement, false)
+        ) {
+          return;
+        }
         if (
           tryStatement?.type === "TryStatement" &&
           tryStatement.block.body.length > 0 &&
@@ -168,7 +190,7 @@ export const noSwallowedCatch: RuleModule = {
         }
         if (hasFailOpen(node.body, node.loc.start.line)) return;
         const what =
-          kind === "empty"
+          statement === null
             ? "this empty catch block"
             : "this catch block, which only returns a constant,";
         context.report({ node, messageId: "swallowed", data: { what } });
