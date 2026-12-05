@@ -489,6 +489,23 @@ describe("wiring review regressions", () => {
     expect(invoke("cc", "stop", stop("cc", true)).output).toEqual({});
   });
 
+  it("R5 warns and blocks Stop for a malformed worktree Git config while allowing the next shell call", () => {
+    const file = ".git/config.worktree";
+    const payload = bash("cc", "node script.mjs");
+    expect(decision(invoke("cc", "pre-bash", payload))).toBe("allow");
+    write(file, "[broken-section\n\tfoo = bar\n");
+    const after = invoke("cc", "post-tool", payload);
+    expect
+      .soft(after.output, after.stderr)
+      .toMatchObject({ systemMessage: expect.stringContaining(file) });
+    expect.soft(decision(invoke("cc", "stop", stop("cc")))).toBe("block");
+    expect(invoke("cc", "pre-bash", bash("cc", "ls", root, "call-2"))).toEqual({
+      status: 0,
+      stderr: "",
+      output: {},
+    });
+  });
+
   it.each(["cc", "codex", "agy"] as const)("E14 configures the hook timeouts for %s", (agent) => {
     const preTimeout = agent === "cc" ? 5 : 10;
     const preDeadline = agent === "cc" ? 4_000 : 8_000;

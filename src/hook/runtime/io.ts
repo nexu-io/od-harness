@@ -66,7 +66,7 @@ export class HookIO {
   git(
     cwd: string,
     args: readonly string[],
-    expectedFailure?: number,
+    expectedFailure: number | readonly number[] = [],
     options?: { timeout: number; env: Record<string, string> },
   ): string | null {
     const result = spawnSync("git", ["-C", cwd, "-c", "core.fsmonitor=false", ...args], {
@@ -82,7 +82,9 @@ export class HookIO {
       if (options && code === "ETIMEDOUT") return null;
       throw new Error(`Git is unavailable or did not complete (${code ?? "error"})`);
     }
-    if (result.status === expectedFailure) return null;
+    const expectedExitCodes =
+      typeof expectedFailure === "number" ? [expectedFailure] : expectedFailure;
+    if (result.status !== null && expectedExitCodes.includes(result.status)) return null;
     if (result.status !== 0) throw new Error(`Git ${args[0]} failed (exit ${result.status})`);
     return result.stdout;
   }

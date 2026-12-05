@@ -52,7 +52,7 @@ function gitConfigStamp(io: HookIO, root: string, file: string): FileStamp | nul
   const contents = io.git(
     root,
     ["config", "--file", actual, "--no-includes", "--null", "--list"],
-    3,
+    [3, 128],
   );
   if (contents === null) return stamp(io, actual);
   const entries = configEntries(contents).filter(([key]) => !BRANCH_TRACKING_CONFIG.test(key));
