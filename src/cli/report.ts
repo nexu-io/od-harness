@@ -12,18 +12,18 @@ export function reportDiagnostic(
     annotate = isGitHubActions(),
   }: { format?: "text" | "github"; annotate?: boolean } = {},
 ): void {
-  const { file, line = 1 } = diagnostic;
+  const { file, line = 1, severity = "error" } = diagnostic;
   const message = diagnosticMessage(diagnostic);
   if (format === "text") console.error(file ? `${JSON.stringify(file)}: ${message}` : message);
   if (format === "github" || annotate) {
     if (!file) {
-      console.error(`::error::${escapeAnnotationData(message)}`);
+      console.error(`::${severity}::${escapeAnnotationData(message)}`);
       return;
     }
     const annotationLine = Number.isInteger(line) && line >= 1 ? line : 1;
     const property = escapeAnnotationProperty(file);
     console.error(
-      `::error file=${property},line=${annotationLine}::${escapeAnnotationData(message)}`,
+      `::${severity} file=${property},line=${annotationLine}::${escapeAnnotationData(message)}`,
     );
   }
 }

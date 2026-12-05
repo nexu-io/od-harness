@@ -3,6 +3,7 @@ export interface Diagnostic {
   line?: number;
   column?: number;
   kind: string;
+  severity?: "error" | "notice";
   rule?: string;
   message: string;
   fix?: string;
@@ -43,9 +44,9 @@ export interface GateOutcome extends TextOutcome {
   diagnostics: Diagnostic[];
 }
 
-export function diagnosticMessage({ message, fix, exemption, docs }: Diagnostic): string {
+export function diagnosticMessage({ message, fix, exemption, docs, severity }: Diagnostic): string {
   return [
-    `Violation: ${message}`,
+    `${severity === "notice" ? "Notice" : "Violation"}: ${message}`,
     fix ? `Fix: ${fix}` : "",
     exemption ? `Exemption: ${exemption}` : "",
     docs ? `Docs: ${docs}` : "",

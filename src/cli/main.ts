@@ -6,6 +6,7 @@ import { runAgentsSize } from "./agents/size.ts";
 import { runAgentsSync } from "./agents/sync.ts";
 import { runBaselineMove } from "./baseline-move.ts";
 import { runClones } from "./clones.ts";
+import { runComments } from "./comments.ts";
 import { HarnessConfigError } from "./config.ts";
 import { diagnosticMessage } from "./diagnostic.ts";
 import { runDoctor } from "./doctor.ts";
@@ -42,6 +43,7 @@ Commands:
   clones --base <ref>        Fail on duplicated code (jscpd) that <ref> does not have.
   unused --base <ref>        Fail on unused files, exports and dependencies (knip) that <ref>
                              does not have.
+  comments --base <ref>      Report excess added comment lines as a notice.
   agents sync [--check]      Update the managed AGENTS.md block and CLAUDE.md stubs.
                              --check  report drift without writing files
   agents docs [--json]       Check references in agent instruction files.
@@ -56,7 +58,7 @@ ${includeVerify ? "  verify [--quick | --ci]    Run the repository checks togeth
   doctor                     Check the installed harness version and Codex hook trust.
 
 Options:
-  --format text|json|github   Diagnostic output for lint-scope, size, ratchet, clones, unused,
+  --format text|json|github   Diagnostic output for lint-scope, size, ratchet, clones, unused, comments,
                              ${includeVerify ? "agents docs, agents size and verify" : "agents docs and agents size"} (default: text).
   --json                     Print the legacy findings array for agents docs or agents size.
                              Use either --json or --format.
@@ -87,7 +89,9 @@ const REPOSITORY_COMMANDS = [
   "init",
   "doctor",
 ] as const;
-type SynchronousRepositoryCommand = Exclude<(typeof REPOSITORY_COMMANDS)[number], "doctor">;
+type SynchronousRepositoryCommand =
+  | Exclude<(typeof REPOSITORY_COMMANDS)[number], "doctor">
+  | "comments";
 
 function run(command: string | undefined, rest: string[], cwd: string): number | Promise<number> {
   if (command === "--version" || command === "-v") {
@@ -193,6 +197,20 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
     if (values["lint-config"]) options.lintConfig = values["lint-config"];
     const format = outputFormat(values.format);
     return printGate("ratchet", runRatchet(options), "", format, cwd);
+  }
+  if (command === "comments") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { base: { type: "string" }, format: formatOption, help: { type: "boolean" } },
+    });
+    if (values.help) {
+      console.log("Usage: od-harness comments --base <ref> [--format text|json|github]");
+      return 0;
+    }
+    requireWorkTree(cwd);
+    if (values.base === undefined) throw new UsageError("missing --base <ref>");
+    const format = outputFormat(values.format);
+    return runComments(cwd, nonEmpty("--base", values.base), format);
   }
   if (command === "clones" || command === "unused") {
     const { values } = parseArgs({
