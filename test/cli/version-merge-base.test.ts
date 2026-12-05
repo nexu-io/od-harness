@@ -47,23 +47,23 @@ describe("od-harness --version", () => {
   });
 });
 
-describe("od-harness ratchet --merge-base", () => {
-  /**
-   * main: A (baseline 2) → B (a violation fixed, baseline 1). The working tree is a branch that
-   * left main at A and did not touch the baseline: against main it looks like growth, against the
-   * merge base it does not.
-   */
-  function branchBehindMain(): void {
-    repo.write("src/a.ts", "export const a = 1;\n");
-    repo.write("oxlint-suppressions.json", suppressions(2));
-    repo.commit("A");
-    repo.git("branch", "feature");
-    repo.write("oxlint-suppressions.json", suppressions(1));
-    repo.commit("B");
-    repo.git("checkout", "-q", "feature");
-    repo.write("src/b.ts", "export const b = 1;\n");
-  }
+/**
+ * main: A (baseline 2) → B (a violation fixed, baseline 1). The working tree is a branch that
+ * left main at A and did not touch the baseline: against main it looks like growth, against the
+ * merge base it does not.
+ */
+function branchBehindMain(): void {
+  repo.write("src/a.ts", "export const a = 1;\n");
+  repo.write("oxlint-suppressions.json", suppressions(2));
+  repo.commit("A");
+  repo.git("branch", "feature");
+  repo.write("oxlint-suppressions.json", suppressions(1));
+  repo.commit("B");
+  repo.git("checkout", "-q", "feature");
+  repo.write("src/b.ts", "export const b = 1;\n");
+}
 
+describe("od-harness ratchet --merge-base", () => {
   it("compares with the merge base, not the tip of <ref>", () => {
     branchBehindMain();
     expect(main(["ratchet", "--base", "main"], repo.dir)).toBe(1);

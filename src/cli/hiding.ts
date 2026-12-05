@@ -52,10 +52,10 @@ function readFirstLine(cwd: string, file: string): string {
     for (let position = 0; ;) {
       const chunk = Buffer.alloc(4096);
       const bytes = readSync(fd, chunk, 0, chunk.length, position);
-      const read = chunk.subarray(0, bytes);
-      if (position === 0 && (read[0] !== 0x23 || read[1] !== 0x21)) return "";
-      const end = read.indexOf(0x0a);
-      chunks.push(end === -1 ? read : read.subarray(0, end));
+      const data = chunk.subarray(0, bytes);
+      if (position === 0 && (data[0] !== 0x23 || data[1] !== 0x21)) return "";
+      const end = data.indexOf(0x0a);
+      chunks.push(end === -1 ? data : data.subarray(0, end));
       if (end !== -1 || bytes === 0) break;
       position += bytes;
     }

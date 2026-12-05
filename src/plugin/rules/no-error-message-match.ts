@@ -59,6 +59,12 @@ function isDestructuredFromErrorCall(node: Node, errRe: RegExp): boolean {
   });
 }
 
+/** A non-empty static string: equality with "" asks whether there is a message, not what it says. */
+function isWording(node: Node): boolean {
+  const text = staticString(node);
+  return text !== null && text !== "";
+}
+
 function isRegex(node: Node | undefined): boolean {
   const n = unwrap(node);
   return n?.type === "Literal" && "regex" in n && n.regex !== undefined;
@@ -201,14 +207,9 @@ export const noErrorMessageMatch: RuleModule = {
         for (const node of pending) {
           if (node.type === "BinaryExpression") {
             const left = node.left as Node;
-            // Equality with "" asks whether there is a message, not what it says.
-            const wording = (other: Node): boolean => {
-              const text = staticString(other);
-              return text !== null && text !== "";
-            };
             if (
-              (isMessage(left) && wording(node.right)) ||
-              (isMessage(node.right) && wording(left))
+              (isMessage(left) && isWording(node.right)) ||
+              (isMessage(node.right) && isWording(left))
             ) {
               report(node);
             }

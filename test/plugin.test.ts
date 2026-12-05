@@ -94,7 +94,7 @@ describe("presets", () => {
     const enabled = new Set<string>();
     for (const name of PRESETS) {
       const preset = readJson<{ rules: Record<string, unknown> }>(`presets/rules/${name}.json`);
-      for (const id of Object.keys(preset.rules).filter((id) => id.startsWith("od/"))) {
+      for (const id of Object.keys(preset.rules).filter((key) => key.startsWith("od/"))) {
         expect(rules, id).toContain(id.slice(3));
         enabled.add(id.slice(3));
       }
@@ -126,6 +126,20 @@ describe("presets", () => {
     expect(readJson("presets/react-compiler.json")).toEqual({
       plugins: ["react"],
       rules: Object.fromEntries(REACT_COMPILER_RULES.map((id) => [id, "error"])),
+    });
+  });
+
+  it("this repository also turns on what od-platform does: import, vitest, suspicious, no-explicit-any, no-cycle", () => {
+    const own = readJson<{
+      plugins?: string[];
+      categories?: Record<string, string>;
+      rules?: Record<string, unknown>;
+    }>(".oxlintrc.json");
+    expect(own.plugins).toEqual(expect.arrayContaining(["import", "vitest"]));
+    expect(own.categories).toMatchObject({ suspicious: "error" });
+    expect(own.rules).toMatchObject({
+      "typescript/no-explicit-any": "error",
+      "import/no-cycle": "error",
     });
   });
 

@@ -40,6 +40,16 @@ function setupBase(): string {
   return repo.commit("base");
 }
 
+function setupZeroBaseline(): string {
+  repo.write("src/a.ts", "a\n");
+  repo.write(".oxlintrc.json", "{}\n");
+  repo.write(
+    "package.json",
+    JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.1.0" } }),
+  );
+  return repo.commit("adopted, no baselines");
+}
+
 describe("od-harness ratchet", () => {
   it("passes when nothing changed", () => {
     const base = setupBase();
@@ -232,16 +242,6 @@ describe("od-harness ratchet", () => {
   });
 
   describe("a repository without baselines (adopted with zero debt)", () => {
-    function setupZeroBaseline(): string {
-      repo.write("src/a.ts", "a\n");
-      repo.write(".oxlintrc.json", "{}\n");
-      repo.write(
-        "package.json",
-        JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.1.0" } }),
-      );
-      return repo.commit("adopted, no baselines");
-    }
-
     it("fails when a change creates oxlint-suppressions.json", () => {
       const base = setupZeroBaseline();
       repo.write(

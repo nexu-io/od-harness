@@ -79,12 +79,15 @@ function loadSuppressions(cwd: string, file: string): LoadedBaseline | null {
   };
 }
 
+/** The size baseline's one total: the lines of every frozen file. */
+function lineTotal(files: Record<string, number>): Map<string, number> {
+  return new Map([["lines", Object.values(files).reduce((sum, n) => sum + n, 0)]]);
+}
+
 function loadSizeBaseline(cwd: string): LoadedBaseline | null {
   const abs = path.join(cwd, SIZE_BASELINE);
   if (!existsSync(abs)) return null;
   const data = readSizeBaseline(readFileSync(abs, "utf8"), SIZE_BASELINE);
-  const lineTotal = (files: Record<string, number>): Map<string, number> =>
-    new Map([["lines", Object.values(files).reduce((sum, n) => sum + n, 0)]]);
   return {
     file: SIZE_BASELINE,
     keys: Object.keys(data.files),

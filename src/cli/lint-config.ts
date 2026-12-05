@@ -31,11 +31,14 @@ export interface RuleChanges {
   how: string;
 }
 
+/** `value` if it is a plain object, otherwise an empty one. */
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
 function toView(config: unknown): RuleView {
-  const record = (value: unknown): Record<string, unknown> =>
-    typeof value === "object" && value !== null && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : {};
   const { rules, overrides } = record(config);
   return {
     rules: record(rules),
