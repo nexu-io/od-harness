@@ -247,6 +247,7 @@ describe("package script policy", () => {
   it.each([
     ["npm --script-shell /bin/sh run ship", "git-push-integration"],
     ["npm --color always run ship", "git-push-integration"],
+    ["npm --color run ship", "git-push-integration"],
     ["pnpm --modules-dir node_modules run hide", "write-baseline"],
     ["pnpm --workspace-dir . run hide", "write-baseline"],
     ["pnpm --virtual-store-dir .pnpm run hide", "write-baseline"],

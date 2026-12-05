@@ -1,5 +1,15 @@
 import type { ResolvedArg } from "./types.ts";
 
+interface PackageOption {
+  readonly flag: string;
+  readonly directory: boolean;
+  readonly filter: boolean;
+  readonly operand: string | null;
+  readonly enabled: boolean;
+  readonly nextIndex: number;
+  readonly mightTakeValue: boolean;
+}
+
 const DIRECTORY_FLAGS: Readonly<Record<string, readonly string[]>> = {
   npm: ["--prefix", "-C"],
   pnpm: ["--dir", "-C"],
@@ -15,15 +25,7 @@ const FILTER_FLAGS: Readonly<Record<string, readonly string[]>> = {
 };
 
 const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = {
-  npm: [
-    "--loglevel",
-    "--registry",
-    "--userconfig",
-    "--globalconfig",
-    "--cache",
-    "--script-shell",
-    "--color",
-  ],
+  npm: ["--loglevel", "--registry", "--userconfig", "--globalconfig", "--cache", "--script-shell"],
   pnpm: [
     "--reporter",
     "--loglevel",
@@ -57,13 +59,20 @@ const SWITCHES = new Set([
   "--ignore-scripts",
   "--offline",
   "--prefer-offline",
+  "--color",
 ]);
+
+const NPM_COLOR_VALUES = new Set(["always", "true", "false"]);
 
 export function isScriptPackageManager(manager: string): boolean {
   return Object.hasOwn(DIRECTORY_FLAGS, manager);
 }
 
-export function readPackageOption(manager: string, args: readonly ResolvedArg[], index: number) {
+export function readPackageOption(
+  manager: string,
+  args: readonly ResolvedArg[],
+  index: number,
+): PackageOption | null {
   const argument = args[index];
   const value = argument?.value ?? argument?.segments?.[0];
   if (!value?.startsWith("-") || value === "--") return null;
@@ -72,7 +81,10 @@ export function readPackageOption(manager: string, args: readonly ResolvedArg[],
   const flag = attached ? value.slice(0, 2) : equals < 0 ? value : value.slice(0, equals);
   const directory = DIRECTORY_FLAGS[manager]?.includes(flag) ?? false;
   const filter = FILTER_FLAGS[manager]?.includes(flag) ?? false;
-  const takesValue = directory || filter || VALUE_FLAGS[manager]?.includes(flag);
+  const following = args[index + 1]?.value;
+  const colorValue =
+    manager === "npm" && flag === "--color" && following != null && NPM_COLOR_VALUES.has(following);
+  const takesValue = directory || filter || VALUE_FLAGS[manager]?.includes(flag) || colorValue;
   const offset = attached && equals !== 2 ? 2 : equals < 0 ? null : equals + 1;
   const operand =
     offset === null
