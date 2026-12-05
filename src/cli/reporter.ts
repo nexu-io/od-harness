@@ -22,14 +22,28 @@ export interface Outcome {
 export type OutputFormat = "text" | "json";
 export const formatOption = { type: "string" } as const;
 const NO_EXEMPTION = "No exemption.";
+const DOCS_ROOT = "https://github.com/nexu-io/od-harness/blob/main";
+const DOCUMENTED_COMMANDS = new Set([
+  "size",
+  "ratchet",
+  "clones",
+  "unused",
+  "baseline move",
+  "verify",
+]);
 
-export function outputFormat(value = "text", json = false): OutputFormat {
-  if (value !== "text" && value !== "json") throw new UsageError("--format must be text or json");
-  return json ? "json" : value;
+export function outputFormat(value?: string, json = false): OutputFormat {
+  if (value !== undefined && value !== "text" && value !== "json") {
+    throw new UsageError("--format must be text or json");
+  }
+  if (json && value === "text") throw new UsageError("--json conflicts with --format text");
+  return json ? "json" : (value ?? "text");
 }
 
 export function commandDocs(command: string): string {
-  return `https://github.com/nexu-io/od-harness/blob/main/docs/${command.replaceAll(" ", "-")}.md`;
+  return DOCUMENTED_COMMANDS.has(command)
+    ? `${DOCS_ROOT}/docs/${command.replaceAll(" ", "-")}.md`
+    : `${DOCS_ROOT}/README.md`;
 }
 
 type FindingInput = Pick<Finding, "ruleId" | "message" | "fix" | "docs"> &

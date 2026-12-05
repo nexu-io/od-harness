@@ -109,3 +109,66 @@ it("emits an actionable Finding on an invocation error", () => {
   checkFindingSchema(item);
   expect(item).toMatchObject({ fix: expect.stringContaining("Fetch") });
 });
+
+it("reports a skipped ratchet with a reason in JSON", () => {
+  repo.commit();
+  expect(main(["ratchet", "--merge-base", "unfetched", "--format=json"], repo.dir)).toBe(0);
+  expect(report()).toEqual({
+    version: 1,
+    command: "ratchet",
+    ok: true,
+    exitCode: 0,
+    summary: "",
+    notes: ["skipped: cannot resolve unfetched (fetch it to enable the check)."],
+    findings: [],
+    skipped: "cannot resolve unfetched (fetch it to enable the check)",
+  });
+});
+
+it("reports a ratchet comparison with a merge base in JSON", () => {
+  repo.write("oxlint-suppressions.json", "{}");
+  repo.write(".harness/size-baseline.json", '{"files":{}}');
+  repo.commit();
+  expect(main(["ratchet", "--merge-base", "HEAD", "--format=json"], repo.dir)).toBe(0);
+  expect(report()).toEqual({
+    version: 1,
+    command: "ratchet",
+    ok: true,
+    exitCode: 0,
+    summary: "",
+    notes: [expect.stringContaining("comparing with the merge base with HEAD")],
+    findings: [],
+  });
+});
+
+it("rejects conflicting output flags as a usage error", async () => {
+  repo.commit();
+  expect(await main(["verify", "--base", "HEAD", "--json", "--format", "text"], repo.dir)).toBe(2);
+  expect(report()).toMatchObject({
+    command: "verify",
+    exitCode: 2,
+    checks: [
+      { id: "setup", findings: [{ message: expect.stringMatching(/--json.*--format text/) }] },
+    ],
+  });
+});
+
+it.each([
+  ["verify", "--base", "--json"],
+  ["ratchet", "--base", "--format=json"],
+  ["ratchet", "--suppressions", "--format=json"],
+  ["ratchet", "--lint-config", "--format", "json"],
+  ["ratchet", "--merge-base", "--format=json"],
+])("keeps errors in text when an output flag occupies an option's value (%j)", async (...args) => {
+  repo.commit();
+  expect(await main(args, repo.dir)).toBe(2);
+  expect(console.log).not.toHaveBeenCalled();
+  expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Usage: od-harness"));
+});
+
+it("links an unknown command to the README", () => {
+  expect(main(["unknown", "--format", "json"], repo.dir)).toBe(2);
+  expect(report()).toMatchObject({
+    findings: [{ docs: "https://github.com/nexu-io/od-harness/blob/main/README.md" }],
+  });
+});

@@ -337,13 +337,25 @@ export function main(
 
 function jsonRequested(args: string[], hasAlias: boolean): boolean {
   const end = args.indexOf("--");
-  const options = end === -1 ? args : args.slice(0, end);
-  const index = options.findLastIndex((arg) => arg === "--format" || arg.startsWith("--format="));
-  return (
-    (hasAlias && options.includes("--json")) ||
-    options[index] === "--format=json" ||
-    (options[index] === "--format" && options[index + 1] === "json")
-  );
+  const length = end === -1 ? args.length : end;
+  let format: string | undefined;
+  for (let i = 0; i < length; i++) {
+    const arg = args[i];
+    if (hasAlias && arg === "--json") return true;
+    if (arg === "--format") {
+      format = args[++i];
+    } else if (arg?.startsWith("--format=")) {
+      format = arg.slice("--format=".length);
+    } else if (
+      arg === "--base" ||
+      arg === "--merge-base" ||
+      arg === "--suppressions" ||
+      arg === "--lint-config"
+    ) {
+      i++;
+    }
+  }
+  return format === "json";
 }
 
 function printError(command: string, error: unknown): number {
