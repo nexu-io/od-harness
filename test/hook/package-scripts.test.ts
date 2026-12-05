@@ -337,6 +337,22 @@ describe("package script policy", () => {
     }
   });
 
+  it.each(["clean", "purge"])(
+    "uses pnpm's built-in %s only without the matching script",
+    (name) => {
+      manifest(".", { [name === "clean" ? "purge" : "clean"]: "git status" });
+      expect(evaluate(`pnpm ${name}`).verdict.ruleId).toBe("disable-harness-rm-node-modules");
+      manifest(".", { [name]: "git status" });
+      manifest("sub", {});
+      expect(evaluate(`pnpm ${name} --dir sub`).verdict.ruleId).toBe(
+        "disable-harness-rm-node-modules",
+      );
+      expect(evaluate(`pnpm ${name}`).verdict.decision).toBe("allow");
+      manifest(".", { [name]: "git push origin main" });
+      expect(evaluate(`pnpm ${name}`).verdict.ruleId).toBe("git-push-integration");
+    },
+  );
+
   it("does not interpret forwarded dynamic argument text as a second shell program", () => {
     manifest(".", { display: "echo" });
     expect(evaluate('npm run display -- "prefix$ARG"')).toMatchObject({

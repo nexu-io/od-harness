@@ -432,8 +432,8 @@ export function evaluateWriteTargets(
             `Shell write target '${wt.raw}' can expand to ${cls.kind}-class protected path '${cls.pattern ?? ""}' and is denied. Name the files explicitly.`,
           ),
         );
-        continue;
       }
+      if (cls && (!wt.cwdUnknown || isAbsolutePath(wt.pattern) || cls.kind !== "none")) continue;
     }
 
     if (wt.target === null) {

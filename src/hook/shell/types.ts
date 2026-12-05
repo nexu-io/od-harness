@@ -183,6 +183,7 @@ export interface AnalyzedEnvAssignment {
 }
 
 export interface AnalyzedCommand {
+  readonly packageScriptFound?: boolean;
   readonly name: string;
   readonly rawName: string;
   readonly args: readonly ResolvedArg[];

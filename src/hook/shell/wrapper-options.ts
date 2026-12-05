@@ -53,6 +53,7 @@ export function skipOptions(
 export interface OptionSpec {
   /** Short letters that take a value, attached (`-n5`, `-oL`) or as the next argument (`-n 5`). */
   readonly shortValue?: string;
+  readonly shortOptional?: string;
   /** Long options that take a value (`--user root`, `--user=root`), matched by unambiguous prefix. */
   readonly longValue?: readonly string[];
   /** Long options without a value, listed so that a prefix resolves to the option the tool picks. */
@@ -110,6 +111,7 @@ export function scanOptions(
     for (let c = 1; c < v.length; c++) {
       const ch = v[c] ?? "";
       letters.add(ch);
+      if (spec.shortOptional?.includes(ch)) break;
       if (spec.shortValue?.includes(ch)) {
         valueInNext = c === v.length - 1;
         break;

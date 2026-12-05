@@ -35,9 +35,11 @@ export function updateStateForBuiltin(
   }
 
   if (cmdName === "set") {
-    for (const a of cmdArgs) {
-      if (a.value === "-a" || a.value === "allexport") state.exportAll = true;
-      if (a.value === "+a") state.exportAll = false;
+    for (let index = 0; index < cmdArgs.length; index++) {
+      const flag = cmdArgs[index]?.value;
+      if (!flag || !/^[-+][a-zA-Z]+$/.test(flag)) break;
+      const named = flag.endsWith("o") ? cmdArgs[++index]?.value : undefined;
+      if (flag.includes("a") || named === "allexport") state.exportAll = flag.startsWith("-");
     }
     // `set -- a b c` (or `set a b c`) replaces the positional parameters `"$@"`.
     const dashDash = cmdArgs.findIndex((a) => a.value === "--");

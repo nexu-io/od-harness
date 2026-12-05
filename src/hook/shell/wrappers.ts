@@ -300,9 +300,10 @@ const WATCH_OPTIONS: OptionSpec = {
     "--version",
   ],
 };
-/** GNU and BSD `xargs`; `-l` is also read as taking the next argument, as before. */
+/** GNU and BSD xargs. GNU -l, -e and -i take an optional attached value. */
 const XARGS_OPTIONS: OptionSpec = {
-  shortValue: "adEIJLlnPRsS",
+  shortValue: "adEIJLnPRsS",
+  shortOptional: "lei",
   longValue: [
     "--arg-file",
     "--delimiter",
@@ -513,7 +514,6 @@ export function unwrapCommand(resolvedArgs: readonly ResolvedArg[], baseCwd: str
   });
 
   while (current.length > 0) {
-    if (wrappers.length >= MAX_WRAPPER_LAYERS) return result(null, null, [], false, true);
     const first = current[0];
     if (!first || !first.isStatic || first.value === null) {
       return result(null, first?.raw ?? null, current.slice(1));
@@ -544,6 +544,7 @@ export function unwrapCommand(resolvedArgs: readonly ResolvedArg[], baseCwd: str
       return result(base, first.value, current.slice(1));
     }
 
+    if (wrappers.length >= MAX_WRAPPER_LAYERS) return result(null, null, [], false, true);
     wrappers.push(base);
     if (consumed.cwdOverride) {
       cwdOverride = joinPaths(cwdOverride ?? baseCwd, consumed.cwdOverride);

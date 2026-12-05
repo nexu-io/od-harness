@@ -326,6 +326,12 @@ export function consumePnpm(
     if (sub === null || sub === undefined) return null;
   }
   const command = resolvePackageManagerCommand("pnpm", sub);
+  if (
+    command === "clean" &&
+    k + 2 === rest.length &&
+    ["--help", "-h"].includes(rest[k + 1]?.value ?? "")
+  )
+    return { nextIndex: rest.length, queryOnly: true };
   if (command === "exec" || command === "dlx") {
     return { nextIndex: consumePnpmExec(rest, k + 1, sink), ...withCwd };
   }
@@ -338,12 +344,36 @@ export function consumePnpm(
   return null;
 }
 
+const NPM_HELP = new Set(["--help", "--usage", "-h", "-H", "-?"]);
+
+function npmRequestsHelp(args: readonly ResolvedArg[]): boolean {
+  if (!args.some((arg) => NPM_HELP.has(arg.value ?? ""))) return false;
+  let help = false;
+  for (let index = 0; index < args.length;) {
+    const value = args[index]?.value;
+    if (value == null) return false;
+    if (value === "--") break;
+    const option = readPackageOption("npm", args, index);
+    if (!option) {
+      index++;
+      continue;
+    }
+    index = option.nextIndex;
+    help = NPM_HELP.has(value) && option.enabled;
+    if (!help && option.mightTakeValue && NPM_HELP.has(args[index]?.value ?? "")) index++;
+  }
+  return help;
+}
+
 export function consumeNpm(
   rest: readonly ResolvedArg[],
   sink: WrapperCollector,
 ): WrapperStep | null {
   const { nextIndex: k } = leadingPackageOptions("npm", rest);
   const sub = rest[k]?.value;
+  if (npmRequestsHelp(rest)) {
+    return { nextIndex: rest.length, queryOnly: true };
+  }
   // npm resolves abbreviations and aliases (`npm exe`, `npm x`) before running the command.
   if (!sub || resolvePackageManagerCommand("npm", sub) !== "exec") return null;
   let next = k + 1;

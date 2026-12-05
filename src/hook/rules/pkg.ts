@@ -63,47 +63,80 @@ const INSTALL_COMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
  * `pnpm prune --prod`, and the same through `NODE_ENV=production` / `npm_config_*`.
  */
 function omitsDevDependencies(cmd: AnalyzedCommand, command: string): boolean {
-  const values = cmd.args.map((a) => a.value);
-  const omitDev = values.some(
-    (v, i) =>
-      v === "--omit=dev" ||
-      (v === "--omit" && values[i + 1] === "dev") ||
-      v === "--only=prod" ||
-      v === "--only=production" ||
-      (v !== null && /^--prod(?:uction)?(?:=(?!false$).*)?$/.test(v)),
-  );
-  // Prefix assignments, `env NAME=value`, and variables exported earlier in the script.
-  const envProduction = [...(cmd.environment ?? []), ...cmd.assignments].some(
-    (a) =>
-      (a.name === "NODE_ENV" && a.value === "production") ||
-      /^(?:npm|pnpm)_config_(?:omit|production|only)$/i.test(a.name),
-  );
+  if (cmd.name === "npm" && command === "prune") return true;
   const installs = INSTALL_COMMANDS[cmd.name];
-  if (cmd.name === "npm") {
-    if (command === "prune") return true;
-    return (installs?.has(command) ?? false) && (omitDev || envProduction);
+  const install =
+    installs?.has(command) ??
+    (["yarn", "bun"].includes(cmd.name) && ["i", "install"].includes(command));
+  if (!install && !(cmd.name === "pnpm" && command === "prune")) return false;
+
+  const config = new Map<string, string | null>();
+  for (const { name, value } of [...(cmd.environment ?? []), ...cmd.assignments]) {
+    if (name === "NODE_ENV") config.set(name, value);
+    const key = /^(npm|pnpm)_config_(omit|only|production|include)$/i.exec(name);
+    if (key?.[2] && (key[1]?.toLowerCase() === "npm" || cmd.name === "pnpm")) {
+      config.set(key[2].toLowerCase(), value);
+    }
   }
-  if (cmd.name === "pnpm") {
-    const prod = omitDev || values.includes("-P");
-    if (command === "prune") return prod;
-    return (installs?.has(command) ?? false) && (prod || envProduction);
+  const lists = new Map<string, (string | null)[]>();
+  for (let index = 0; index < cmd.args.length;) {
+    if (cmd.args[index]?.value === "--") break;
+    const option = readPackageOption(cmd.name, cmd.args, index);
+    if (!option) {
+      index++;
+      continue;
+    }
+    const { flag, operand } = option;
+    index = option.nextIndex;
+    if (flag === "--omit" || flag === "--include") {
+      const list = lists.get(flag) ?? [];
+      list.push(operand);
+      lists.set(flag, list);
+    } else if (flag === "--only") {
+      config.set("only", operand);
+    } else if (
+      ["--prod", "--production"].includes(flag) ||
+      (cmd.name === "pnpm" && flag === "-P") ||
+      (["yarn", "bun"].includes(cmd.name) && flag === "-p")
+    ) {
+      config.set("production", operand ?? "true");
+    } else if (flag === "--no-production" || flag === "--no-prod") {
+      config.set("production", operand === "false" ? "true" : "false");
+    }
   }
-  if (cmd.name === "yarn" || cmd.name === "bun") {
+  function includesDev(key: string, fallback: boolean, unknown: boolean): boolean {
+    const values = lists.get(`--${key}`) ?? (config.has(key) ? [config.get(key)] : undefined);
     return (
-      (command === "install" || command === "i") &&
-      (omitDev || values.includes("-p") || envProduction)
+      values?.some((value) => (value == null ? unknown : value.split(/[\s,]+/).includes("dev"))) ??
+      fallback
     );
   }
-  return false;
+  const only = config.get("only");
+  const prodOnly = only === null || only === "prod" || only === "production";
+  const production = config.get("production");
+  if (
+    cmd.name === "npm" &&
+    (includesDev("include", false, false) || (production === "false" && !prodOnly))
+  )
+    return false;
+  return (
+    prodOnly ||
+    (production !== undefined && production !== "" && production !== "false") ||
+    includesDev("omit", config.get("NODE_ENV") === "production", true)
+  );
 }
 
-/** Positional words after the subcommand, with options (and `--location <where>`) left out. */
-function positionalsAfter(args: readonly ResolvedArg[]): string[] {
+function positionalsAfter(manager: string, args: readonly ResolvedArg[]): string[] {
   const out: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const v = args[i]?.value ?? args[i]?.raw ?? "";
-    if (v === "--location" || v === "-L") i++;
-    else if (!v.startsWith("-")) out.push(v);
+  for (let i = 0; i < args.length;) {
+    const arg = args[i];
+    if (arg?.value === "--") {
+      out.push(...args.slice(i + 1).map((a) => a.value ?? a.raw));
+      break;
+    }
+    const option = readPackageOption(manager, args, i);
+    i = option?.nextIndex ?? i + 1;
+    if (arg && !option) out.push(arg.value ?? arg.raw);
   }
   return out;
 }
@@ -195,6 +228,17 @@ export function evaluatePackageManagerCommand(
   const { sub, command, subIdx } = found;
   const named = command === sub ? `'${cmd.name} ${sub}'` : `'${cmd.name} ${sub}' (${command})`;
 
+  if (cmd.name === "pnpm" && command === "clean" && !cmd.packageScriptFound) {
+    verdicts.push(
+      makeVerdict(
+        "disable-harness-rm-node-modules",
+        ctx,
+        `${named} removes node_modules, including the installed harness.`,
+      ),
+    );
+    return;
+  }
+
   // Row 9: publish / dist-tag / unpublish / deprecate
   if (
     command === "publish" ||
@@ -249,7 +293,7 @@ export function evaluatePackageManagerCommand(
 
   // Row 23: other ways to drop the harness (review round 4, I5)
   const afterSub = args.slice(subIdx + 1);
-  const words = positionalsAfter(afterSub);
+  const words = positionalsAfter(cmd.name, afterSub);
   if (command === "pkg" && (words[0] === "set" || words[0] === "delete")) {
     if (words.slice(1).some((w) => pkgKeyDropsHarness(w.split("=")[0] ?? ""))) {
       verdicts.push(
@@ -308,7 +352,6 @@ export function evaluatePackageManagerCommand(
   }
 
   // Row 19: dependency mutation commands
-  const positionalAfterSub = afterSub.filter((a) => a.value && !a.value.startsWith("-"));
 
   if (cmd.name === "npm") {
     if (command === "uninstall" || command === "update") {
@@ -342,7 +385,7 @@ export function evaluatePackageManagerCommand(
           a.value === "--save-optional" ||
           a.value === "--save-exact",
       );
-      if (positionalAfterSub.length > 0 || hasSaveFlag) {
+      if (words.length > 0 || hasSaveFlag) {
         verdicts.push(
           makeVerdict(
             "pkg-modify-deps",
@@ -366,7 +409,7 @@ export function evaluatePackageManagerCommand(
       );
       return;
     }
-    if ((command === "install" || command === "install-test") && positionalAfterSub.length > 0) {
+    if ((command === "install" || command === "install-test") && words.length > 0) {
       verdicts.push(
         makeVerdict(
           "pkg-modify-deps",

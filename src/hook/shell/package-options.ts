@@ -26,6 +26,23 @@ const FILTER_FLAGS: Readonly<Record<string, readonly string[]>> = {
 
 const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = {
   npm: [
+    "--before",
+    "--enjoy-by",
+    "--message",
+    "-m",
+    "--package",
+    "--call",
+    "-c",
+    "-L",
+    "--only",
+    "--depth",
+    "--fetch-retries",
+    "--fetch-timeout",
+    "--install-strategy",
+    "--logs-dir",
+    "--scope",
+    "--proxy",
+    "--https-proxy",
     "--loglevel",
     "--registry",
     "--userconfig",
@@ -99,13 +116,21 @@ export function readPackageOption(
   if (!value?.startsWith("-") || value === "--") return null;
   const equals = value.indexOf("=");
   const attached = manager === "pnpm" && /^-[CF]./.test(value);
-  const flag = attached ? value.slice(0, 2) : equals < 0 ? value : value.slice(0, equals);
+  const spelling = attached ? value.slice(0, 2) : equals < 0 ? value : value.slice(0, equals);
+  const flag =
+    manager === "npm" && /^--on(?:l|ly)?$/.test(spelling)
+      ? "--only"
+      : manager === "npm" && spelling.startsWith("--prod") && "--production".startsWith(spelling)
+        ? "--production"
+        : spelling;
   const directory = DIRECTORY_FLAGS[manager]?.includes(flag) ?? false;
   const filter = FILTER_FLAGS[manager]?.includes(flag) ?? false;
   const following = args[index + 1]?.value;
+  const booleanValue = manager === "npm" && (following === "true" || following === "false");
   const colorValue =
     manager === "npm" && flag === "--color" && following != null && NPM_COLOR_VALUES.has(following);
-  const takesValue = directory || filter || VALUE_FLAGS[manager]?.includes(flag) || colorValue;
+  const takesValue =
+    directory || filter || VALUE_FLAGS[manager]?.includes(flag) || colorValue || booleanValue;
   const offset = attached && equals !== 2 ? 2 : equals < 0 ? null : equals + 1;
   const operand =
     offset === null

@@ -260,6 +260,38 @@ function evaluateGitConfig(
   }
 }
 
+function cleanupOptions(command: "clean" | "prune", args: readonly ResolvedArg[]) {
+  let force = false;
+  let dryRun = false;
+  let expiry: string | null = null;
+  const valueFlag = command === "clean" ? "--exclude" : "--expire";
+  for (let i = 0; i < args.length; i++) {
+    const value = args[i]?.value;
+    if (value === "--") break;
+    if (!value?.startsWith("-")) continue;
+    if (isLongOption(value, valueFlag)) {
+      const eq = value.indexOf("=");
+      const operand = eq < 0 ? args[++i]?.value : value.slice(eq + 1);
+      if (command === "prune") expiry = operand ?? null;
+    } else if (value.startsWith("--")) {
+      if (isLongOption(value, "--force")) force = true;
+      if (isLongOption(value, "--dry-run")) dryRun = true;
+      if (isLongOption(value, "--no-dry-run")) dryRun = false;
+      if (isLongOption(value, "--no-force")) force = false;
+    } else {
+      for (let k = 1; k < value.length; k++) {
+        if (command === "clean" && value[k] === "e") {
+          if (k === value.length - 1) i++;
+          break;
+        }
+        if (value[k] === "f") force = true;
+        if (value[k] === "n") dryRun = true;
+      }
+    }
+  }
+  return { force, dryRun, expiry };
+}
+
 /** A git expiry date that covers every unreachable object now: `now`, `all`, or within a day. */
 function isImmediateExpiry(date: string): boolean {
   const d = date.trim().toLowerCase();
@@ -419,10 +451,8 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
     }
 
     case "clean": {
-      const hasForce =
-        subArgs.some((a) => isLongOption(a.value, "--force")) || hasShortFlag(subArgs, "f");
-      const isDryRun = subArgs.some((a) => a.value === "--dry-run") || hasShortFlag(subArgs, "n");
-      if (hasForce && !isDryRun) {
+      const { force, dryRun } = cleanupOptions("clean", subArgs);
+      if (force && !dryRun) {
         verdicts.push(
           makeVerdict(
             "local-destructive",
@@ -474,24 +504,34 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
       break;
     }
 
-    case "gc":
     case "prune": {
-      // `gc --prune=<date>`, `prune --expire=<date>`: git's parse_expiry_date reads `now` and `all`
-      // alike, so either removes every unreachable object at once, as does a date within the day.
-      const option = sub === "gc" ? "--prune" : "--expire";
-      const prunesNow = subArgs.some((a, k) => {
-        if (!isLongOption(a.value, option)) return false;
-        const eq = a.value?.indexOf("=") ?? -1;
-        const date =
-          eq === -1 ? (sub === "prune" ? subArgs[k + 1]?.value : null) : a.value?.slice(eq + 1);
-        return date !== null && date !== undefined && isImmediateExpiry(date);
-      });
+      const { dryRun, expiry } = cleanupOptions("prune", subArgs);
+      if (!dryRun && (expiry === null || isImmediateExpiry(expiry))) {
+        verdicts.push(
+          makeVerdict(
+            "local-destructive",
+            ctx,
+            "Git prune permanently removes unreachable objects.",
+          ),
+        );
+      }
+      break;
+    }
+
+    case "gc": {
+      const prunesNow = subArgs.some(
+        ({ value }) =>
+          value != null &&
+          isLongOption(value, "--prune") &&
+          value.includes("=") &&
+          isImmediateExpiry(value.slice(value.indexOf("=") + 1)),
+      );
       if (prunesNow) {
         verdicts.push(
           makeVerdict(
             "local-destructive",
             ctx,
-            `\`git ${sub} ${option}=now\` permanently removes unreachable git objects.`,
+            "`git gc --prune=now` permanently removes unreachable git objects.",
           ),
         );
       }

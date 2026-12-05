@@ -126,10 +126,10 @@ export function analyzeShellCommand(
     state: ShellState,
     cwd: { readonly cwd: string; readonly unknown: boolean },
     raw: string,
-  ): void {
-    if (!repoRoot) return;
+  ): boolean {
+    if (!repoRoot) return false;
     const scripts = readPackageScriptBodies(manager, args, cwd, repoRoot);
-    if (!scripts) return;
+    if (!scripts) return false;
     if (scripts.opaque) opaqueSegments.push({ raw, reason: "unresolved package script" });
     for (const script of scripts.bodies) {
       const key = JSON.stringify([script.cwd, script.name]);
@@ -143,6 +143,7 @@ export function analyzeShellCommand(
       parseAndWalkScript(script.body, nested, raw);
       activePackageScripts.delete(key);
     }
+    return scripts.allScriptsFound === true;
   }
 
   const builtins: BuiltinContext = {
@@ -177,7 +178,10 @@ export function analyzeShellCommand(
         pushText(part.text);
         glob?.add(part.text, quoting);
       } else if (part.kind === "var") {
-        const bound = state.vars.get(part.name);
+        const bound =
+          part.name === "PWD" && !state.vars.has("PWD") && !state.cwdUnknown
+            ? state.cwd
+            : state.vars.get(part.name);
         if (bound !== undefined && bound !== null) {
           pushText(bound);
           glob?.add(bound, quoting);
@@ -545,7 +549,7 @@ export function analyzeShellCommand(
 
     if (updateStateForBuiltin(builtins, cmdName, cmdArgs, state, rawCommand)) return;
 
-    walkPackageScripts(cmdName, cmdArgs, state, cwd, rawCommand);
+    const packageScriptFound = walkPackageScripts(cmdName, cmdArgs, state, cwd, rawCommand);
 
     // `eval` recursive unwrapping (Plan 2.1.6 & M2)
     if (cmdName === "eval") {
@@ -650,6 +654,7 @@ export function analyzeShellCommand(
             })),
           }
         : {}),
+      ...(packageScriptFound ? { packageScriptFound } : {}),
       wrappers: unwrapped.wrappers,
     });
   }

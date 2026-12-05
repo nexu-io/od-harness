@@ -9,8 +9,9 @@ const WRITE_API_PATTERNS: readonly RegExp[] = [
   /write/i,
   /append/i,
   /\b(?:unlink|rename|rmtree|rmdir|truncate|symlink)/i,
-  /\b(?:remove|delete|copy\w*|cp|cpSync|rm|rmSync|move|touch|link|linkSync|chmod|output\w*)\s*\(/,
-  /\b(?:shutil|FileUtils)\b/,
+  /\b(?:remove|copy\w*|cp|cpSync|rm|rmSync|move|touch|link|linkSync|chmod|output\w*)\s*\(/,
+  /\b(?:File|Dir)\.delete\b|\bFileUtils\.(?:cp|mv|rm|ln|mkdir|touch|chmod|chown|install|remove|copy|move)\w*\b/,
+  /\bshutil\.(?:chown|make_archive|unpack_archive)\s*\(/,
   /\bos\.replace\s*\(/,
   /\.replace\(\s*(['"])[^'"]*\1\s*\)/,
   /\bO_(?:WRONLY|RDWR|CREAT|TRUNC|APPEND)\b/,
@@ -46,16 +47,22 @@ const EXEC_API_PATTERNS: readonly RegExp[] = [
 ];
 
 /** File-opening calls with a string-literal path: callee, path, and the rest of the arguments. */
-const OPEN_CALL = /\b([A-Za-z_][\w.]*)\s*\(\s*(['"])((?:\\.|(?!\2)[^\\])*)\2\s*(?:,([^)]*))?\)/g;
+const OPEN_CALL =
+  /\b((?:[A-Za-z_]\w*\.)*(?:open\w*|readFile(?:Sync)?|FileIO|ZipFile|TarFile)|File\.new)\s*\(\s*(['"])((?:\\.|(?!\2)[^\\])*)\2\s*(?:,([^)]*))?\)/gi;
+const RUBY_OPEN = /\bFile\.(?:new|open)\s+(['"])([^'"]*)\1\s*,\s*([^\s,;]+)/g;
+const PERL_SYSOPEN = /\bsysopen\s*\(?\s*[^,;]+,\s*(['"])([^'"]*)\1\s*,\s*([^,);]+)/g;
 const READ_ONLY_MODE =
-  /^(['"])(?:r|rb|rt|br|tr|ru|ur|u|utf-?8|utf-?16\w*|utf-?32\w*|ascii|latin-?1|binary|base64|hex|ucs-?2)\1$/i;
+  /^(['"])(?:r[bst]?(?::[\w.-]+(?::[\w.-]+)?)?|sr|br|tr|ru|ur|u|utf-?8|utf-?16\w*|utf-?32\w*|ascii|latin-?1|binary|base64|hex|ucs-?2)\1$/i;
 
 /** True when an argument that selects a mode or flags is a literal read-only value. */
 function isReadOnlyMode(arg: string): boolean {
   const v = arg.trim();
-  if (READ_ONLY_MODE.test(v) || /^(?:os\.)?O_RDONLY$/.test(v)) return true;
-  // `{encoding: 'utf8'}`: an options object without a write flag or mode.
-  return v.startsWith("{") && !/\b(?:flags?|mode)\s*:/.test(v);
+  if (v.startsWith("{")) {
+    return !/\b(?:flags?|mode|create|truncate)\s*:/.test(v);
+  }
+  return (
+    READ_ONLY_MODE.test(v) || /^(?:0|(?:[\w.]+[.:]{1,2})?O_RDONLY|&:(?:read|readlines))$/.test(v)
+  );
 }
 
 /**
@@ -67,10 +74,12 @@ function isReadOnlyMode(arg: string): boolean {
 function opensProtectedForWrite(code: string, isProtected: (path: string) => boolean): boolean {
   for (const m of code.matchAll(OPEN_CALL)) {
     const callee = (m[1] ?? "").slice((m[1] ?? "").lastIndexOf(".") + 1);
-    if (!/open|file/i.test(callee) || !isProtected(m[3] ?? "")) continue;
+    if (!isProtected(m[3] ?? "")) continue;
     const rest = m[4] ?? "";
     if (/^read/i.test(callee)) {
-      if (/\bflags?\s*:\s*(?!(['"])r\1)/.test(rest)) return true;
+      for (const flag of rest.matchAll(/(?:\bflags?|['"]flags?['"])\s*:\s*([^,}]+)/g)) {
+        if (!isReadOnlyMode(flag[1] ?? "")) return true;
+      }
       continue;
     }
     const all = rest.split(",").map((a) => a.trim());
@@ -82,6 +91,30 @@ function opensProtectedForWrite(code: string, isProtected: (path: string) => boo
     const mode = keyword ? keyword.replace(/^\w+\s*[=:]\s*/, "") : positional;
     if (mode !== undefined && !isReadOnlyMode(mode)) return true;
   }
+  for (const call of code.matchAll(RUBY_OPEN)) {
+    if (isProtected(call[2] ?? "") && !isReadOnlyMode(call[3] ?? "")) return true;
+  }
+  for (const call of code.matchAll(PERL_SYSOPEN)) {
+    if (isProtected(call[2] ?? "") && !isReadOnlyMode(call[3] ?? "")) return true;
+  }
+  return false;
+}
+
+function writesNamedFile(code: string, isProtected: (path: string) => boolean): boolean {
+  for (const match of code.matchAll(
+    /\bfileinput\.(?:input|FileInput)\(\s*([^,]+),\s*(?:True|1)\b/g,
+  )) {
+    if (isProtected(match[1] ?? "")) return true;
+  }
+  for (const match of code.matchAll(
+    /\blogging\.basicConfig\([^)]*?\bfilename\s*=\s*(['"])([^'"]*)\1/g,
+  )) {
+    if (isProtected(match[2] ?? "")) return true;
+  }
+  for (const match of code.matchAll(/\b(copy|move)\s+(['"])([^'"]*)\2\s*,\s*(['"])([^'"]*)\4/g)) {
+    if (isProtected(match[5] ?? "") || (match[1] === "move" && isProtected(match[3] ?? "")))
+      return true;
+  }
   return false;
 }
 
@@ -91,7 +124,10 @@ function opensProtectedForWrite(code: string, isProtected: (path: string) => boo
  */
 export function inlineCodeWrites(code: string, isProtected?: (path: string) => boolean): boolean {
   if (WRITE_API_PATTERNS.some((re) => re.test(code))) return true;
-  return isProtected !== undefined && opensProtectedForWrite(code, isProtected);
+  return (
+    isProtected !== undefined &&
+    (opensProtectedForWrite(code, isProtected) || writesNamedFile(code, isProtected))
+  );
 }
 
 export function inlineCodeExecs(code: string): boolean {
