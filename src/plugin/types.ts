@@ -34,17 +34,17 @@ interface Scope {
 }
 
 interface SourceCode {
+  readonly lines: readonly string[];
   visitorKeys: Record<string, readonly string[] | undefined>;
   getAllComments(): Comment[];
   getScope(node: Node): Scope;
   getText(node?: Node): string;
 }
 
-interface ReportDescriptor {
-  node: Node;
+type ReportDescriptor = {
   messageId: string;
   data?: Record<string, string>;
-}
+} & ({ node: Node } | { loc: Comment["loc"] });
 
 export interface RuleContext {
   readonly id: string;

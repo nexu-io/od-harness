@@ -2,6 +2,7 @@
 // `plugins: { od }`. Rules only use the API both runners implement (see docs/decisions/0001).
 import { noApiPathLiteral } from "./rules/no-api-path-literal.ts";
 import { noCjkLiteral } from "./rules/no-cjk-literal.ts";
+import { noCommentedOutCode } from "./rules/no-commented-out-code.ts";
 import { noConstantFlag } from "./rules/no-constant-flag.ts";
 import { noErrorMessageMatch } from "./rules/no-error-message-match.ts";
 import { noLocaleBranch } from "./rules/no-locale-branch.ts";
@@ -35,6 +36,7 @@ const plugin: Plugin = {
     "no-error-message-match": noErrorMessageMatch,
     "no-cjk-literal": noCjkLiteral,
     "no-constant-flag": noConstantFlag,
+    "no-commented-out-code": noCommentedOutCode,
   },
 };
 

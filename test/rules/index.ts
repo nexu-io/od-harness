@@ -1,6 +1,7 @@
 import type { RuleCases } from "./case-helpers.ts";
 import { cases as noApiPathLiteral } from "./no-api-path-literal.cases.ts";
 import { cases as noCjkLiteral } from "./no-cjk-literal.cases.ts";
+import { cases as noCommentedOutCode } from "./no-commented-out-code.cases.ts";
 import { cases as noConstantFlag } from "./no-constant-flag.cases.ts";
 import { cases as noErrorMessageMatch } from "./no-error-message-match.cases.ts";
 import { cases as noLocaleBranch } from "./no-locale-branch.cases.ts";
@@ -16,6 +17,7 @@ import { cases as noWindowBus } from "./no-window-bus.cases.ts";
 export const ruleCases: Record<string, RuleCases> = {
   "no-api-path-literal": noApiPathLiteral,
   "no-cjk-literal": noCjkLiteral,
+  "no-commented-out-code": noCommentedOutCode,
   "no-constant-flag": noConstantFlag,
   "no-error-message-match": noErrorMessageMatch,
   "no-locale-branch": noLocaleBranch,
