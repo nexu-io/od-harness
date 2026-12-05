@@ -18,10 +18,11 @@ export function testCandidates(
   );
   return changed.filter((file) => {
     if (!TEST_FILE.test(file)) return SCRIPT.test(file) && inPaths(file);
-    if (!present.has(file)) return false;
-    return project.glob === undefined
-      ? inPaths(file) || inRoots(file)
-      : path.matchesGlob(file, project.glob);
+    return (
+      present.has(file) &&
+      (inPaths(file) || inRoots(file)) &&
+      (project.glob === undefined || path.matchesGlob(file, project.glob))
+    );
   });
 }
 

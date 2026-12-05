@@ -288,6 +288,9 @@ function checkRegistry(
     const candidates = ci ? [] : testCandidates(changed, presentFiles, project);
     if (!ci && candidates.length === 0) continue;
     const selected = ci ? [] : selectTests(cwd, (files ??= listFiles(cwd)), candidates, project);
+    if (!ci && selected.length === 0 && candidates.every((file) => !presentFiles.has(file))) {
+      continue;
+    }
     const id = `tests/${project.id}`;
     tests.push({ id, run: () => runTests(cwd, base, ci, project, id, selected) });
   }

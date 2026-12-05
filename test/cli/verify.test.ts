@@ -246,6 +246,56 @@ it("skips the test project when only a test file is deleted", () => {
   expect(verify(["--base", base, "--json"], 0).checks).toEqual([]);
 });
 
+it("skips the test project when the deleted source has no surviving tests", () => {
+  config({
+    lint: false,
+    size: false,
+    ratchet: false,
+    typecheck: [{ id: "app", paths: ["src/**"], run: "exit 0" }],
+    tests: [{ id: "app", runner: "node-test", paths: ["src/**"] }],
+  });
+  repo.write("src/dead.ts", "export const value = 1;");
+  repo.write("src/dead.test.mjs", recordingTest("removed"));
+  const base = repo.commit();
+  repo.remove("src/dead.ts");
+  repo.remove("src/dead.test.mjs");
+
+  const result = verify(["--base", base, "--json"], 0);
+  expect(result.checks.find(({ id }) => id === "typecheck/app")?.status).toBe("passed");
+  expect(result.checks.some(({ id }) => id === "tests/app")).toBe(false);
+});
+
+it("selects changed tests in a project's paths or roots even with a broad glob", () => {
+  config({
+    lint: false,
+    size: false,
+    ratchet: false,
+    tests: [
+      {
+        id: "pkg-a",
+        runner: "node-test",
+        paths: ["packages/a/**"],
+        roots: ["tests/a"],
+        glob: "**/*.test.mjs",
+      },
+    ],
+  });
+  const base = repo.commit();
+  repo.write("packages/b/Other.test.mjs", 'throw new Error("outside the project");');
+  expect(verify(["--base", base, "--json"], 0).checks.some(({ id }) => id === "tests/pkg-a")).toBe(
+    false,
+  );
+
+  repo.write("packages/a/Widget.test.mjs", recordingTest("in paths"));
+  repo.write("tests/a/Widget.test.mjs", recordingTest("in roots"));
+  expect(verify(["--base", base, "--json"], 0).checks).toContainEqual(
+    expect.objectContaining({ id: "tests/pkg-a", status: "passed" }),
+  );
+  expect(
+    readFileSync(path.join(repo.dir, "seen.txt"), "utf8").trim().split("\n").toSorted(),
+  ).toEqual(["in paths", "in roots"]);
+});
+
 it("filters changed tests by their project glob before selecting the project", () => {
   config({
     lint: false,
