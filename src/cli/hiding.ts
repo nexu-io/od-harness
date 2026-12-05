@@ -109,7 +109,7 @@ export function addedLinesMatching(
 
 /**
  * The comments of a JavaScript or TypeScript file as oxc-parser reads them, the parser and version
- * knip reads JSDoc tags with (`sourceType: "unambiguous"` and the language from the file name, as
+ * knip reads tags with (`sourceType: "unambiguous"` and the language from the file name, as
  * knip parses): text in a string, a template literal, a regular expression or JSX text is not a
  * comment. Like knip, this takes the comments the parser reports even after a syntax error.
  */
@@ -163,7 +163,7 @@ export function changedIgnoredFiles(
   return [...ignored].filter((file) => rulesChanged || (changed.get(file) ?? []).length > 0).sort();
 }
 
-/** The JSDoc tags with which knip never reports an export (knip's `isAlwaysIgnored`). */
+/** The tags with which knip never reports an export (knip's `isAlwaysIgnored`). */
 const HIDING_TAG = /@(public|beta|alias)\b/;
 
 /** A space, a tab, "\n" or "\r": what knip skips after a comment. */
