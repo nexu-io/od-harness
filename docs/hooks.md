@@ -17,6 +17,14 @@ uses an argv-based command with `onFailure: "block"` on pre-tool events. Codex a
 Antigravity use a shell command that starts Node. The launcher permits dependency
 installation in a fresh clone and reports load failures separately.
 
+| Event                  | Claude Code timeout / internal deadline | Codex and Antigravity timeout / internal deadline |
+| ---------------------- | --------------------------------------- | ------------------------------------------------- |
+| `pre-bash`, `pre-edit` | 5 s / 4 s                               | 10 s / 8 s                                        |
+| `stop`                 | 60 s / 50 s                             | 60 s / 50 s                                       |
+
+The `timeout` field in `.codex/hooks.json` is part of the Codex hook trust hash.
+Changing it after the first release requires users to trust the hook again.
+
 The runtime reads `.harness/config.json` at the resolved repository root.
 
 ```json
@@ -39,6 +47,7 @@ error. Stop runs the command after a session changes tracked or untracked files,
 including changes the session committed. It compares with the merge base of
 `OD_HARNESS_BASE`, `verify.base`, or `origin/main`, in that order. Hook continuation
 flags and a saved fingerprint prevent repeated blocks for the same findings.
+Stop keeps a combined 64 KiB tail of the check's stdout and stderr for feedback.
 
 Claude Code resolves policy from `CLAUDE_PROJECT_DIR` and uses both sets of policy
 patterns in a linked worktree. Codex uses the Git root of the payload's working
@@ -47,12 +56,13 @@ warns when it differs from the session's Git root. Static edit targets and shell
 writes also check symlink destinations.
 
 After a shell call, the hook compares protected files against the pre-tool
-snapshot. It tracks Git configuration, hooks and metadata that control Git
-behavior. Git's index, refs, object store and reflogs change during ordinary
-Git operations. After an edit, the hook runs the local Oxlint on each supported
-file and uses the bulk baseline and changed lines to identify excess diagnostics.
-Antigravity appends diagnostics and the first per-directory `AGENTS.md` reminder
-to the original tool result. Session state is stored in the user's private
+snapshot. Git configuration snapshots compare security-sensitive settings such
+as aliases, hooks, includes and push configuration. Ordinary updates to branch
+tracking metadata pass without a warning. After an edit, the hook runs the
+local Oxlint with the repository root `.oxlintrc.json` when present and uses the
+bulk baseline and changed lines to identify excess diagnostics. Antigravity
+appends diagnostics and a reminder for each applicable ancestor `AGENTS.md`
+below the repository root, once per directory, to the original tool result. Session state is stored in the user's private
 temporary directory.
 
 ## Three-agent capability and verification matrix
