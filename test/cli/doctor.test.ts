@@ -35,8 +35,8 @@ function server({
   enabled?: boolean;
   layers?: ProjectLayer[];
 } = {}): void {
-  const cwd = realpathSync(directory);
-  const sourcePath = path.toNamespacedPath(path.join(realpathSync(source), HOOKS));
+  const cwd = realpathSync.native(directory);
+  const sourcePath = path.toNamespacedPath(path.join(realpathSync.native(source), HOOKS));
   const hook = { source: "project", sourcePath, eventName: "preToolUse", trustStatus, enabled };
   const config = { layers };
   const hooks = {
@@ -132,7 +132,7 @@ function projectLayer(directory: string, disabledReason: string | null = null): 
   return {
     name: {
       type: "project",
-      dotCodexFolder: path.toNamespacedPath(path.join(realpathSync(directory), ".codex")),
+      dotCodexFolder: path.toNamespacedPath(path.join(realpathSync.native(directory), ".codex")),
     },
     disabledReason,
   };
