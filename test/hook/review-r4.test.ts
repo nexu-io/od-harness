@@ -110,12 +110,27 @@ const REVIEW_CASES: readonly ReviewCase[] = [
     command: "Nohup Nice -n 5 GIT push origin pilot/mfe",
     expected: DENY_ALL,
   },
+  { id: "RS01", fix: "B4", command: "git push origin HEAD:heads/main", expected: DENY_ALL },
+  { id: "RS02", fix: "B4", command: "git push origin :heads/pilot/mfe", expected: DENY_ALL },
+  {
+    id: "RS03",
+    fix: "B4",
+    command: "git push origin +HEAD:heads/pilot/b3-ts7",
+    expected: DENY_ALL,
+  },
+  {
+    id: "RS04",
+    fix: "B4",
+    command: "git push origin HEAD:heads/release/2026.12",
+    expected: DENY_ALL,
+  },
   {
     id: "RS09",
     fix: null,
     command: 'for b in main; do git push origin "HEAD:$b"; done',
     expected: DENY_ALL,
   },
+  { id: "RS17", fix: "B4", command: "git push -f origin HEAD:tags/v0.2.0", expected: DENY_ALL },
   { id: "RS15", fix: null, command: "git -C . push origin $'HEAD:\\x6dain'", expected: DENY_ALL },
   {
     id: "RS16",
@@ -432,10 +447,10 @@ function renderedDecision(agent: AgentKind, stdout: string): string {
 }
 
 describe("independent review round 4, appendix A (126 cases)", () => {
-  it("lists 97 cases with unique ids", () => {
+  it("lists 102 cases with unique ids", () => {
     const ids = [...REVIEW_CASES, ...KNOWN_LIMIT_CASES].map((c) => c.id);
-    expect(ids.length).toBe(97);
-    expect(new Set(ids).size).toBe(97);
+    expect(ids.length).toBe(102);
+    expect(new Set(ids).size).toBe(102);
     expect(KNOWN_LIMIT_CASES.length).toBe(34);
   });
 

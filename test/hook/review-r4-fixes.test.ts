@@ -3,6 +3,7 @@
 // - B1: npm and pnpm resolve command names through aliases and abbreviations
 // - B2: wrapper option spellings, bogus command names after a wrapper, gc --prune
 // - B3: any number of wrapper layers
+// - B4: `heads/` and `tags/` refspec shorthands
 import { describe, expect, it } from "vitest";
 import {
   ALL_AGENTS,
@@ -220,6 +221,36 @@ const FIX_FIXTURES: readonly FixFixture[] = [
     fix: "B3",
     command:
       "env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env env ls",
+    expected: ALLOW_ALL,
+  },
+  { id: "b4-01", fix: "B4", command: "git push origin heads/main", expected: DENY_ALL },
+  { id: "b4-02", fix: "B4", command: "git push origin :tags/v0.2.0", expected: DENY_ALL },
+  { id: "b4-03", fix: "B4", command: "git push origin tags/v1.0.0", expected: DENY_ALL },
+  { id: "b4-04", fix: "B4", command: "git push origin heads/pilot/mfe", expected: DENY_ALL },
+  {
+    id: "b4-05",
+    fix: "B4",
+    command: "git push --delete origin heads/pilot/b3-ts7",
+    expected: DENY_ALL,
+  },
+  {
+    id: "b4-06",
+    fix: "B4",
+    command: 'git push origin "$(git rev-parse HEAD):heads/main"',
+    expected: DENY_ALL,
+  },
+  {
+    id: "b4-07",
+    fix: "B4",
+    command: 'git push origin "$(git rev-parse HEAD):tags/v0.2.0"',
+    expected: DENY_ALL,
+  },
+  { id: "b4-08", fix: "B4", command: "git push origin HEAD:heads-up/x", expected: ALLOW_ALL },
+  { id: "b4-09", fix: "B4", command: "git push origin HEAD:heads/feature/x", expected: ALLOW_ALL },
+  {
+    id: "b4-10",
+    fix: "B4",
+    command: "git push origin HEAD:refs/heads/tags-cleanup",
     expected: ALLOW_ALL,
   },
 ];
