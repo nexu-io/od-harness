@@ -1,0 +1,56 @@
+# CLI diagnostics
+
+`lint-scope`, `size`, `ratchet`, `clones`, `unused`, `agents docs`, and `agents size` accept `--format text|json|github`.
+
+| Format           | Output                                                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `text` (default) | Prints the usual gate summary and details. When `GITHUB_ACTIONS=true`, it also prints file annotations to stderr.        |
+| `json`           | Prints one `DiagnosticReport` object on stdout, including in GitHub Actions.                                             |
+| `github`         | Prints `::error file=…,line=…::…` annotations on stderr and a short gate status. This format also works outside Actions. |
+
+Exit code 0 means the check passed or was skipped, 1 means the check reported findings, and 2 means a usage or environment error. Exit code 2 reports the error on stderr and produces no JSON report.
+
+## JSON report
+
+`ok` and `diagnostics` are always present. A passing or skipped check has `ok: true` and an empty `diagnostics` array. A report can also include a `summary` string and a `notes` array of strings.
+
+Every diagnostic has a repository-relative `file`, a one-based `line`, a `kind` identifier, and a human-readable `message`. The line defaults to 1 when the check has no more precise location. Optional `rule`, `fix`, `exemption`, and `docs` fields are omitted when unavailable. Use the command and `kind` to group findings. `rule`, when present, identifies the underlying lint rule.
+
+For example, `od-harness size --format json` can produce this report:
+
+```json
+{
+  "ok": false,
+  "diagnostics": [
+    {
+      "file": "src/editor.ts",
+      "line": 801,
+      "kind": "size-limit",
+      "message": "805 lines, over the 800-line budget for source files.",
+      "fix": "split it into smaller modules by responsibility (keep each under 800 lines). New files cannot be added to the baseline; only files that were over budget when the repository adopted od-harness are frozen there.",
+      "docs": "https://github.com/nexu-io/od-harness/blob/main/docs/size.md"
+    }
+  ],
+  "summary": "1 files checked"
+}
+```
+
+`agents docs --json` and `agents size --json` still select JSON and return their original findings array. Use the explicit `--format json` spelling for the shared report schema.
+
+## Use the reporter in repository scripts
+
+Import `reportDiagnostic` from `@opendesignai/harness/report`. The subpath also exports the TypeScript types `Diagnostic` and `DiagnosticReport`.
+
+```js
+import { reportDiagnostic } from "@opendesignai/harness/report";
+
+reportDiagnostic({
+  file: "src/editor.ts",
+  line: 42,
+  kind: "missing-entry",
+  message: "The editor is missing from the registry.",
+  fix: "Register it in src/registry.ts.",
+});
+```
+
+Supply `file`, `kind`, and `message`. `line` defaults to 1. Supply `rule`, `fix`, `exemption`, and `docs` when relevant. The function writes the file and `Violation / Fix / Exemption / Docs` text to stderr and adds an escaped file annotation in GitHub Actions. Pass `{ format: "github" }` as the second argument to emit just the annotation in any environment. The caller controls the script's exit code.

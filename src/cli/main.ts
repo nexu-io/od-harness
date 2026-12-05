@@ -4,13 +4,14 @@ import { runAgentsDocs } from "./agents/docs.ts";
 import { runAgentsSize } from "./agents/size.ts";
 import { runAgentsSync } from "./agents/sync.ts";
 import { runBaselineMove } from "./baseline-move.ts";
-import { isGitHubActions } from "./child-env.ts";
 import { runClones } from "./clones.ts";
 import { HarnessConfigError } from "./config.ts";
+import { diagnosticMessage } from "./diagnostic.ts";
 import { systemErrorLine } from "./fs-errors.ts";
 import { VERSION } from "../plugin/version.ts";
+import { formatOption, outputFormat, print, printGate } from "./gate-output.ts";
 import { EnvironmentError, MOVE_SIMILARITY, UsageError, requireWorkTree } from "./git.ts";
-import { lintScopeAnnotation, lintScopeViolations } from "./lint-scope.ts";
+import { lintScopeViolations } from "./lint-scope.ts";
 import { runRatchet } from "./ratchet.ts";
 import { runSize } from "./size.ts";
 import { runUnused } from "./unused.ts";
@@ -48,32 +49,12 @@ Commands:
                                                     (a pre-check: ratchet decides)
 
 Options:
+  --format text|json|github   Diagnostic output for lint-scope, size, ratchet, clones, unused,
+                             agents docs and agents size (default: text).
   --version                  Print the version of od-harness.
   --help                     Print this help.
 
 Run from the repository root.`;
-
-interface Outcome {
-  ok: boolean;
-  errors: string[];
-  notes: string[];
-}
-
-function print(command: string, outcome: Outcome, summary: string): number {
-  for (const note of outcome.notes) console.log(`od-harness ${command}: ${note}`);
-  if (outcome.ok) {
-    console.log(`od-harness ${command}: OK${summary ? ` (${summary})` : ""}`);
-    return 0;
-  }
-  console.error(`od-harness ${command}: FAILED`);
-  for (const error of outcome.errors) console.error(`  ${error}`);
-  return 1;
-}
-
-function baseOption(rest: string[]): string {
-  const { values } = parseArgs({ args: rest, options: { base: { type: "string" } }, strict: true });
-  return values.base ?? "";
-}
 
 /** An option's value, which must not be empty. */
 function nonEmpty(option: string, value: string): string {
@@ -99,28 +80,35 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
   }
   if (command !== undefined && REPOSITORY_COMMANDS.has(command)) requireWorkTree(cwd);
   if (command === "lint-scope") {
-    parseArgs({ args: rest, strict: true });
+    const { values } = parseArgs({ args: rest, options: { format: formatOption }, strict: true });
+    const format = outputFormat(values.format);
     const violations = lintScopeViolations(cwd);
-    const status = print(
+    return printGate(
       "lint-scope",
       {
         ok: violations.length === 0,
-        errors: violations.map(({ file, message }) => `${JSON.stringify(file)}: ${message}`),
+        errors: violations.map(
+          (item) => `${JSON.stringify(item.file)}: ${diagnosticMessage(item)}`,
+        ),
+        diagnostics: violations,
         notes: [],
       },
       "no alternate lint configs or ignored tracked files",
+      format,
     );
-    if (isGitHubActions()) {
-      for (const { file, message } of violations) console.error(lintScopeAnnotation(file, message));
-    }
-    return status;
   }
   if (command === "agents") {
     const [sub, ...args] = rest;
     if (sub === "docs" || sub === "size") {
-      const { values } = parseArgs({ args, options: { json: { type: "boolean" } }, strict: true });
+      const { values } = parseArgs({
+        args,
+        options: { json: { type: "boolean" }, format: formatOption },
+        strict: true,
+      });
+      const format = outputFormat(values.format ?? (values.json ? "json" : undefined));
+      if (values.json && format !== "json") throw new UsageError("--json requires --format json");
       const result = sub === "docs" ? runAgentsDocs({ cwd }) : runAgentsSize({ cwd });
-      if (values.json) {
+      if (values.json && values.format === undefined) {
         console.log(JSON.stringify(result.findings));
         return result.ok ? 0 : 1;
       }
@@ -128,10 +116,20 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
         ({ file, line, target, message, fix }) =>
           `${file}:${line}: ${target}: ${message} Fix: ${fix}`,
       );
-      return print(
+      const docs = "https://github.com/nexu-io/od-harness/blob/main/docs/agents.md";
+      const diagnostics = result.findings.map(({ file, line, kind, target, message, fix }) => ({
+        file,
+        line,
+        kind,
+        message: `${target}: ${message}`,
+        fix,
+        docs,
+      }));
+      return printGate(
         `agents ${sub}`,
-        { ok: result.ok, errors, notes: [] },
+        { ok: result.ok, errors, diagnostics, notes: [] },
         `${result.checked} files checked`,
+        format,
       );
     }
     if (sub !== "sync") throw new UsageError(`unknown agents command "${sub ?? ""}"`);
@@ -142,12 +140,13 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
   if (command === "size") {
     const { values } = parseArgs({
       args: rest,
-      options: { update: { type: "boolean" }, init: { type: "boolean" } },
+      options: { update: { type: "boolean" }, init: { type: "boolean" }, format: formatOption },
       strict: true,
     });
     if (values.update && values.init) throw new UsageError("use either --update or --init");
+    const format = outputFormat(values.format);
     const result = runSize({ cwd, update: values.update ?? false, init: values.init ?? false });
-    return print("size", result, `${result.checked} files checked`);
+    return printGate("size", result, `${result.checked} files checked`, format, cwd);
   }
   if (command === "ratchet") {
     const { values } = parseArgs({
@@ -157,6 +156,7 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
         "merge-base": { type: "string" },
         suppressions: { type: "string" },
         "lint-config": { type: "string" },
+        format: formatOption,
       },
       strict: true,
     });
@@ -167,20 +167,19 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
     }
     if (values.suppressions) options.suppressions = values.suppressions;
     if (values["lint-config"]) options.lintConfig = values["lint-config"];
-    const result = runRatchet(options);
-    if (result.skipped !== undefined) {
-      console.warn(`od-harness ratchet: skipped: ${result.skipped}.`);
-      return 0;
-    }
-    return print("ratchet", result, "");
+    const format = outputFormat(values.format);
+    return printGate("ratchet", runRatchet(options), "", format, cwd);
   }
-  if (command === "clones") {
-    const result = runClones({ cwd, base: baseOption(rest) });
-    return print("clones", result, result.summary);
-  }
-  if (command === "unused") {
-    const result = runUnused({ cwd, base: baseOption(rest) });
-    return print("unused", result, result.summary);
+  if (command === "clones" || command === "unused") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { base: { type: "string" }, format: formatOption },
+      strict: true,
+    });
+    const format = outputFormat(values.format);
+    const options = { cwd, base: values.base ?? "" };
+    const result = command === "clones" ? runClones(options) : runUnused(options);
+    return printGate(command, result, result.summary, format, cwd);
   }
   if (command === "baseline") {
     const [sub, ...args] = rest;

@@ -9,7 +9,9 @@ Run these commands from a Git working tree. Paths in configuration and findings 
 | `od-harness agents docs [--json]` | Checks repository paths, package scripts, `od/*` rule IDs, Markdown links and file imports in `AGENTS.md`, `CLAUDE.md`, and `SKILL.md` under `.agents/skills/` and `.claude/skills/`. It skips fenced examples and the managed block in the root `AGENTS.md`. |
 | `od-harness agents size [--json]` | Checks the three instruction budgets below.                                                                                                                                                                                                                   |
 
-`agents docs` and `agents size` return 0 on success, 1 when they report findings and 2 for usage or environment errors. `--json` prints a Finding array on stdout, including `[]` on success. Every finding includes `file`, `line`, `kind`, `target`, `message`, and `fix`. Size findings also include `bytes` and `limit`.
+`agents docs` and `agents size` return 0 on success, 1 when they report findings and 2 for usage or environment errors. Both accept `--format text|json|github` and annotate findings automatically in GitHub Actions in the default text format. [CLI diagnostics](diagnostics.md)
+
+The existing `--json` spelling prints a Finding array on stdout, including `[]` on success. Every finding includes `file`, `line`, `kind`, `target`, `message`, and `fix`. Size findings also include `bytes` and `limit`. Select `--format json` for the shared report object.
 
 Both checks scan `AGENTS.md` and `CLAUDE.md` at any depth and `SKILL.md` in skill directories under `.agents/skills/` and `.claude/skills/`.
 

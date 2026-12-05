@@ -4,7 +4,9 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
+import { baselineLines } from "./baseline-lines.ts";
 import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
+import type { Diagnostic, GateOutcome } from "./diagnostic.ts";
 import { errorCode } from "./fs-errors.ts";
 import { EnvironmentError, UsageError, listFiles } from "./git.ts";
 
@@ -26,11 +28,8 @@ export interface SizeOptions {
   init?: boolean;
 }
 
-export interface SizeResult {
-  ok: boolean;
+export interface SizeResult extends GateOutcome {
   checked: number;
-  errors: string[];
-  notes: string[];
 }
 
 export function countLines(text: string): number {
@@ -95,9 +94,10 @@ export function runSize(options: SizeOptions): SizeResult {
       `${SIZE_BASELINE} already exists. --init only creates the first baseline; use --update to tighten it.`,
     );
   }
-  const baseline: SizeBaseline = hasBaseline
-    ? readSizeBaseline(readFileSync(baselinePath, "utf8"), SIZE_BASELINE)
-    : { files: {} };
+  const baselineText = hasBaseline ? readFileSync(baselinePath, "utf8") : null;
+  const baseline =
+    baselineText === null ? { files: {} } : readSizeBaseline(baselineText, SIZE_BASELINE);
+  const baselineLine = baselineLines(baselineText ?? "");
 
   const ignored = compilePathPatterns(readHarnessConfig(cwd).sizeIgnore);
   const sizes = new Map<string, number>();
@@ -110,9 +110,25 @@ export function runSize(options: SizeOptions): SizeResult {
   }
 
   const errors: string[] = [];
+  const diagnostics: Diagnostic[] = [];
   const notes: string[] = [];
   const next: SizeBaseline = { files: {} };
   const tighten = "Run `od-harness size --update` and commit .harness/size-baseline.json.";
+  const stale = (file: string, message: string, fix = tighten): void => {
+    errors.push(`${file}: ${message} ${fix}`);
+    diagnostics.push({
+      file: SIZE_BASELINE,
+      line: baselineLine("files", file),
+      kind: "stale-size-baseline",
+      message: `${file}: ${message}`,
+      fix,
+      docs: SIZE_DOCS,
+    });
+  };
+  const oversized = (file: string, line: number, message: string, fix: string): void => {
+    errors.push(`${file}: ${message} Fix: ${fix}`);
+    diagnostics.push({ file, line, kind: "size-limit", message, fix, docs: SIZE_DOCS });
+  };
 
   for (const [file, frozen] of Object.entries(baseline.files)) {
     const lines = sizes.get(file);
@@ -130,27 +146,28 @@ export function runSize(options: SizeOptions): SizeResult {
         ? ""
         : " If it was moved or renamed, run `od-harness baseline move <old path> <new path>` instead, so the frozen size moves with it.";
       if (options.update) notes.push(`${file}: removed from the baseline (the file ${why}).`);
-      else
-        errors.push(`${file}: listed in ${SIZE_BASELINE} but the file ${why}. ${tighten}${moved}`);
+      else stale(file, `listed in ${SIZE_BASELINE} but the file ${why}.`, `${tighten}${moved}`);
     } else if (lines <= limit) {
       if (options.update) {
         notes.push(`${file}: back within budget (${lines}/${limit}); removed from the baseline.`);
       } else {
-        errors.push(
-          `${file}: now ${lines} lines, within the ${limit}-line budget, but still listed in the baseline. ${tighten}`,
+        stale(
+          file,
+          `now ${lines} lines, within the ${limit}-line budget, but still listed in the baseline.`,
         );
       }
     } else if (lines > frozen) {
-      errors.push(
-        `${file}: ${lines} lines, frozen at ${frozen} (budget ${limit}). This file is over budget and may only shrink. Fix: move the code you added (or more) into a new or existing module instead of growing this file. Do not raise the baseline.`,
+      oversized(
+        file,
+        frozen + 1,
+        `${lines} lines, frozen at ${frozen} (budget ${limit}). This file is over budget and may only shrink.`,
+        "move the code you added (or more) into a new or existing module instead of growing this file. Do not raise the baseline.",
       );
       next.files[file] = frozen;
     } else if (lines < frozen) {
       if (options.update) notes.push(`${file}: baseline tightened ${frozen} → ${lines}.`);
       else {
-        errors.push(
-          `${file}: shrank to ${lines} lines but the baseline still allows ${frozen}. ${tighten}`,
-        );
+        stale(file, `shrank to ${lines} lines but the baseline still allows ${frozen}.`);
       }
       next.files[file] = options.update ? lines : frozen;
     } else {
@@ -167,8 +184,11 @@ export function runSize(options: SizeOptions): SizeResult {
       continue;
     }
     const kind = limit === LARGE_LIMIT ? "tests and stylesheets" : "source files";
-    errors.push(
-      `${file}: ${lines} lines, over the ${limit}-line budget for ${kind}. Fix: split it into smaller modules by responsibility (keep each under ${limit} lines). New files cannot be added to the baseline; only files that were over budget when the repository adopted od-harness are frozen there.`,
+    oversized(
+      file,
+      limit + 1,
+      `${lines} lines, over the ${limit}-line budget for ${kind}.`,
+      `split it into smaller modules by responsibility (keep each under ${limit} lines). New files cannot be added to the baseline; only files that were over budget when the repository adopted od-harness are frozen there.`,
     );
   }
 
@@ -182,5 +202,5 @@ export function runSize(options: SizeOptions): SizeResult {
   }
 
   if (errors.length > 0) errors.push(`See ${SIZE_DOCS}`);
-  return { ok: errors.length === 0, checked: sizes.size, errors, notes };
+  return { ok: errors.length === 0, checked: sizes.size, errors, diagnostics, notes };
 }

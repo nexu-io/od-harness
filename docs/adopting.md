@@ -116,6 +116,8 @@ Run `pnpm exec od-harness lint-scope` or `npx --no-install od-harness lint-scope
 
 The gate checks tracked lint configuration files and untracked ones that Git does not ignore. Ignored untracked files such as dependency installs and build artifacts are allowed.
 
+Use `--format json` for scripts and `--format github` to print only the annotations and a short status. The default text output also attaches file annotations in GitHub Actions. [CLI diagnostics](diagnostics.md)
+
 With a non-root `working-directory` in `gates.yml`, keep `.oxlintrc.json` at the repository root and keep the baselines in the working directory. The built-in `ratchet` step looks for the lint configuration relative to the working directory and has no input for `--lint-config`. If `ratchet` needs to recognize rule changes in the root config, set `ratchet: false` and run it in `commands` with the path to the root config relative to the working directory. For example, with `working-directory: packages/web`, use `pnpm exec od-harness ratchet --base "$HARNESS_BASE_REF" --lint-config ../../.oxlintrc.json` (or use `npx --no-install` for npm). Have the repository owner review the workflow change.
 
 ## 3. Clean up what cannot be baselined
