@@ -1,6 +1,6 @@
 # Draft issue for oxc-project/oxc: JS plugins, `getDisableDirectives()` skips multi-line `disable-line` while Rust applies it
 
-Status: draft, not filed. od-harness works around it in `src/eslint-comments/index.ts`. Remove the multi-line `disable-line` check once a fixed Oxlint version is pinned.
+Status: draft, not filed. od-harness works around it in `src/eslint-comments/wrapper.ts`. Remove the multi-line `disable-line` check once a fixed Oxlint version is pinned.
 
 ---
 
@@ -108,4 +108,4 @@ Like ESLint, a multi-line `disable-line` comment should not suppress diagnostics
 
 ## Notes
 
-- Workaround used by od-harness: pre-scan `sourceCode.getAllComments()` in `src/eslint-comments/index.ts` and throw an unsuppressible error whenever a `disable-line` comment spans multiple lines (`comment.loc.start.line !== comment.loc.end.line`).
+- Workaround used by od-harness: pre-scan `sourceCode.getAllComments()` in `src/eslint-comments/wrapper.ts` and throw an unsuppressible error whenever a `disable-line` comment spans multiple lines (`comment.loc.start.line !== comment.loc.end.line`).

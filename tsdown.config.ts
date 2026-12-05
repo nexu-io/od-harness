@@ -53,17 +53,31 @@ const thirdPartyLicenses: TsdownPlugin = {
   },
 };
 
-export default defineConfig({
-  entry: {
-    plugin: "src/plugin/index.ts",
-    "eslint-comments": "src/eslint-comments/index.ts",
-    cli: "src/cli/index.ts",
-  },
+const shared = {
   format: "esm",
   platform: "node",
   target: "node22.18",
-  dts: { generator: "oxc" },
   exports: false,
-  deps: { alwaysBundle: BUNDLED, onlyBundle: BUNDLED },
-  plugins: [thirdPartyLicenses],
-});
+  failOnWarn: true,
+} as const;
+
+export default defineConfig([
+  // The library, the package's only export ("."): the `od` plugin and its declarations. publint and
+  // attw check the packed package once, here.
+  {
+    ...shared,
+    entry: { plugin: "src/plugin/index.ts" },
+    dts: { generator: "oxc" },
+    publint: { level: "suggestion" },
+    attw: { profile: "esm-only", level: "error" },
+  },
+  // Files that are run, not imported: the CLI (bin) and the eslint-comments plugin the base preset
+  // loads by path. No declarations.
+  {
+    ...shared,
+    entry: { "eslint-comments": "src/eslint-comments/index.ts", cli: "src/cli/index.ts" },
+    dts: false,
+    deps: { alwaysBundle: BUNDLED, onlyBundle: BUNDLED },
+    plugins: [thirdPartyLicenses],
+  },
+]);

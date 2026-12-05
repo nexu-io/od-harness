@@ -8,6 +8,9 @@ catalog:
   oxlint: 1.96.0
   oxfmt: 0.81.0
   tsdown: 0.23.8
+  # Checks tsdown runs after the build (publint, attw).
+  publint: 0.3.25
+  "@arethetypeswrong/core": 0.18.5
   knip: 6.50.0
   jscpd: 5.4.3
   # The version knip depends on (^0.160.0): unused reads comments with the parser knip uses. Upgrade

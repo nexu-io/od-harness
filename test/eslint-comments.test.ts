@@ -3,9 +3,16 @@
 // test/presets.test.ts checks the effect under Oxlint for every directive form and bypass vector.
 import upstream from "@eslint-community/eslint-plugin-eslint-comments";
 import { describe, expect, it } from "vitest";
-import plugin, { clampLoc, parseRustDirective, wrapRule } from "../src/eslint-comments/index.ts";
+import * as entry from "../src/eslint-comments/index.ts";
+import { clampLoc, parseRustDirective, wrapRule } from "../src/eslint-comments/wrapper.ts";
+
+const plugin = entry.default;
 
 describe("eslint-comments wrapper", () => {
+  it("exports the plugin and nothing else from the entry dist/eslint-comments.mjs is built from", () => {
+    expect(Object.keys(entry)).toEqual(["default"]);
+  });
+
   it("exposes every upstream rule under the plugin name eslint-comments", () => {
     expect(plugin.meta.name).toBe("eslint-comments");
     expect(Object.keys(plugin.rules).sort()).toEqual(Object.keys(upstream.rules).sort());

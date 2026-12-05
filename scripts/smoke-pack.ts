@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import {
   type Diagnostic,
@@ -110,6 +111,14 @@ check("the tarball contains LICENSE", packed.includes("package/LICENSE"));
 check(
   "the tarball contains the licenses of the bundled packages",
   packed.includes("package/dist/THIRD-PARTY-LICENSES.md"),
+);
+// Declarations only for the package's export "."; the CLI and dist/eslint-comments.mjs are run, not
+// imported.
+const declarations = packed.filter((f) => /\.d\.[cm]?ts$/.test(f));
+check(
+  "the tarball ships declarations for the library entry only",
+  JSON.stringify(declarations) === JSON.stringify(["package/dist/plugin.d.mts"]),
+  declarations.join(", "),
 );
 check(
   "the tarball leaves out docs/upstream (issue drafts)",
@@ -261,6 +270,28 @@ for (const manager of ["npm", "pnpm"] as const) {
     "installing the harness installs no eslint package",
     eslintPackages.length === 0,
     eslintPackages.join(", "),
+  );
+
+  // The public entry exports the plugin and VERSION; the plugin file the base preset loads exports
+  // the plugin alone (no internal helpers).
+  const commentsUrl = pathToFileURL(
+    path.join(app, "node_modules/@opendesignai/harness/dist/eslint-comments.mjs"),
+  ).href;
+  const exported = run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const lib = await import("@opendesignai/harness");
+const comments = await import(${JSON.stringify(commentsUrl)});
+console.log(JSON.stringify([Object.keys(lib).sort(), Object.keys(comments)]));`,
+    ],
+    app,
+  );
+  check(
+    "the package exports the plugin and VERSION; dist/eslint-comments.mjs only the plugin",
+    exported.stdout.trim() === JSON.stringify([["VERSION", "default"], ["default"]]),
+    exported.stdout.trim() || exported.stderr.trim(),
   );
 
   const oxlint = path.join(app, "node_modules/.bin/oxlint");

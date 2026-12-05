@@ -1,6 +1,6 @@
 # Draft issue for oxc-project/oxc: JS plugins, `getDisableDirectives()` misses U+0085 (NEL) whitespace that Rust applies
 
-Status: draft, not filed. od-harness works around it in `src/eslint-comments/index.ts`. Remove the U+0085 check once a fixed Oxlint version is pinned.
+Status: draft, not filed. od-harness works around it in `src/eslint-comments/wrapper.ts`. Remove the U+0085 check once a fixed Oxlint version is pinned.
 
 ---
 
@@ -96,4 +96,4 @@ Rust's `DisableDirectives` and JS's `sourceCode.getDisableDirectives()` should a
 
 ## Notes
 
-- Workaround used by od-harness: pre-scan `sourceCode.getAllComments()` in `src/eslint-comments/index.ts` using `\p{White_Space}` and throw an unsuppressible error when any directive comment contains U+0085.
+- Workaround used by od-harness: pre-scan `sourceCode.getAllComments()` in `src/eslint-comments/wrapper.ts` using `\p{White_Space}` and throw an unsuppressible error when any directive comment contains U+0085.

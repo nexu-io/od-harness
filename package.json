@@ -57,6 +57,7 @@
     "oxc-parser": "catalog:"
   },
   "devDependencies": {
+    "@arethetypeswrong/core": "catalog:",
     "@eslint-community/eslint-plugin-eslint-comments": "catalog:",
     "@od-harness/ts-eslint-parser": "workspace:*",
     "@types/node": "catalog:",
@@ -64,6 +65,7 @@
     "eslint": "catalog:",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
+    "publint": "catalog:",
     "tsdown": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",
