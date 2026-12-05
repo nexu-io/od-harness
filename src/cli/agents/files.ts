@@ -1,11 +1,28 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  type Stats,
+} from "node:fs";
 import path from "node:path";
+import { compilePathPatterns } from "../../plugin/utils/paths.ts";
 import { HARNESS_CONFIG } from "../config.ts";
 import { EnvironmentError, UsageError } from "../git.ts";
 
 export const AGENTS = "AGENTS.md";
 export const CLAUDE = "CLAUDE.md";
+
+export function agentExclusion(agents: Record<string, unknown>): (file: string) => boolean {
+  const exclude = agents.exclude;
+  if (exclude === undefined) return () => false;
+  if (!Array.isArray(exclude) || !exclude.every((pattern) => typeof pattern === "string")) {
+    throw new UsageError(`${HARNESS_CONFIG}: agents.exclude must be an array of path globs.`);
+  }
+  return compilePathPatterns(exclude);
+}
 
 export function fileInfo(target: string): Stats | undefined {
   try {
@@ -26,6 +43,11 @@ export function readDocument(root: string, file: string): string | undefined {
   const target = path.join(root, file);
   const stat = fileInfo(target);
   if (!stat) return undefined;
+  if (stat.isSymbolicLink() && path.posix.basename(file) === CLAUDE) {
+    throw new EnvironmentError(
+      `${file}: Replace the symlink with a file containing @${AGENTS}, then run od-harness agents sync.`,
+    );
+  }
   if (!stat.isFile() || realpathSync(target) !== target) {
     throw new EnvironmentError(`${file} must be a regular file inside the repository.`);
   }
@@ -33,6 +55,36 @@ export function readDocument(root: string, file: string): string | undefined {
   const text = bytes.toString("utf8");
   if (!bytes.equals(Buffer.from(text))) throw new EnvironmentError(`${file} must be UTF-8.`);
   return text;
+}
+
+export function exactPathExists(cwd: string): (file: string) => boolean {
+  const entries = new Map<string, Set<string>>();
+  return (file) => {
+    if (!existsSync(path.join(cwd, file))) return false;
+    let directory = cwd;
+    for (const name of file.split("/").filter((part) => part && part !== ".")) {
+      let listed = entries.get(directory);
+      if (listed === undefined) {
+        listed = new Set(readdirSync(directory));
+        entries.set(directory, listed);
+      }
+      if (!listed.has(name)) return false;
+      directory = path.join(directory, name);
+    }
+    return true;
+  };
+}
+
+export function ancestors(file: string): string[] {
+  const parents: string[] = [];
+  for (
+    let directory = path.posix.dirname(file);
+    directory !== ".";
+    directory = path.posix.dirname(directory)
+  ) {
+    parents.push(directory);
+  }
+  return [...parents, "."];
 }
 
 export function objectSetting(value: unknown, name: string): Record<string, unknown> {

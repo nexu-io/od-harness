@@ -1,12 +1,21 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import path from "node:path";
 import plugin from "../../plugin/index.ts";
 import { compilePathPatterns } from "../../plugin/utils/paths.ts";
 import { HARNESS_CONFIG, readHarnessSettings } from "../config.ts";
 import { EnvironmentError, listFiles, UsageError } from "../git.ts";
-import { fileInfo, objectSetting, readDocument, readPackage, repositoryRoot } from "./files.ts";
-import { references, type Reference } from "./references.ts";
+import {
+  AGENTS,
+  agentExclusion,
+  ancestors,
+  exactPathExists,
+  fileInfo,
+  objectSetting,
+  readDocument,
+  readPackage,
+  repositoryRoot,
+} from "./files.ts";
+import { inRepo, localTarget, references, type Reference } from "./references.ts";
 
 const DOCUMENT = /(?:^|\/)(?:AGENTS|CLAUDE)\.md$|^\.(?:agents|claude)\/skills\/.+\/SKILL\.md$/;
 const GLOB = /[*?[]/;
@@ -17,7 +26,16 @@ interface Finding {
   kind: Reference["kind"];
   target: string;
   message: string;
+  fix: string;
 }
+
+const FIXES = {
+  path: "Update the reference to a repository path with the spelling Git lists.",
+  script: "Use a script defined in the nearest package.json or add the referenced script there.",
+  rule: "Replace the rule ID with the ID of the intended rule in the installed od-harness version.",
+  link: "Update the link destination to an existing path relative to this document or use a repository-root path starting with /.",
+  import: "Update the import to an existing file relative to this document.",
+} satisfies Record<Reference["kind"], string>;
 
 interface DocsResult {
   ok: boolean;
@@ -25,8 +43,8 @@ interface DocsResult {
   findings: Finding[];
 }
 
-function ignoreSetting(cwd: string): (target: string) => boolean {
-  const setting = objectSetting(readHarnessSettings(cwd).agentsDocs, "agentsDocs").ignore;
+function ignoreSetting(settings: Record<string, unknown>): (target: string) => boolean {
+  const setting = objectSetting(settings.agentsDocs, "agentsDocs").ignore;
   if (setting === undefined) return () => false;
   if (!Array.isArray(setting) || !setting.every((item) => typeof item === "string")) {
     throw new UsageError(
@@ -34,11 +52,6 @@ function ignoreSetting(cwd: string): (target: string) => boolean {
     );
   }
   return compilePathPatterns(setting);
-}
-
-function inRepo(base: string, value: string): string | undefined {
-  const target = path.posix.normalize(path.posix.join(base, value)).replace(/\/$/, "");
-  return target === ".." || target.startsWith("../") ? undefined : target;
 }
 
 function candidates(file: string, value: string): string[] {
@@ -93,26 +106,17 @@ function trackedFiles(cwd: string): string[] {
   return result.stdout.split("\0").filter(Boolean);
 }
 
-function ancestors(file: string): string[] {
-  const parents = [];
-  for (
-    let directory = path.posix.dirname(file);
-    directory !== ".";
-    directory = path.posix.dirname(directory)
-  ) {
-    parents.push(directory);
-  }
-  return [...parents, "."];
-}
-
 interface DocReference extends Reference {
   file: string;
 }
 
 export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
   const cwd = repositoryRoot(directory);
-  const ignore = ignoreSetting(cwd);
+  const settings = readHarnessSettings(cwd);
+  const ignore = ignoreSetting(settings);
+  const excluded = agentExclusion(objectSetting(settings.agents, "agents"));
   const files = [...new Set(listFiles(cwd))];
+  const tracked = trackedFiles(cwd);
   const basename = new Map<string, string[]>();
   const known = new Set(files);
   for (const file of files) {
@@ -122,13 +126,15 @@ export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
     basename.set(name, matches);
     for (const parent of ancestors(file)) known.add(parent);
   }
+  const knownLowercase = new Set([...known].map((file) => file.toLowerCase()));
+  const trackedLowercase = new Set(tracked.map((file) => file.toLowerCase()));
   const all: DocReference[] = [];
   let checked = 0;
-  for (const file of files.filter((name) => DOCUMENT.test(name)).sort()) {
+  for (const file of files.filter((name) => DOCUMENT.test(name) && !excluded(name)).sort()) {
     const text = readDocument(cwd, file);
     if (text === undefined) continue;
     checked++;
-    for (const reference of references(text)) {
+    for (const reference of references(text, file === AGENTS)) {
       if (!ignore(reference.target) && !ignore(reference.value)) all.push({ ...reference, file });
     }
   }
@@ -142,9 +148,13 @@ export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
   }
   const ignored = ignoredPaths(cwd, ignoreTargets);
   const manifests = new Map<string, Record<string, unknown>>();
-  let tracked: string[] | undefined;
+  let presentTracked: string[] | undefined;
   let trackedDirectories: string[] | undefined;
-  const exists = (file: string): boolean => existsSync(path.join(cwd, file));
+  const exact = exactPathExists(cwd);
+  function exists(file: string): boolean {
+    const name = file.replace(/\/$/, "");
+    return (known.has(name) || !trackedLowercase.has(name.toLowerCase())) && exact(file);
+  }
 
   function checkPath(file: string, value: string): string | undefined {
     const paths = candidates(file, value);
@@ -160,10 +170,10 @@ export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
         return "Basename not found anywhere in the repository.";
       }
     } else {
-      tracked ??= trackedFiles(cwd).filter(exists);
+      presentTracked ??= tracked.filter(exists);
       const entries = directory
-        ? (trackedDirectories ??= [...new Set(tracked.flatMap(ancestors))])
-        : tracked;
+        ? (trackedDirectories ??= [...new Set(presentTracked.flatMap(ancestors))])
+        : presentTracked;
       const patterns = paths.map((candidate) =>
         !directory && candidate.endsWith("/**") ? `${candidate}/*` : candidate,
       );
@@ -181,7 +191,9 @@ export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
     const first = name.split("/", 1)[0] ?? "";
     if (
       !GLOB.test(first) &&
-      !candidates(file, first).some((target) => known.has(target) || exists(target))
+      !candidates(file, first).some(
+        (target) => knownLowercase.has(target.toLowerCase()) || exists(target),
+      )
     )
       return;
     return GLOB.test(name) ? "No tracked file matches this path." : "Path does not exist.";
@@ -213,9 +225,7 @@ export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
         ? undefined
         : "Unknown od-harness rule ID.";
     }
-    const target = value.startsWith("/")
-      ? inRepo(".", value.slice(1))
-      : inRepo(path.posix.dirname(file), value);
+    const target = localTarget(file, value);
     return target !== undefined && exists(target)
       ? undefined
       : "Target does not exist in the repository.";
@@ -226,7 +236,7 @@ export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
     const message = problem(reference);
     if (!message) continue;
     const { file, line, target, kind } = reference;
-    findings.push({ file, line, kind, target, message });
+    findings.push({ file, line, kind, target, message, fix: FIXES[kind] });
   }
   return { ok: findings.length === 0, checked, findings };
 }

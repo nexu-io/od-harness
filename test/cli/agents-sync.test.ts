@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runAgentsSync } from "../../src/cli/agents/sync.ts";
@@ -42,7 +42,7 @@ it("syncs a hashed block and adjacent stubs while preserving surrounding bytes",
     );
   expect(block?.[1]).toBe(
     createHash("sha256")
-      .update(block?.[2] ?? "")
+      .update((block?.[2] ?? "").replaceAll("\r\n", "\n"))
       .digest("hex")
       .slice(0, 8),
   );
@@ -59,7 +59,7 @@ it("syncs a hashed block and adjacent stubs while preserving surrounding bytes",
   expect(runAgentsSync({ cwd: repo.dir, check: false })).toMatchObject({
     ok: true,
     notes: [],
-    bytes: Buffer.byteLength(block?.[0] ?? ""),
+    bytes: Buffer.byteLength((block?.[0] ?? "").replaceAll("\r\n", "\n")),
   });
   expect(main(["agents", "sync", "--check"], repo.dir)).toBe(0);
 
@@ -69,6 +69,62 @@ it("syncs a hashed block and adjacent stubs while preserving surrounding bytes",
   expect(read("AGENTS.md")).toBe(edited);
   expect(main(["agents", "sync"], repo.dir)).toBe(0);
   expect(read("AGENTS.md")).toBe(document);
+});
+
+it("keeps an LF block and its stub current after a CRLF checkout", () => {
+  repo.git("config", "core.autocrlf", "false");
+  repo.write("AGENTS.md", "# Project\n");
+  const initial = runAgentsSync({ cwd: repo.dir, check: false });
+  repo.commit();
+  repo.git("config", "core.autocrlf", "true");
+  repo.remove("AGENTS.md");
+  repo.remove("CLAUDE.md");
+  repo.git("checkout", "--", "AGENTS.md", "CLAUDE.md");
+  expect(read("AGENTS.md")).toContain("\r\n");
+  expect(main(["agents", "sync", "--check"], repo.dir)).toBe(0);
+  expect(runAgentsSync({ cwd: repo.dir, check: false })).toMatchObject({
+    ok: true,
+    bytes: initial.bytes,
+    notes: [],
+  });
+  expect(repo.git("status", "--porcelain")).toBe("");
+});
+
+it("renders the complete hook denial instruction", () => {
+  repo.write("AGENTS.md", "# Project\n");
+  expect(main(["agents", "sync"], repo.dir)).toBe(0);
+  expect(read("AGENTS.md")).toContain("If denied, ask the user; do not work around it. (hooks)");
+});
+
+it("renders the approved comments policy directly after the inline lint rule", () => {
+  repo.write("AGENTS.md", "# Project\n");
+  expect(main(["agents", "sync"], repo.dir)).toBe(0);
+  expect(read("AGENTS.md")).toContain(
+    "- Never disable a lint rule inline. Fix the code. (lint)\n" +
+      "- Comments: none by default; one line only for a why the code cannot show (constraint, upstream bug + link, invariant). No commented-out code. (lint)",
+  );
+});
+
+it("omits excluded adapter routes and leaves their source instructions intact", () => {
+  repo.write(".harness/config.json", '{"agents":{"exclude":["integrations/adapters/**"]}}');
+  repo.write("integrations/adapters/AGENTS.md", "# Adapter\n");
+  repo.write("integrations/adapters/CLAUDE.md", "# Adapter for Claude\n");
+  repo.write("integrations/adapters-extra/AGENTS.md", "# Included\n");
+  expect(main(["agents", "sync"], repo.dir)).toBe(0);
+  expect(main(["agents", "sync", "--check"], repo.dir)).toBe(0);
+  expect(read("integrations/adapters/CLAUDE.md")).toBe("# Adapter for Claude\n");
+  expect(read("AGENTS.md")).not.toContain("`integrations/adapters/**`");
+  expect(read("integrations/adapters-extra/CLAUDE.md")).toBe("@AGENTS.md\n");
+});
+
+it("explains how to replace a symlinked CLAUDE.md", () => {
+  repo.write("AGENTS.md", "# Project\n");
+  symlinkSync("AGENTS.md", path.join(repo.dir, "CLAUDE.md"));
+  expect(main(["agents", "sync"], repo.dir)).toBe(2);
+  expect(console.error).toHaveBeenCalledWith(
+    expect.stringContaining("Replace the symlink with a file containing @AGENTS.md"),
+  );
+  expect(read("AGENTS.md")).toBe("# Project\n");
 });
 
 it("checks rendered and existing block sizes in bytes and preserves hand-written stubs", () => {

@@ -5,55 +5,16 @@ import { listFiles, UsageError } from "../git.ts";
 import {
   AGENTS,
   CLAUDE,
+  agentExclusion,
   objectSetting,
   readDocument,
   readPackage,
   repositoryRoot,
 } from "./files.ts";
-import { BEGIN, END, proseLines } from "./markdown.ts";
+import { locateManagedBlock, normalizeEol } from "./markdown.ts";
 import { renderBlock } from "./template.ts";
 
 const MAX_BLOCK_BYTES = 2_048;
-
-interface Location {
-  start: number;
-  end: number;
-  line: number;
-}
-
-function locate(text: string): { block?: Location; headingEnd?: number; malformed: boolean } {
-  const begins = [];
-  const ends = [];
-  let headingEnd: number | undefined;
-  let previousEnd = 0;
-  let previousText = "";
-  for (const line of proseLines(text)) {
-    const value = line.text.replace(/^\uFEFF/, "");
-    if (BEGIN.test(value)) begins.push(line);
-    if (END.test(value)) ends.push(line);
-    if (
-      headingEnd === undefined &&
-      (/^ {0,3}#[\t ]+\S/.test(value) ||
-        (/^ {0,3}=+[\t ]*$/.test(value) && line.start === previousEnd && previousText.trim()))
-    ) {
-      headingEnd = line.end;
-    }
-    previousEnd = line.end;
-    previousText = value;
-  }
-  const location = headingEnd === undefined ? {} : { headingEnd };
-  const [begin] = begins;
-  const [end] = ends;
-  if (!begin && !end) return { ...location, malformed: false };
-  if (begins.length !== 1 || ends.length !== 1 || !begin || !end || begin.start >= end.start) {
-    return { malformed: true };
-  }
-  const bom = begin.start === 0 && text.startsWith("\uFEFF") ? 1 : 0;
-  return {
-    block: { start: begin.start + bom, end: end.end, line: begin.number },
-    malformed: false,
-  };
-}
 
 function eolOf(text: string): string {
   return /\r\n|[\r\n]/.exec(text)?.[0] ?? "\n";
@@ -102,12 +63,14 @@ export function runAgentsSync(options: { cwd: string; check: boolean }): SyncRes
   const cwd = repositoryRoot(options.cwd);
   const settings = readHarnessSettings(cwd);
   const agents = objectSetting(settings.agents, "agents");
+  const excluded = agentExclusion(agents);
   const verify = objectSetting(settings.verify, "verify");
   const original = readDocument(cwd, AGENTS) ?? "";
   const scoped = new Map<string, string>();
   const files = new Set(listFiles(cwd, [":(glob)**/AGENTS.md"]));
   files.delete(AGENTS);
   for (const file of [...files].sort()) {
+    if (excluded(file)) continue;
     const document = readDocument(cwd, file);
     if (document !== undefined) scoped.set(path.posix.dirname(file), document);
   }
@@ -127,14 +90,14 @@ export function runAgentsSync(options: { cwd: string; check: boolean }): SyncRes
     directories,
     eol,
   });
-  result.bytes = Buffer.byteLength(expected);
+  result.bytes = Buffer.byteLength(normalizeEol(expected));
   if (result.bytes > MAX_BLOCK_BYTES) {
     result.errors.push(
       `${AGENTS}: Generated block is ${result.bytes} B (limit ${MAX_BLOCK_BYTES} B). Consolidate nested instruction files to shorten the route table.`,
     );
     return result;
   }
-  const { block, headingEnd, malformed } = locate(original);
+  const { block, headingEnd, malformed } = locateManagedBlock(original);
   if (malformed) {
     result.errors.push(
       `${AGENTS}: Expected one ordered pair of managed block markers. Repair the markers, then run od-harness agents sync.`,
@@ -144,14 +107,16 @@ export function runAgentsSync(options: { cwd: string; check: boolean }): SyncRes
   const writes = new Map<string, string>();
   if (block) {
     const actual = original.slice(block.start, block.end);
-    const bytes = Buffer.byteLength(actual);
+    const normalized = normalizeEol(actual);
+    const generated = normalizeEol(expected);
+    const bytes = Buffer.byteLength(normalized);
     if (options.check && bytes > MAX_BLOCK_BYTES) {
       result.errors.push(
         `${AGENTS}:${block.line}: Managed block is ${bytes} B (limit ${MAX_BLOCK_BYTES} B). Run od-harness agents sync.`,
       );
-    } else if (actual !== expected) {
+    } else if (normalized !== generated) {
       if (options.check) {
-        const line = block.line + firstDifference(actual, expected);
+        const line = block.line + firstDifference(normalized, generated);
         result.errors.push(
           `${AGENTS}:${line}: Managed block differs from the generated block. Run od-harness agents sync.`,
         );
@@ -166,9 +131,10 @@ export function runAgentsSync(options: { cwd: string; check: boolean }): SyncRes
   }
   for (const [directory, document] of [["", original] as const, ...scoped]) {
     const file = path.posix.join(directory, CLAUDE);
+    if (excluded(file) || excluded(path.posix.join(directory, AGENTS))) continue;
     const stub = `@${AGENTS}${eolOf(document)}`;
     const existing = readDocument(cwd, file);
-    if (existing === stub) continue;
+    if (existing !== undefined && normalizeEol(existing) === normalizeEol(stub)) continue;
     const contents = existing?.trim();
     if (contents && contents !== `@${AGENTS}`) {
       result.errors.push(

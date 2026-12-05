@@ -1,9 +1,6 @@
 import { createHash } from "node:crypto";
 import { VERSION } from "../../plugin/index.ts";
 
-const COMMENT_RULE =
-  "- Default to no comments. Use one line for a reason the code cannot express, linking any upstream defect. Skip narration, change notes, TODOs without issues, commented-out code, and redundant JSDoc.";
-
 interface BlockOptions {
   pnpm: boolean;
   clones: boolean;
@@ -42,19 +39,19 @@ export function renderBlock({ pnpm, clones, unused, directories, eol }: BlockOpt
     "",
     `- Run ${code(verify)} before finishing and fix every finding. ${code(`${verify} ${json}`)} lists them all. (verify)`,
     "- Never disable a lint rule inline. Fix the code. (lint)",
+    "- Comments: none by default; one line only for a why the code cannot show (constraint, upstream bug + link, invariant). No commented-out code. (lint)",
     "- Baselines only shrink. Never edit `oxlint-suppressions.json` or `.harness/size-baseline.json` or run `oxlint --suppress-all` or `od-harness size --init`. (ratchet)",
     "- Limit files to 800 lines (tests and CSS: 1,500). Files over budget may only shrink. (size)",
     ...incremental,
     `- Use ${code("git mv")}, then run ${code(`${harness} baseline move <from> <to>`)}. (ratchet)`,
     `- Gate files need code owner review: ${code(".oxlintrc.json")}, ${code(".harness/")}, ${code(".github/")}, ${code("package.json")}, ${locks}, this block, ${code(".claude/")}, ${code(".codex/")}, ${code(".agents/")}. (CODEOWNERS)`,
-    "- Hooks deny bypasses, pushes to protected branches, unreviewed merges, publishing, and writes to baselines or generated agent files. If denied, ask the user. (hooks)",
+    "- Hooks deny bypasses, pushes to protected branches, unreviewed merges, publishing, and writes to baselines or generated agent files. If denied, ask the user; do not work around it. (hooks)",
     "- Claude Code loads these hooks only from the repository root. Tell the user if it started in a subdirectory. (hooks)",
-    COMMENT_RULE,
     "",
     ...(routes.length ? ["Before editing these paths, read their rules:", ...routes, ""] : []),
     "Skills: `od-feature-intake` before starting a feature, `od-pre-pr-review` before opening a PR. (agents-docs)",
     "",
-  ].join(eol);
+  ].join("\n");
   const hash = createHash("sha256").update(body).digest("hex").slice(0, 8);
-  return `<!-- od-harness:begin v${VERSION} sha256=${hash} -->${eol}${body}<!-- od-harness:end -->${eol}`;
+  return `<!-- od-harness:begin v${VERSION} sha256=${hash} -->${eol}${body.replaceAll("\n", eol)}<!-- od-harness:end -->${eol}`;
 }

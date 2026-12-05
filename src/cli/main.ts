@@ -1,5 +1,7 @@
 // od-harness CLI. Exit codes: 0 pass, 1 a check failed, 2 usage or environment error.
 import { parseArgs } from "node:util";
+import { runAgentsDocs } from "./agents/docs.ts";
+import { runAgentsSize } from "./agents/size.ts";
 import { runAgentsSync } from "./agents/sync.ts";
 import { runBaselineMove } from "./baseline-move.ts";
 import { isGitHubActions } from "./child-env.ts";
@@ -36,6 +38,8 @@ Commands:
                              does not have.
   agents sync [--check]      Update the managed AGENTS.md block and CLAUDE.md stubs.
                              --check  report drift without writing files
+  agents docs [--json]       Check references in agent instruction files.
+  agents size [--json]       Check expanded agent instruction sizes and AGENTS.md chains.
   baseline move <from> <to>  After moving files (git mv, staged), move their entries in both
                              baselines to the new paths. Each new file must be a rename git
                              sees (git diff -M${MOVE_SIMILARITY}% -l0), as ratchet requires.
@@ -112,6 +116,23 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
   }
   if (command === "agents") {
     const [sub, ...args] = rest;
+    if (sub === "docs" || sub === "size") {
+      const { values } = parseArgs({ args, options: { json: { type: "boolean" } }, strict: true });
+      const result = sub === "docs" ? runAgentsDocs({ cwd }) : runAgentsSize({ cwd });
+      if (values.json) {
+        console.log(JSON.stringify(result.findings));
+        return result.ok ? 0 : 1;
+      }
+      const errors = result.findings.map(
+        ({ file, line, target, message, fix }) =>
+          `${file}:${line}: ${target}: ${message} Fix: ${fix}`,
+      );
+      return print(
+        `agents ${sub}`,
+        { ok: result.ok, errors, notes: [] },
+        `${result.checked} files checked`,
+      );
+    }
     if (sub !== "sync") throw new UsageError(`unknown agents command "${sub ?? ""}"`);
     const { values } = parseArgs({ args, options: { check: { type: "boolean" } }, strict: true });
     const result = runAgentsSync({ cwd, check: values.check ?? false });

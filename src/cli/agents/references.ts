@@ -1,4 +1,5 @@
-import { BEGIN, END, proseLines } from "./markdown.ts";
+import path from "node:path";
+import { locateManagedBlock, proseLines } from "./markdown.ts";
 
 const EXTENSION =
   /\.(?:jsonc?|mdx?|tsx?|[mc]ts|jsx?|[mc]js|ya?ml|toml|rules|s?css|html|sh|txt|lock|svg|png)$/i;
@@ -44,6 +45,7 @@ export interface Reference {
   target: string;
   value: string;
   line: number;
+  includeBytes?: number;
 }
 
 function codeReference(target: string, line: number): Reference | undefined {
@@ -87,57 +89,64 @@ function explicitReference(
 
 const DESTINATION = /<([^>\n]+)>|((?:\\.|\([^\s()]*\)|[^\s()<>\\])+)/;
 const LINK = new RegExp(
-  String.raw`\]\(\s*(?:${DESTINATION.source})(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)|^ {0,3}\[[^\]]+\]:\s*(?:${DESTINATION.source})`,
+  String.raw`((?<!\\)@\[[^[\]]*)?\]\(\s*(?:${DESTINATION.source})(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)|^ {0,3}\[[^\]]+\]:\s*(?:${DESTINATION.source})`,
   "g",
 );
 const CODE = /(?<![\x60\\])(`+)(?!`)(.+?)(?<!`)\1(?!`)/g;
 const IMPORT = /(?:^|[\s(])@((?:\\ |[\w./~+-])+)/g;
 
-export function* references(text: string): Generator<Reference> {
-  let managed = false;
-  let comment = false;
-  for (const line of proseLines(text.replace(/^\uFEFF/, ""))) {
-    if (BEGIN.test(line.text)) {
-      managed = true;
-      continue;
-    }
-    if (END.test(line.text)) {
-      managed = false;
-      continue;
-    }
-    if (managed) continue;
-    const prose = line.text
-      .split(/(<!--|-->)/)
-      .map((part) => {
-        if (part === "<!--") comment = true;
-        const visible = !comment;
-        if (part === "-->") comment = false;
-        return visible ? part : "";
-      })
-      .join("");
+export function inRepo(base: string, value: string): string | undefined {
+  const target = path.posix.normalize(path.posix.join(base, value)).replace(/\/$/, "");
+  return target === ".." || target.startsWith("../") ? undefined : target;
+}
+
+export function localTarget(file: string, value: string): string | undefined {
+  return value.startsWith("/")
+    ? inRepo(".", value.slice(1))
+    : inRepo(path.posix.dirname(file), value);
+}
+
+export function* references(text: string, skipManaged = false): Generator<Reference> {
+  const block = skipManaged ? locateManagedBlock(text).block : undefined;
+  for (const line of proseLines(text)) {
+    if (block && line.number >= block.line && line.start < block.end) continue;
+    const prose = line.number === 1 ? line.text.replace(/^\uFEFF/, "") : line.text;
     const code: Reference[] = [];
-    const withoutCode = prose.replace(CODE, (_, _ticks: string, span: string) => {
+    const withoutCode = prose.replace(CODE, (match, _ticks: string, span: string) => {
       const reference = codeReference(span.trim(), line.number);
       if (reference) code.push(reference);
-      return "x";
+      return "x".repeat(match.length);
     });
     yield* code;
     const links: Reference[] = [];
     const withoutLinks = withoutCode.replace(
       LINK,
-      (_, angle: string, bare: string, refAngle: string, refBare: string) => {
+      (
+        match,
+        inline: string,
+        angle: string,
+        bare: string,
+        refAngle: string,
+        refBare: string,
+        offset: number,
+      ) => {
         const target = angle ?? bare ?? refAngle ?? refBare;
         const reference = explicitReference("link", target, line.number);
-        if (reference) links.push(reference);
-        return "";
+        if (reference) {
+          if (inline)
+            reference.includeBytes = Buffer.byteLength(prose.slice(offset, offset + match.length));
+          links.push(reference);
+        }
+        return "x".repeat(match.length);
       },
     );
     yield* links;
     for (const [, target] of withoutLinks.matchAll(IMPORT)) {
       const value = target?.replace(/\.+$/, "");
       if (!value) continue;
+      if (!/[/.]/.test(value) && prose.trim() !== `@${target}`) continue;
       const reference = explicitReference("import", value, line.number);
-      if (reference) yield reference;
+      if (reference) yield { ...reference, includeBytes: Buffer.byteLength(value) + 1 };
     }
   }
 }
