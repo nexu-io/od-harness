@@ -3,6 +3,7 @@ import { readProjectFile } from "./agent-project.ts";
 function matcher(pattern: string): RegExp {
   const directory = pattern.endsWith("/");
   const stem = directory ? pattern.slice(0, -1) : pattern;
+  if (stem === "/**" || stem === "**") return /^/;
   const start = stem.includes("/") ? "^" : "(?:^|/)";
   const glob = stem.replace(/^\//, "").replace(/\*\*\/|\/\*\*$|\*+|\?|[\\.^$|+(){}]/g, (part) => {
     if (part === "**/") return "(?:.*/)?";
@@ -11,7 +12,9 @@ function matcher(pattern: string): RegExp {
     if (part === "?") return "[^/]";
     return `\\${part}`;
   });
-  return new RegExp(`${start}${glob}${directory ? "/" : "$"}`);
+  const leaf = stem.split("/").at(-1) ?? "";
+  const end = directory ? "/" : /[*?]/.test(leaf) ? "$" : "(?:/.*)?$";
+  return new RegExp(`${start}${glob}${end}`);
 }
 
 export function checkCodeowners(root: string, files: string[]): string[] {

@@ -151,6 +151,18 @@ it("respects CODEOWNERS location precedence, scope, and the last matching rule",
   expect(runInit(repo.dir, true).ok).toBe(true);
 });
 
+it.each(["/**", "**"])("applies the CODEOWNERS pattern %s to every generated path", (pattern) => {
+  runInit(repo.dir, false);
+  repo.write(".github/CODEOWNERS", `${pattern} @platform/owners\n`);
+  expect(runInit(repo.dir, true).ok).toBe(true);
+});
+
+it("covers descendants with a CODEOWNERS directory path without a trailing slash", () => {
+  runInit(repo.dir, false);
+  repo.write(".github/CODEOWNERS", "* @global\n/.codex/\n/.codex @codex-owner\n");
+  expect(runInit(repo.dir, true).ok).toBe(true);
+});
+
 it.each([
   "file:../harness",
   "git+https://example.invalid/repo",
