@@ -36,14 +36,14 @@ Swallowed errors make failures invisible: a failed write followed by "success" U
 
 ## How to fix
 
-Log with context and report to telemetry, return an explicit error result, or rethrow. If the caller can genuinely proceed, say why in code:
+Log with context and report to telemetry, return an explicit error result, or rethrow.
 
 ```ts
 try {
-  await warmCache();
+  await save();
 } catch (error) {
-  // fail-open: the cache only speeds up the first paint; the page loads without it
-  logger.warn("cache warm-up failed", { error });
+  logger.error("save failed", { error });
+  telemetry.captureException(error);
 }
 ```
 

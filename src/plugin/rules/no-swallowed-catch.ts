@@ -149,7 +149,7 @@ export const noSwallowedCatch: RuleModule = {
       swallowed: message(RULE, {
         violation:
           "{{what}} discards the error without logging, reporting or rethrowing it, so failures (including failed writes) vanish silently.",
-        fix: "handle it: log with context and report it to telemetry, return an explicit error result, or rethrow; if the caller can proceed, say why in code.",
+        fix: "log with context and report it to telemetry, return an explicit error result, or rethrow.",
         exemption:
           "when ignoring the error is genuinely correct, put a `// fail-open: <reason>` comment inside the handler or on the line of (or just above) the catch; best-effort cleanup calls (close, cancel, rm, …) are allowed without a comment. Inline disable comments are rejected.",
       }),
