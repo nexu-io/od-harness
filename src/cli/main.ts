@@ -188,14 +188,18 @@ function run(
     }
     requireWorkTree(cwd);
     if (values.quick && values.ci) throw new UsageError("use either --quick or --ci");
-    if (values.ci && !values.base) throw new UsageError("verify --ci requires --base <ref>");
-    const mode = values.ci ? "ci" : values.quick ? "quick" : "default";
+    const base = values.base === undefined ? undefined : nonEmpty("--base", values.base);
+    const format = outputFormat(values.format, values.json);
+    if (values.ci) {
+      if (base === undefined) throw new UsageError("verify --ci requires --base <ref>");
+      return runVerify({ cwd, cli, mode: "ci", base, format });
+    }
     return runVerify({
       cwd,
       cli,
-      mode,
-      base: values.base,
-      format: outputFormat(values.format, values.json),
+      mode: values.quick ? "quick" : "default",
+      base,
+      format,
     });
   }
   if (command === "size") {

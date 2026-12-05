@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { childEnv } from "./child-env.ts";
 
@@ -7,6 +8,22 @@ export interface ProcessOutput {
   stdout: string;
   stderr: string;
   problem: string | null;
+}
+
+export function vitestBin(cwd: string, config: string | undefined): string | undefined {
+  const project = config ? path.dirname(path.resolve(cwd, config)) : cwd;
+  for (const directory of new Set([project, cwd])) {
+    try {
+      const manifest = createRequire(path.join(directory, "package.json")).resolve(
+        "vitest/package.json",
+      );
+      return path.join(path.dirname(manifest), "vitest.mjs");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "MODULE_NOT_FOUND" && code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error;
+    }
+  }
+  return undefined;
 }
 
 export function invoke(

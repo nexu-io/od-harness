@@ -153,7 +153,8 @@ export function verifyBase(
   configured: string | undefined,
   env: NodeJS.ProcessEnv = childEnv({}),
 ): string {
-  const ref = flag ?? env.OD_HARNESS_BASE ?? configured ?? "origin/main";
+  const envBase = env.OD_HARNESS_BASE?.trim() || undefined;
+  const ref = flag ?? envBase ?? configured ?? "origin/main";
   const result = mergeBase(cwd, ref);
   if ("commit" in result) return result.commit;
   const branch = /^origin\/([a-z0-9_./][a-z0-9_./-]*)$/i.exec(ref)?.[1];

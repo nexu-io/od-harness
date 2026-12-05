@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, symlinkSync } from "node:fs";
+import { chmodSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -65,6 +65,20 @@ it("reports a fetch hint for an unavailable ref and requires an explicit CI base
   expect(missing.checks[0]?.findings[0]?.message).toContain("git fetch origin pilot/mfe");
   const absent = verify(["--ci", "--json"], 2);
   expect(absent.checks[0]?.findings[0]?.message).toContain("requires --base");
+});
+
+it.each(["", " \t "])("ignores a blank OD_HARNESS_BASE (%j)", (envBase) => {
+  const main = repo.commit();
+  repo.git("update-ref", "refs/remotes/origin/main", main);
+  const configured = repo.commit();
+  const env = { OD_HARNESS_BASE: envBase };
+  expect(verifyBase(repo.dir, undefined, configured, env)).toBe(configured);
+  expect(verifyBase(repo.dir, undefined, undefined, env)).toBe(main);
+});
+
+it("rejects an explicitly empty base", () => {
+  repo.commit();
+  expect(verify(["--quick", "--base", "", "--json"], 2).checks[0]?.status).toBe("error");
 });
 
 it("checks committed, staged, working-tree and untracked changes, even under binary attributes", () => {
@@ -134,13 +148,39 @@ it("checks every file in CI and agrees with the standalone gates on the same com
   ]);
 });
 
+it("uses a divergent base in CI and the shared ancestor locally", () => {
+  config({ lint: false, size: false });
+  repo.write("src/large.ts", "export const value = 1;");
+  repo.write(".harness/size-baseline.json", '{"files":{"src/large.ts":820}}');
+  const ancestor = repo.commit();
+  repo.write(".harness/size-baseline.json", '{"files":{"src/large.ts":805}}');
+  const base = repo.commit();
+  repo.git("switch", "--quiet", "-c", "topic", ancestor);
+  repo.write("src/topic.ts", "export const topic = 2;");
+  repo.commit();
+
+  const ratchet = spawnSync(process.execPath, [cli, "ratchet", "--base", base, "--format=json"], {
+    cwd: repo.dir,
+    encoding: "utf8",
+  });
+  expect(ratchet.status, ratchet.stderr || ratchet.stdout).toBe(1);
+  const ci = verify(["--ci", "--base", base, "--json"], 1);
+  expect(ci.base).toBe(base);
+  expect(ci.checks[0]).toMatchObject({
+    id: "ratchet",
+    status: "failed",
+    findings: JSON.parse(ratchet.stdout).findings,
+  });
+  expect(verify(["--base", base, "--json"], 0).base).toBe(ancestor);
+  expect(verify(["--quick", "--base", base, "--json"], 0).base).toBe(ancestor);
+});
+
 function recordingTest(name: string): string {
   return `import { appendFileSync } from "node:fs";
 import { test } from "node:test";
 test(${JSON.stringify(name)}, () => appendFileSync("seen.txt", ${JSON.stringify(name + "\n")}));
 `;
 }
-
 
 it("runs prefix matches in the same directory and roots, and also runs changed tests", () => {
   config({
@@ -159,10 +199,76 @@ it("runs prefix matches in the same directory and roots, and also runs changed t
   verify(["--quick", "--base", base, "--json"], 0);
   const result = verify(["--base", base, "--json"], 0);
   expect(result.checks.find(({ id }) => id === "tests/project")?.status).toBe("passed");
-  expect(readFileSync(path.join(repo.dir, "seen.txt"), "utf8").trim().split("\n").toSorted()).toEqual([
-    "changed test",
-    "configured root",
-    "same directory",
+  expect(
+    readFileSync(path.join(repo.dir, "seen.txt"), "utf8").trim().split("\n").toSorted(),
+  ).toEqual(["changed test", "configured root", "same directory"]);
+});
+
+it("runs typecheck, related tests and extras when only a source file is deleted", () => {
+  config({
+    size: false,
+    ratchet: false,
+    typecheck: [{ id: "app", paths: ["src/**"], run: "node src/use.ts" }],
+    tests: [{ id: "app", runner: "node-test", paths: ["src/**"], roots: ["tests"] }],
+    extra: [{ id: "source", when: "src/**", run: "node src/use.ts" }],
+  });
+  repo.write("src/Widget.ts", "export const value = 1;");
+  repo.write("src/use.ts", 'import { value } from "./Widget.ts"; console.log(value);');
+  repo.write(
+    "tests/Widget.test.mjs",
+    'import { test } from "node:test"; import { value } from "../src/Widget.ts"; test("widget", () => {});',
+  );
+  const base = repo.commit();
+  repo.remove("src/Widget.ts");
+
+  const result = verify(["--base", base, "--json"], 1);
+  expect(result.changedFiles).toEqual([]);
+  expect(result.checks.map(({ id, status }) => [id, status])).toEqual([
+    ["typecheck/app", "failed"],
+    ["tests/app", "failed"],
+    ["extra/source", "failed"],
+  ]);
+  expect(result.checks[0]?.findings[0]?.message).toContain("ERR_MODULE_NOT_FOUND");
+  expect(result.checks[1]?.findings[0]?.message).toContain("Widget.test.mjs");
+  expect(result.checks[2]?.findings[0]?.message).toContain("ERR_MODULE_NOT_FOUND");
+});
+
+it("skips the test project when only a test file is deleted", () => {
+  config({
+    lint: false,
+    size: false,
+    ratchet: false,
+    tests: [{ id: "node", runner: "node-test" }],
+  });
+  repo.write("src/Widget.test.mjs", recordingTest("removed"));
+  const base = repo.commit();
+  repo.remove("src/Widget.test.mjs");
+  expect(verify(["--base", base, "--json"], 0).checks).toEqual([]);
+});
+
+it("filters changed tests by their project glob before selecting the project", () => {
+  config({
+    lint: false,
+    size: false,
+    ratchet: false,
+    tests: [
+      {
+        id: "cloud",
+        runner: "node-test",
+        paths: ["tests/**"],
+        glob: "tests/cloud/*.test.mjs",
+      },
+    ],
+  });
+  const base = repo.commit();
+  repo.write("tests/other/Widget.test.mjs", 'throw new Error("outside the glob");');
+  expect(verify(["--base", base, "--json"], 0).checks).toEqual([]);
+  repo.write(
+    "tests/cloud/Widget.test.mjs",
+    'import { test } from "node:test"; test("runs", () => {});',
+  );
+  expect(verify(["--base", base, "--json"], 0).checks).toMatchObject([
+    { id: "tests/cloud", status: "passed" },
   ]);
 });
 
@@ -203,6 +309,45 @@ it("fails when Vitest selects zero files, even with passWithNoTests enabled", ()
   expect(result.checks[0]?.findings[0]?.message).toBe("Vitest ran zero test files.");
 });
 
+it("runs Vitest installed beside the project config through Node", () => {
+  repo.write(".gitignore", "node_modules/\n");
+  repo.write("node_modules/.bin/vitest", "#!/bin/sh\nexit 93\n");
+  chmodSync(path.join(repo.dir, "node_modules/.bin/vitest"), 0o755);
+  config({
+    lint: false,
+    size: false,
+    ratchet: false,
+    tests: [{ id: "studio", runner: "vitest", config: "studio/vitest.config.mjs" }],
+  });
+  repo.write("studio/vitest.config.mjs", 'export default { root: "studio" };');
+  symlinkSync(dependencies, path.join(repo.dir, "studio/node_modules"), "junction");
+  const base = repo.commit();
+  repo.write("studio/src/Widget.test.ts", 'import { test } from "vitest"; test("runs", () => {});');
+  expect(verify(["--base", base, "--json"], 0).checks).toMatchObject([
+    { id: "tests/studio", status: "passed" },
+  ]);
+});
+
+it("applies extra path filters in quick and default mode", () => {
+  config({
+    lint: false,
+    size: false,
+    ratchet: false,
+    extra: [{ id: "docs", run: "exit 0", when: "docs/**", quick: true }],
+  });
+  const base = repo.commit();
+  repo.write("src/Widget.ts", "export const value = 1;");
+  for (const mode of [[], ["--quick"]]) {
+    expect(verify([...mode, "--base", base, "--json"], 0).checks).toEqual([]);
+  }
+  repo.write("docs/guide.md", "Guide");
+  for (const mode of [[], ["--quick"]]) {
+    expect(verify([...mode, "--base", base, "--json"], 0).checks).toMatchObject([
+      { id: "extra/docs", status: "passed" },
+    ]);
+  }
+});
+
 it("runs only applicable checks and schedules no more than three concurrently", () => {
   repo.write(".gitignore", "events\n");
   repo.write(
@@ -229,7 +374,7 @@ it("runs only applicable checks and schedules no more than three concurrently", 
     prepare: [{ run: "node task.mjs prepare", when: "typecheck" }],
     agentsDocs: { run: "node task.mjs docs", paths: ["reference.md"] },
     extra: [
-      { id: "quick", run: "node task.mjs extra", quick: true, when: ["elsewhere/"] },
+      { id: "quick", run: "node task.mjs extra", quick: true, when: ["src/**"] },
       { id: "slow", run: "node task.mjs slow", when: "always" },
     ],
   });

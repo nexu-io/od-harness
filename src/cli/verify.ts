@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
-import { EnvironmentError, changedFiles, listFiles } from "./git.ts";
+import { EnvironmentError, changedFiles, listFiles, resolveRef } from "./git.ts";
 import {
   commandDocs,
   finding,
@@ -19,19 +19,23 @@ import {
 } from "./verify-config.ts";
 import { instructionPathsChanged } from "./verify-docs.ts";
 import { lintChanged } from "./verify-lint.ts";
-import { commandOutput, invoke, type ProcessOutput, shellCommand } from "./verify-process.ts";
+import {
+  commandOutput,
+  invoke,
+  type ProcessOutput,
+  shellCommand,
+  vitestBin,
+} from "./verify-process.ts";
 import { selectTests, testCandidates } from "./verify-tests.ts";
 
 const DOCS = commandDocs("verify");
 const NO_TESTS = /^(?:\s*(?:ℹ|#) tests 0\s*$|\s*No (?:test files|tests) found\b)/im;
 
-interface Options {
+type Options = {
   cwd: string;
   cli: string;
-  mode: "quick" | "default" | "ci";
   format: OutputFormat;
-  base: string | undefined;
-}
+} & ({ mode: "ci"; base: string } | { mode: "quick" | "default"; base: string | undefined });
 
 type Status = "passed" | "failed" | "error" | "skipped";
 interface Result {
@@ -205,7 +209,10 @@ async function runTests(
     const args = ["run", "--reporter=json", "--outputFile", report];
     if (project.config) args.push("--config", project.config);
     args.push(...files);
-    const output = await invoke(cwd, base, "vitest", args);
+    const bin = vitestBin(cwd, project.config);
+    const output = bin
+      ? await invoke(cwd, base, process.execPath, [bin, ...args])
+      : await invoke(cwd, base, "vitest", args);
     const rerunArgs = ["run", ...(project.config ? ["--config", project.config] : [])];
     const rerun = shellCommand("vitest", rerunArgs);
     try {
@@ -260,7 +267,7 @@ function checkRegistry(
   const { cwd, cli, mode } = options;
   const ci = mode === "ci";
   const quick = mode === "quick";
-  const touches = (globs: string[]): boolean => present.some(compilePathPatterns(globs));
+  const touches = (globs: string[]): boolean => changed.some(compilePathPatterns(globs));
   const tasks: Task[] = [];
   if (config.lint && (ci || present.length > 0)) {
     tasks.push({ id: "lint", run: () => lintChanged(cwd, base, present, ci) });
@@ -275,9 +282,10 @@ function checkRegistry(
     .filter((project) => ci || touches(project.paths))
     .map((project) => commandTask(cwd, base, `typecheck/${project.id}`, project.run));
   const tests: Task[] = [];
+  const presentFiles = new Set(present);
   let files: string[] | undefined;
   for (const project of quick ? [] : config.tests) {
-    const candidates = ci ? [] : testCandidates(present, project);
+    const candidates = ci ? [] : testCandidates(changed, presentFiles, project);
     if (!ci && candidates.length === 0) continue;
     const selected = ci ? [] : selectTests(cwd, (files ??= listFiles(cwd)), candidates, project);
     const id = `tests/${project.id}`;
@@ -298,7 +306,9 @@ function checkRegistry(
   for (const task of [...typecheck, ...tests]) task.needs = prepare;
 
   const extra = config.extra
-    .filter(({ when, quick: fast }) => ci || (quick ? fast : when === "always" || touches(when)))
+    .filter(
+      ({ when, quick: fast }) => ci || ((!quick || fast) && (when === "always" || touches(when))),
+    )
     .map(({ id, run }) => commandTask(cwd, base, `extra/${id}`, run));
   for (const [i, task] of extra.entries()) {
     const previous = extra[i - 1];
@@ -315,7 +325,10 @@ export async function runVerify(options: Options): Promise<number> {
   const { cwd, mode, format } = options;
   const start = performance.now();
   const config = readVerifyConfig(cwd);
-  const base = verifyBase(cwd, options.base, config.base);
+  const base =
+    options.mode === "ci"
+      ? resolveRef(cwd, options.base)
+      : verifyBase(cwd, options.base, config.base);
   const changed = [...new Set(changedFiles(cwd, base, true))].toSorted();
   const present = changed.filter((file) =>
     statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile(),

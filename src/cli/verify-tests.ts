@@ -7,18 +7,22 @@ import type { TestProject } from "./verify-config.ts";
 const TEST_FILE = /\.test\.[^/]+$/;
 const SCRIPT = new RegExp(`\\.(?:${SCRIPT_EXTENSIONS.join("|")})$`);
 
-export function testCandidates(changed: string[], project: TestProject): string[] {
+export function testCandidates(
+  changed: string[],
+  present: ReadonlySet<string>,
+  project: TestProject,
+): string[] {
   const inPaths = compilePathPatterns(project.paths);
   const inRoots = compilePathPatterns(
     project.roots.map((root) => (root === "." ? "**" : `${root.replace(/\/$/, "")}/**`)),
   );
-  return changed.filter((file) =>
-    TEST_FILE.test(file)
-      ? inPaths(file) ||
-        inRoots(file) ||
-        (project.glob !== undefined && path.matchesGlob(file, project.glob))
-      : SCRIPT.test(file) && inPaths(file),
-  );
+  return changed.filter((file) => {
+    if (!TEST_FILE.test(file)) return SCRIPT.test(file) && inPaths(file);
+    if (!present.has(file)) return false;
+    return project.glob === undefined
+      ? inPaths(file) || inRoots(file)
+      : path.matchesGlob(file, project.glob);
+  });
 }
 
 export function selectTests(
