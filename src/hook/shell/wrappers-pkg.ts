@@ -1,5 +1,6 @@
 // Package-runner wrappers: npx, bunx, uvx, uv run, corepack, pnpm, npm and yarn (Plan 2.1.6).
 import { isLongOption } from "./options.ts";
+import { readPackageOption } from "./package-options.ts";
 import type { ResolvedArg, WrapperCollector, WrapperStep } from "./types.ts";
 import { skipOptions } from "./wrapper-options.ts";
 
@@ -210,21 +211,19 @@ export function isImplicitPackageCommand(manager: string, command: string): bool
   );
 }
 
-const PNPM_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
-  "-C",
-  "--dir",
-  "--filter",
-  "-F",
-  "--filter-prod",
-  "--reporter",
-  "--loglevel",
-  "--workspace-dir",
-  "--store-dir",
-  "--virtual-store-dir",
-  "--modules-dir",
-  "--test-pattern",
-  "--changed-files-ignore-pattern",
-]);
+function leadingPackageOptions(manager: string, rest: readonly ResolvedArg[]) {
+  let nextIndex = 0;
+  let cwdOverride: string | undefined;
+  for (
+    let option = readPackageOption(manager, rest, nextIndex);
+    option;
+    option = readPackageOption(manager, rest, nextIndex)
+  ) {
+    if (option.directory) cwdOverride = option.operand ?? undefined;
+    nextIndex = option.nextIndex;
+  }
+  return { nextIndex, cwdOverride };
+}
 
 function staticScript(args: readonly ResolvedArg[]): { script: string | null; raw: string } {
   const allStatic = args.every((a) => a.isStatic && a.value !== null);
@@ -299,12 +298,13 @@ function consumePnpmExec(
       );
       return rest.length;
     }
-    if (v === "--resume-from" || v === "--workspace-concurrency" || v === "--package") {
+    if (v === "--package") {
       next += 2;
       continue;
     }
-    if (!v?.startsWith("-")) return next;
-    next++;
+    const option = readPackageOption("pnpm", rest, next);
+    if (!option) return next;
+    next = option.nextIndex;
   }
   return next;
 }
@@ -313,23 +313,7 @@ export function consumePnpm(
   rest: readonly ResolvedArg[],
   sink: WrapperCollector,
 ): WrapperStep | null {
-  let k = 0;
-  let cwdOverride: string | undefined;
-  while (k < rest.length) {
-    const v = rest[k]?.value;
-    if (v === null || v === undefined || !v.startsWith("-") || v === "--") break;
-    if (v === "-C" || v === "--dir") {
-      cwdOverride = rest[k + 1]?.value ?? undefined;
-      k += 2;
-      continue;
-    }
-    if (v.startsWith("--dir=")) {
-      cwdOverride = v.slice("--dir=".length);
-      k++;
-      continue;
-    }
-    k += PNPM_GLOBAL_VALUE_FLAGS.has(v) ? 2 : 1;
-  }
+  const { nextIndex: k, cwdOverride } = leadingPackageOptions("pnpm", rest);
   const withCwd = cwdOverride ? { cwdOverride } : {};
   const sub = rest[k]?.value;
   if (sub === null || sub === undefined) return null;
@@ -349,15 +333,7 @@ export function consumeNpm(
   rest: readonly ResolvedArg[],
   sink: WrapperCollector,
 ): WrapperStep | null {
-  let k = 0;
-  while (k < rest.length && rest[k]?.value?.startsWith("-")) {
-    const v = rest[k]?.value;
-    if (v === "--prefix" || v === "-C" || v === "-w" || v === "--workspace") {
-      k += 2;
-      continue;
-    }
-    k++;
-  }
+  const { nextIndex: k } = leadingPackageOptions("npm", rest);
   const sub = rest[k]?.value;
   if (sub !== "exec" && sub !== "x") return null;
   let next = k + 1;
@@ -389,18 +365,7 @@ export function consumeYarn(
   rest: readonly ResolvedArg[],
   sink: WrapperCollector,
 ): WrapperStep | null {
-  let k = 0;
-  let cwdOverride: string | undefined;
-  while (k < rest.length) {
-    const v = rest[k]?.value;
-    if (v === null || v === undefined || !v.startsWith("-") || v === "--") break;
-    if (v === "--cwd") {
-      cwdOverride = rest[k + 1]?.value ?? undefined;
-      k += 2;
-      continue;
-    }
-    k++;
-  }
+  const { nextIndex: k, cwdOverride } = leadingPackageOptions("yarn", rest);
   const withCwd = cwdOverride ? { cwdOverride } : {};
   const sub = rest[k]?.value;
   if (sub === null || sub === undefined) return null;

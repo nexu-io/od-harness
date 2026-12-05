@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isScriptPackageManager, readPackageOption } from "./package-options.ts";
 import type { ResolvedArg } from "./types.ts";
 import { isImplicitPackageCommand } from "./wrappers-pkg.ts";
 import { packageManifests, type WorkspaceSelection } from "./package-workspace.ts";
@@ -16,26 +17,38 @@ interface ScriptInvocation extends WorkspaceSelection {
   readonly forwarded: readonly ResolvedArg[];
 }
 
-const DIRECTORY_FLAGS: Readonly<Record<string, readonly string[]>> = {
-  npm: ["--prefix", "-C"],
-  pnpm: ["--dir", "-C"],
-  yarn: ["--cwd"],
-  bun: ["--cwd"],
-};
-
-const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = {
-  npm: ["--loglevel", "--registry", "--userconfig", "--cache"],
-  pnpm: ["--reporter", "--store-dir", "--loglevel", "--config", "--workspace-concurrency"],
-  yarn: ["--mode", "--config"],
-  bun: ["--config", "-c", "--env-file"],
-};
-
 const PNPM_RECURSIVE = new Set(["recursive", "m", "multi"]);
 
-function scriptInvocation(manager: string, args: readonly ResolvedArg[]): ScriptInvocation | null {
-  const directoryFlags = DIRECTORY_FLAGS[manager];
-  if (!Object.hasOwn(DIRECTORY_FLAGS, manager) || !directoryFlags) return null;
+function isRun(manager: string, command: string | null | undefined): boolean {
+  return (
+    command === "run" || ((manager === "npm" || manager === "pnpm") && command === "run-script")
+  );
+}
 
+function unknownOptionOperand(manager: string, args: readonly ResolvedArg[]): number | undefined {
+  for (let index = 0; index < args.length;) {
+    const option = readPackageOption(manager, args, index);
+    if (!option) break;
+    index = option.nextIndex;
+    const operand = args[index];
+    if (
+      option.mightTakeValue &&
+      operand &&
+      !operand.value?.startsWith("-") &&
+      !isRun(manager, operand.value) &&
+      isRun(manager, args[index + 1]?.value)
+    ) {
+      return index;
+    }
+  }
+  return undefined;
+}
+
+function scriptInvocation(
+  manager: string,
+  args: readonly ResolvedArg[],
+  guessedOperand?: number,
+): ScriptInvocation | null {
   let index = 0;
   let directory: string | null = "";
   let scope: WorkspaceSelection["scope"] = "nearest";
@@ -43,21 +56,10 @@ function scriptInvocation(manager: string, args: readonly ResolvedArg[]): Script
   const filters: (string | null)[] = [];
   const forwarded: ResolvedArg[] = [];
 
-  function consumeOption(foreach = false): boolean {
-    const argument = args[index];
-    const value = argument?.value ?? argument?.segments?.[0];
-    if (!value?.startsWith("-") || value === "--") return false;
-    const equals = value.indexOf("=");
-    const attached = manager === "pnpm" && /^-[CF]./.test(value);
-    const end = attached ? 2 : equals;
-    const flag = end < 0 ? value : value.slice(0, end);
-    const filter =
-      ((manager === "pnpm" || manager === "bun") &&
-        (flag === "--filter" || flag === "-F" || flag === "--filter-prod")) ||
-      (manager === "npm" && (flag === "-w" || flag === "--workspace")) ||
-      (foreach && (flag === "--include" || flag === "--exclude"));
-    const dir = directoryFlags?.includes(flag);
-    const enabled = !value.endsWith("=false");
+  function consumeOption(): boolean {
+    const option = readPackageOption(manager, args, index);
+    if (!option) return false;
+    const { flag, enabled, operand } = option;
     if (
       (manager === "npm" && (flag === "-ws" || flag === "--workspaces")) ||
       (manager === "pnpm" && (flag === "-r" || flag === "--recursive"))
@@ -68,15 +70,9 @@ function scriptInvocation(manager: string, args: readonly ResolvedArg[]): Script
       scope = enabled ? "root" : "nearest";
     }
     if (flag === "--include-workspace-root") includeRoot = enabled;
-    index++;
-    if (dir || filter || VALUE_FLAGS[manager]?.includes(flag)) {
-      const operand =
-        end < 0
-          ? (args[index++]?.value ?? null)
-          : (argument?.value?.slice(equals === end ? end + 1 : end) ?? null);
-      if (dir) directory = operand;
-      if (filter) filters.push(operand && flag === "--exclude" ? `!${operand}` : operand);
-    }
+    index = option.nextIndex === guessedOperand ? option.nextIndex + 1 : option.nextIndex;
+    if (option.directory) directory = operand;
+    if (option.filter) filters.push(operand && flag === "--exclude" ? `!${operand}` : operand);
     return true;
   }
 
@@ -97,13 +93,12 @@ function scriptInvocation(manager: string, args: readonly ResolvedArg[]): Script
     if (args[index]?.value === "foreach") {
       index++;
       includeRoot = true;
-      while (consumeOption(true)) continue;
+      while (consumeOption()) continue;
     }
     if (args[index]?.value !== "run") return null;
   }
   const command = args[index]?.value;
-  const explicit =
-    command === "run" || ((manager === "npm" || manager === "pnpm") && command === "run-script");
+  const explicit = isRun(manager, command);
   if (explicit) {
     index++;
     while (consumeOption()) continue;
@@ -125,7 +120,15 @@ function scriptInvocation(manager: string, args: readonly ResolvedArg[]): Script
     }
   }
   forwarded.push(...args.slice(index));
-  return { name: script.value, explicit, directory, scope, includeRoot, filters, forwarded };
+  return {
+    name: script.value,
+    explicit: explicit && guessedOperand === undefined,
+    directory,
+    scope,
+    includeRoot,
+    filters,
+    forwarded,
+  };
 }
 
 function quoteArgument(argument: ResolvedArg): string {
@@ -151,8 +154,26 @@ export function readPackageScriptBodies(
   cwd: { readonly cwd: string; readonly unknown: boolean },
   repoRoot: string,
 ): { readonly bodies: readonly ScriptBody[]; readonly opaque: boolean } | null {
+  if (!isScriptPackageManager(manager)) return null;
   const invocation = scriptInvocation(manager, args);
-  if (!invocation) return null;
+  const guessed = unknownOptionOperand(manager, args);
+  const alternate = guessed === undefined ? null : scriptInvocation(manager, args, guessed);
+  if (!invocation && !alternate) return null;
+  const primary = invocation && resolveScriptBodies(manager, invocation, cwd, repoRoot);
+  const fallback = alternate && resolveScriptBodies(manager, alternate, cwd, repoRoot);
+  if (!primary || !fallback) return primary ?? fallback;
+  return {
+    bodies: [...primary.bodies, ...fallback.bodies],
+    opaque: primary.opaque || fallback.opaque,
+  };
+}
+
+function resolveScriptBodies(
+  manager: string,
+  invocation: ScriptInvocation,
+  cwd: { readonly cwd: string; readonly unknown: boolean },
+  repoRoot: string,
+) {
   const { name, directory, forwarded } = invocation;
   if (name === null || directory === null || (cwd.unknown && !path.isAbsolute(directory))) {
     return { bodies: [], opaque: true };

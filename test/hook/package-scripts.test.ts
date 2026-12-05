@@ -150,6 +150,26 @@ describe("package script policy", () => {
     expect(evaluate(command)).toMatchObject({ verdict: { decision }, opaque: false });
   });
 
+  it.each([
+    ["npm --script-shell /bin/sh run ship", "git-push-integration"],
+    ["npm --color always run ship", "git-push-integration"],
+    ["pnpm --modules-dir node_modules run hide", "write-baseline"],
+    ["pnpm --workspace-dir . run hide", "write-baseline"],
+    ["pnpm --virtual-store-dir .pnpm run hide", "write-baseline"],
+    ["pnpm --test-pattern tests run hide", "write-baseline"],
+    ["pnpm --changed-files-ignore-pattern '*.md' run hide", "write-baseline"],
+    ["pnpm --resume-from @fixture/ui run hide", "write-baseline"],
+    ["npm --script-shell /bin/sh exec -- oxlint --suppress-all", "write-baseline"],
+    ["pnpm --workspace-concurrency 1 exec -- oxlint --suppress-all", "write-baseline"],
+    ["npm --future-option value run ship", "git-push-integration"],
+    ["pnpm --future-option value run-script hide", "write-baseline"],
+    ["yarn --future-option value run hide", "write-baseline"],
+    ["bun --future-option value run hide", "write-baseline"],
+  ])("checks scripts and wrappers after global options for %s", (command, ruleId) => {
+    manifest(".", { ship: "git push origin main", hide: "oxlint --suppress-all" });
+    expect(evaluate(command).verdict).toMatchObject({ decision: "deny", ruleId });
+  });
+
   it("keeps checking commands after a recursive cycle", () => {
     manifest(".", { outer: "npm run inner", inner: "npm run outer; oxlint --suppress-all" });
     expect(evaluate("npm run outer")).toMatchObject({
@@ -250,6 +270,8 @@ describe("package script policy", () => {
     "pnpm oxlint .github/scripts/check.ts",
     "yarn vitest run test/hook/git-push.test.ts",
     "pnpm tsc --noEmit",
+    "pnpm --silent vitest run test/hook/git-push.test.ts",
+    "pnpm --future-flag vitest run test/hook/git-push.test.ts",
   ])("allows implicit binaries without a matching script for %s", (command) => {
     manifest(".", { check: "vitest run" });
     for (const agent of ["cc", "codex", "agy"] as const) {
