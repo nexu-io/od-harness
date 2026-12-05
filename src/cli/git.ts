@@ -44,6 +44,11 @@ export function requireWorkTree(cwd: string): void {
     encoding: "utf8",
   });
   if (result.error) throw new EnvironmentError(gitFailure(["rev-parse"], result.error));
+  if (result.status === 0 && result.stdout.trim() === "false") {
+    throw new EnvironmentError(
+      "not inside a git work tree (in a .git directory or a bare repository). Run od-harness from the root of a git checkout.",
+    );
+  }
   if (result.status !== 0 || result.stdout.trim() !== "true") {
     const said = gitFailure(["rev-parse"], result);
     throw new EnvironmentError(

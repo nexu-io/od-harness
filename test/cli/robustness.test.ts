@@ -280,4 +280,17 @@ describe("outside a git repository", () => {
     const command = argv[0] === "baseline" ? "baseline move" : argv[0];
     expectOneLine(argv, dir, new RegExp(`^od-harness ${command}: not inside a git work tree`));
   });
+
+  const gitDirectory =
+    /^od-harness size: not inside a git work tree \(in a \.git directory or a bare repository\)\. Run od-harness from the root of a git checkout\.$/;
+
+  it("says so in one line inside the .git directory of a repository", () => {
+    repo.commit();
+    expectOneLine(["size"], path.join(repo.dir, ".git"), gitDirectory);
+  });
+
+  it("says so in one line inside a bare repository", () => {
+    execFileSync("git", ["init", "-q", "--bare", "bare.git"], { cwd: dir });
+    expectOneLine(["size"], path.join(dir, "bare.git"), gitDirectory);
+  });
 });
