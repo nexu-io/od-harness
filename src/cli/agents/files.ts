@@ -14,7 +14,7 @@ import { EnvironmentError } from "../git.ts";
 
 export const AGENTS = "AGENTS.md";
 export const CLAUDE = "CLAUDE.md";
-export const CLAUDE_IMPORT = `@${AGENTS}`;
+export const CLAUDE_IMPORT: string = `@${AGENTS}`;
 
 const DOCUMENT = /(?:^|\/)(?:AGENTS|CLAUDE)\.md$|^\.(?:agents|claude)\/skills\/.+\/SKILL\.md$/;
 
