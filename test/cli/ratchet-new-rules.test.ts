@@ -2,7 +2,13 @@
 // a new rule ID only when it turns that rule on, judged from the effective configurations Oxlint
 // prints for the base and the change. These use Oxlint's built-in rules, so Oxlint can print the
 // configurations without plugins.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { childEnv } from "../../src/cli/child-env.ts";
+import { EnvironmentError } from "../../src/cli/git.ts";
 import { runRatchet } from "../../src/cli/ratchet.ts";
 import { createRepo, type TempRepo } from "./repo.ts";
 
@@ -13,6 +19,13 @@ beforeEach(() => {
 afterEach(() => repo.cleanup());
 
 const config = (value: object): string => `${JSON.stringify(value)}\n`;
+const root = path.resolve(import.meta.dirname, "../..");
+const require = createRequire(import.meta.url);
+const oxlint = path.join(path.dirname(require.resolve("oxlint/package.json")), "bin/oxlint");
+const cli = path.join(root, "src/cli/index.ts");
+
+const correctness = { categories: { correctness: "error" } };
+const typeAwareConfig = { ...correctness, extends: [path.join(root, "presets/type-aware.json")] };
 
 /** The base: a suppressions baseline for src/a.ts with one rule, and `lint` as .oxlintrc.json. */
 function setup(lint: object): string {
@@ -35,6 +48,35 @@ function addRule(rule: string, count = 3): void {
 }
 
 const EFFECTIVE = "compared the effective configurations (oxlint --print-config)";
+
+function expectRejectedRule(base: string, rule: string): void {
+  addRule(rule);
+  const result = runRatchet({ cwd: repo.dir, base });
+  expect(result.ok).toBe(false);
+  expect(result.errors[0]).toContain(`${rule} grew from 0 to 3`);
+  expect(result.errors[0]).toContain(`does not turn it on (${EFFECTIVE})`);
+}
+
+/** A repo-local Oxlint that records and rejects metadata requests, and prints real configs. */
+function failRuleMetadata(): string {
+  const requests = path.join(repo.dir, "node_modules/oxlint/rules-request.json");
+  repo.write("node_modules/oxlint/package.json", config({ name: "oxlint", type: "commonjs" }));
+  repo.write(
+    "node_modules/oxlint/bin/oxlint",
+    `const { spawnSync } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+if (args.includes("--rules")) {
+  writeFileSync(${JSON.stringify(requests)}, JSON.stringify(args));
+  console.error("fixture rule metadata failure");
+  process.exit(1);
+}
+const result = spawnSync(process.execPath, [${JSON.stringify(oxlint)}, ...args], { stdio: "inherit" });
+process.exitCode = result.status ?? 1;
+`,
+  );
+  return requests;
+}
 
 describe("od-harness ratchet: new rule IDs with a changed .oxlintrc.json", () => {
   it("rejects a new rule ID when the config change does not turn the rule on", () => {
@@ -86,6 +128,117 @@ describe("od-harness ratchet: new rule IDs with a changed .oxlintrc.json", () =>
     addRule("no-debugger");
     expect(runRatchet({ cwd: repo.dir, base }).errors[0]).toMatch(
       /no-debugger grew from 0 to 3 .*does not turn it on/,
+    );
+  });
+
+  it("admits the type-aware opt-in with real suppressions and rejects unrelated growth", () => {
+    const env = childEnv({
+      OXLINT_TSGOLINT_PATH: require.resolve("oxlint-tsgolint/bin/tsgolint.js"),
+    });
+    const run = (entry: string, ...args: string[]) =>
+      spawnSync(process.execPath, [entry, ...args], { cwd: repo.dir, env, encoding: "utf8" });
+
+    const harness = "./node_modules/@opendesignai/harness";
+    mkdirSync(path.join(repo.dir, "node_modules/@opendesignai"), { recursive: true });
+    symlinkSync(root, path.join(repo.dir, harness), "junction");
+    repo.write(".gitignore", "/node_modules/\n");
+    repo.write("package.json", config({ devDependencies: { "@opendesignai/harness": "0.1.0" } }));
+    repo.write("tsconfig.json", config({ compilerOptions: { strict: true, types: [] } }));
+    const source = `export async function probe(task: Promise<boolean>, value: number): Promise<void> {
+  debugger;
+  Promise.resolve(1);
+  if (task) {
+    await value;
+  }
+}
+`;
+    repo.write("promises.ts", source);
+    const baseConfig = {
+      extends: [`${harness}/presets/rules/base.json`],
+      jsPlugins: [
+        { name: "od", specifier: `${harness}/src/plugin/index.ts` },
+        { name: "eslint-comments", specifier: `${harness}/src/eslint-comments/index.ts` },
+      ],
+    };
+    repo.write(".oxlintrc.json", config(baseConfig));
+    const suppress = () => run(oxlint, "--suppress-all", "promises.ts");
+    const initial = suppress();
+    expect(initial.status, initial.stderr || initial.stdout).toBe(0);
+    repo.commit("adopt base with an existing suppression");
+
+    repo.write(
+      ".oxlintrc.json",
+      config({
+        ...baseConfig,
+        extends: [...baseConfig.extends, `${harness}/presets/type-aware.json`],
+      }),
+    );
+    const optedIn = suppress();
+    expect(optedIn.status, optedIn.stderr || optedIn.stdout).toBe(0);
+    const admitted = run(cli, "ratchet", "--base", "HEAD");
+    expect(admitted.status, admitted.stderr || admitted.stdout).toBe(0);
+    for (const rule of ["await-thenable", "no-floating-promises", "no-misused-promises"]) {
+      expect(admitted.stdout).toContain(`typescript/${rule}: enters the baseline with 1`);
+    }
+
+    repo.write("promises.ts", `${source}debugger;\nexport const sparse = [1, , 3];\n`);
+    const unrelated = suppress();
+    expect(unrelated.status, unrelated.stderr || unrelated.stdout).toBe(0);
+    const rejected = run(cli, "ratchet", "--base", "HEAD");
+    expect(rejected.status, rejected.stderr || rejected.stdout).toBe(1);
+    expect(rejected.stderr).toContain("no-debugger grew from 1 to 2");
+    expect(rejected.stderr).toMatch(/no-sparse-arrays grew from 0 to 1 .*does not turn it on/);
+  });
+
+  it("rejects a rule the type-aware preset explicitly disables on opt-in", () => {
+    const base = setup(correctness);
+    repo.write(".oxlintrc.json", config(typeAwareConfig));
+    expectRejectedRule(base, "typescript/no-base-to-string");
+  });
+
+  it("rejects a category's type-aware rule when the preset is removed", () => {
+    const base = setup(typeAwareConfig);
+    repo.write(".oxlintrc.json", config(correctness));
+    expectRejectedRule(base, "typescript/no-base-to-string");
+  });
+
+  it("rejects an explicit type-aware rule while type awareness stays off", () => {
+    const rule = "typescript/no-misused-promises";
+    const base = setup({ rules: { [rule]: "off" } });
+    repo.write(".oxlintrc.json", config({ rules: { [rule]: "error" } }));
+    expectRejectedRule(base, rule);
+  });
+
+  it("compares rule settings without requesting metadata when type awareness stays on", () => {
+    const base = setup(typeAwareConfig);
+    const requests = failRuleMetadata();
+    const newRule = "typescript/no-unsafe-call";
+    repo.write(".oxlintrc.json", config({ ...typeAwareConfig, rules: { [newRule]: "error" } }));
+
+    expectRejectedRule(base, "typescript/no-floating-promises");
+    addRule(newRule);
+    const admitted = runRatchet({ cwd: repo.dir, base });
+    expect(admitted).toMatchObject({ ok: true, errors: [] });
+    expect(admitted.notes).toContain(
+      `${newRule}: enters the baseline with 3 (allowed: .oxlintrc.json turns it on in this change (${EFFECTIVE}), which the owner reviews).`,
+    );
+    expect(existsSync(requests)).toBe(false);
+  });
+
+  it("throws EnvironmentError and exits with code 2 when the rule metadata command fails", () => {
+    const base = setup({});
+    failRuleMetadata();
+    repo.write(".oxlintrc.json", config({ rules: { "no-console": "error" } }));
+    addRule("no-console");
+
+    expect(() => runRatchet({ cwd: repo.dir, base })).toThrow(EnvironmentError);
+    const result = spawnSync(process.execPath, [cli, "ratchet", "--base", base], {
+      cwd: repo.dir,
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr || result.stdout).toBe(2);
+    expect(result.stderr.trim()).toBe(
+      "od-harness ratchet: oxlint --rules --format json failed: fixture rule metadata failure",
     );
   });
 

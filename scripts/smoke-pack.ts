@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import backend from "oxlint-tsgolint/package.json" with { type: "json" };
 import { parse } from "yaml";
 import {
   type Diagnostic,
@@ -126,9 +127,17 @@ check(
   "the tarball leaves out docs/upstream (issue drafts)",
   !packed.some((f) => f.startsWith("package/docs/upstream/")),
 );
-const manifest = JSON.parse(
-  must("tar", ["-xzOf", tarball, "package/package.json"], work),
-) as Record<string, unknown>;
+const manifest = JSON.parse(must("tar", ["-xzOf", tarball, "package/package.json"], work)) as {
+  [key: string]: unknown;
+  peerDependencies: Record<string, string>;
+  peerDependenciesMeta: Record<string, { optional?: boolean }>;
+};
+check(
+  "the tarball ships the type-aware preset with an exact optional tsgolint peer",
+  packed.includes("package/presets/type-aware.json") &&
+    manifest.peerDependencies["oxlint-tsgolint"] === backend.version &&
+    manifest.peerDependenciesMeta["oxlint-tsgolint"]?.optional === true,
+);
 check(
   "package.json is publishable: Apache-2.0, not private, public access under the alpha tag",
   manifest.license === "Apache-2.0" &&
@@ -364,16 +373,16 @@ console.log(JSON.stringify([Object.keys(lib).toSorted(), Object.keys(comments)])
     COMPILER_CODES.every((code) => compilerCodes.has(code)),
     [...compilerCodes].join(", "),
   );
-  const resolved = run(
-    process.execPath,
-    ["-p", 'require.resolve("@opendesignai/harness/presets/react-compiler.json")'],
-    app,
-  );
-  check(
-    "exports resolve @opendesignai/harness/presets/react-compiler.json",
-    resolved.status === 0 && resolved.stdout.trim().endsWith("presets/react-compiler.json"),
-    resolved.stdout.trim() || resolved.stderr.trim(),
-  );
+  for (const preset of ["react-compiler", "type-aware"]) {
+    const subpath = `presets/${preset}.json`;
+    const specifier = `@opendesignai/harness/${subpath}`;
+    const resolved = run(process.execPath, ["-p", `require.resolve("${specifier}")`], app);
+    check(
+      `exports resolve ${specifier}`,
+      resolved.status === 0 && resolved.stdout.trim().endsWith(subpath),
+      resolved.stdout.trim() || resolved.stderr.trim(),
+    );
+  }
   // Unused and rule-less directives are removed in the adoption change, not baselined.
   rmSync(path.join(app, "studio/src/Unused.ts"));
   rmSync(path.join(app, "studio/src/RuleLess.ts"));

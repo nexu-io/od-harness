@@ -11,17 +11,18 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { checkoutCommit, linkNodeModules } from "./checkout.ts";
-import { showFile } from "./git.ts";
+import { EnvironmentError, showFile } from "./git.ts";
 
 interface Override {
   files: unknown;
   rules: Record<string, unknown>;
 }
 
-/** The rule settings of one configuration: top-level rules and overrides. */
+/** The rule settings of one configuration and whether type-aware rules can run. */
 interface RuleView {
   rules: Record<string, unknown>;
   overrides: Override[];
+  typeAware: boolean;
 }
 
 export interface RuleChanges {
@@ -39,13 +40,14 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 function toView(config: unknown): RuleView {
-  const { rules, overrides } = record(config);
+  const { rules, overrides, options } = record(config);
   return {
     rules: record(rules),
     overrides: (Array.isArray(overrides) ? overrides : []).map((o) => ({
       files: record(o).files ?? null,
       rules: record(record(o).rules),
     })),
+    typeAware: record(options).typeAware === true,
   };
 }
 
@@ -74,22 +76,47 @@ function oxlintBin(cwd: string): string | null {
   return null;
 }
 
-/** The effective configuration of `file` (absolute), or why Oxlint could not print it. */
-function printConfig(bin: string, file: string): RuleView | string {
-  const result = spawnSync(process.execPath, [bin, "-c", file, "--print-config"], {
-    cwd: path.dirname(file),
+function oxlintJson(
+  bin: string,
+  cwd: string,
+  args: string[],
+): { value: unknown } | { error: string } {
+  const result = spawnSync(process.execPath, [bin, ...args], {
+    cwd,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
   if (result.error || result.status !== 0) {
     const said = `${result.stderr ?? ""}${result.stdout ?? ""}`.replace(/\s+/g, " ").trim();
-    return said.slice(0, 300) || String(result.error ?? `exit ${result.status}`);
+    return { error: said.slice(0, 300) || String(result.error ?? `exit ${result.status}`) };
   }
   try {
-    return toView(JSON.parse(result.stdout));
+    return { value: JSON.parse(result.stdout) };
   } catch (error) {
-    return `unreadable output (${String(error)})`;
+    return { error: `unreadable output (${String(error)})` };
   }
+}
+
+/** The effective configuration of `file` (absolute), or why Oxlint could not print it. */
+function printConfig(bin: string, file: string): RuleView | string {
+  const result = oxlintJson(bin, path.dirname(file), ["-c", file, "--print-config"]);
+  return "error" in result ? result.error : toView(result.value);
+}
+
+function readTypeAwareRules(bin: string, cwd: string): Set<string> {
+  const command = "oxlint --rules --format json";
+  const result = oxlintJson(bin, cwd, ["--rules", "--format", "json"]);
+  if ("error" in result) throw new EnvironmentError(`${command} failed: ${result.error}`);
+  if (!Array.isArray(result.value)) throw new EnvironmentError(`${command} did not return a list`);
+  return new Set(
+    result.value.map(record).flatMap(({ scope, value, type_aware }) => {
+      if (type_aware !== true) return [];
+      if (typeof scope !== "string" || typeof value !== "string") {
+        throw new EnvironmentError(`${command} returned a type-aware rule without a name`);
+      }
+      return [`${scope}/${value}`];
+    }),
+  );
 }
 
 function parseRaw(text: string | null): RuleView {
@@ -143,17 +170,26 @@ export function ruleChanges(cwd: string, commit: string, lintConfig: string): Ru
     }
   }
   let how = "the effective configurations (oxlint --print-config)";
+  let typeAwareRules: Set<string> | undefined;
   if (typeof head === "string" || typeof base === "string") {
     const why = typeof head === "string" ? `this change: ${head}` : `the base: ${String(base)}`;
     how = `the rules written in ${lintConfig}, because Oxlint could not print the effective configuration of ${why}`;
     head = parseRaw(existsSync(headFile) ? readFileSync(headFile, "utf8") : null);
     base = parseRaw(baseText);
+  } else if (bin !== null && (!head.typeAware || !base.typeAware)) {
+    // Oxlint prints severity settings even for type-aware rules that cannot run.
+    typeAwareRules = readTypeAwareRules(bin, cwd);
   }
   const [after, before] = [head, base];
   return {
-    turnsOn: (rule) =>
-      (isOn(after.rules[rule]) || after.overrides.some((o) => isOn(o.rules[rule]))) &&
-      settingsOf(after, rule) !== settingsOf(before, rule),
+    turnsOn: (rule) => {
+      const needsTypes = typeAwareRules?.has(rule) === true;
+      if (needsTypes && !after.typeAware) return false;
+      return (
+        (isOn(after.rules[rule]) || after.overrides.some((o) => isOn(o.rules[rule]))) &&
+        ((needsTypes && !before.typeAware) || settingsOf(after, rule) !== settingsOf(before, rule))
+      );
+    },
     how,
   };
 }

@@ -37,6 +37,7 @@ Survey (65 hand-picked active repositories, 2026-12-03): 20 use Oxlint as their 
 4. **No bypass**: `@eslint-community/eslint-plugin-eslint-comments` is loaded as a JS plugin to reject `eslint-disable` and `oxlint-disable` comments for `od/*` and `rules-of-hooks`; unused disable directives are reported.
 5. **No Biome; ESLint is the fallback only.** CI never runs two linters.
 6. Type-aware rules (for example floating promises) stay off. Oxlint's type-aware mode depends on TypeScript 7; revisit once the repositories are on TypeScript 7.
+   [ADR 0004](0004-type-aware-rules.md) supersedes the deferral with an opt-in preset.
 
 ## Consequences
 
