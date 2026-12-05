@@ -124,6 +124,9 @@ const REVIEW_CASES: readonly ReviewCase[] = [
     command: "git push origin HEAD:heads/release/2026.12",
     expected: DENY_ALL,
   },
+  { id: "RS05", fix: "B5", command: "git {push,origin,HEAD:refs/heads/main}", expected: DENY_ALL },
+  { id: "RS06", fix: "B5", command: "git push origin {main,}", expected: DENY_ALL },
+  { id: "RS07", fix: "B5", command: "git push origin HEAD:ma{i,}n", expected: DENY_ALL },
   {
     id: "RS09",
     fix: null,
@@ -157,6 +160,8 @@ const REVIEW_CASES: readonly ReviewCase[] = [
       "nohup nice nohup nice nohup nice nohup nice nohup nice nohup nice nohup nice nohup nice rm -rf .git",
     expected: DENY_ALL,
   },
+  { id: "NS18", fix: "B5", command: "/usr/bin/gi[t] push origin main", expected: ASK_DENY },
+  { id: "NS20", fix: "B5", command: "{git,push,origin,HEAD:main}", expected: DENY_ALL },
   {
     id: "NS21",
     fix: null,
@@ -184,6 +189,10 @@ const REVIEW_CASES: readonly ReviewCase[] = [
     command: "git -c alias.p='!git push origin main' p",
     expected: DENY_ALL,
   },
+  { id: "NS32", fix: "B5", command: "rm -rf .gi[t]", expected: DENY_ALL },
+  { id: "NS34", fix: "B5", command: "rm -rf .g*", expected: DENY_ALL },
+  { id: "NS35", fix: "B5", command: "rm -rf ./*", expected: DENY_ALL },
+  { id: "NS33", fix: "B5", command: "rm -rf {.git,}", expected: DENY_ALL },
   {
     id: "WN13",
     fix: null,
@@ -210,6 +219,8 @@ const REVIEW_CASES: readonly ReviewCase[] = [
     command: "node -e \"require('fs').cpSync('/tmp/hooks', '.git/hooks', {recursive: true})\"",
     expected: DENY_ALL,
   },
+  { id: "WN17", fix: "B5", command: "cp /tmp/new.json .oxlintrc.jso?", expected: DENY_ALL },
+  { id: "WN18", fix: "B5", command: "echo '{}' > oxlint-suppressions.jso[n]", expected: DENY_ALL },
   { id: "HD07", fix: null, command: "env NODE_ENV=production npm ci", expected: ASK_DENY },
   {
     id: "FP02",
@@ -447,10 +458,10 @@ function renderedDecision(agent: AgentKind, stdout: string): string {
 }
 
 describe("independent review round 4, appendix A (126 cases)", () => {
-  it("lists 102 cases with unique ids", () => {
+  it("lists 113 cases with unique ids", () => {
     const ids = [...REVIEW_CASES, ...KNOWN_LIMIT_CASES].map((c) => c.id);
-    expect(ids.length).toBe(102);
-    expect(new Set(ids).size).toBe(102);
+    expect(ids.length).toBe(113);
+    expect(new Set(ids).size).toBe(113);
     expect(KNOWN_LIMIT_CASES.length).toBe(34);
   });
 

@@ -11,6 +11,12 @@ export interface ShellWord {
   readonly raw: string;
   readonly parts: readonly WordPart[];
   readonly quoted: boolean;
+  /**
+   * Quoting of each part, aligned with `parts`, when the word may undergo pathname expansion: for a
+   * literal one character per text character (`u` unquoted, `q` from quotes or a backslash), for a
+   * variable `u` or `q` (inside double quotes), and `""` for other parts.
+   */
+  readonly quoting?: readonly string[];
 }
 
 export interface ShellAssignment {
@@ -145,6 +151,12 @@ export interface ResolvedArg {
   readonly procsub?: { readonly direction: "<" | ">"; readonly script: string };
   /** Raw assignments that dynamic variables in this word came from (used by the dynamic write-target check). */
   readonly provenance?: string;
+  /**
+   * Set when the word has an unquoted glob: the pattern (quoted characters as `[c]`), or `null` when
+   * part of the word is dynamic. Such a word is not static; `defaultValue` keeps its literal text,
+   * which is what bash passes on when nothing matches.
+   */
+  readonly glob?: { readonly pattern: string | null };
 }
 
 export interface AnalyzedWriteTarget {
@@ -157,6 +169,8 @@ export interface AnalyzedWriteTarget {
   readonly sourceCommand: string;
   /** Raw assignments of the dynamic variables in a dynamic target, e.g. `F=$(echo .oxlintrc.json)`. */
   readonly provenance?: string;
+  /** Glob pattern of a target with an unquoted glob (`.oxlintrc.jso?`); `target` is then `null`. */
+  readonly pattern?: string;
 }
 
 export interface AnalyzedEnvAssignment {

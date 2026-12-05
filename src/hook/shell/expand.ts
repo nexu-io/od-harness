@@ -1,5 +1,4 @@
 // AST walker: constant propagation, `cd` tracking, recursive unwrapping, and analysis (Plan 2.1.6).
-import { joinPaths } from "../paths.ts";
 import {
   bindPositional,
   cloneState,
@@ -19,6 +18,9 @@ import {
   inlineCodeExecs,
   interpreterReadsProgramFromStdin,
 } from "./inline-code.ts";
+import { MAX_BRACE_WORDS, braceExpandWord } from "./braces.ts";
+import { type BuiltinContext, updateStateForBuiltin } from "./builtins.ts";
+import { createGlobCollector, hasGlobSyntax } from "./globs.ts";
 import { scanEmbeddedCmdSubs } from "./lex-helpers.ts";
 import { readPackageScriptBodies } from "./package-scripts.ts";
 import { parseShell } from "./parser.ts";
@@ -128,6 +130,12 @@ export function analyzeShellCommand(
     }
   }
 
+  const builtins: BuiltinContext = {
+    envAssignments,
+    opaqueSegments,
+    walkAlias: (body, state, raw) => walkNested(body, state, raw),
+  };
+
   function resolveWord(word: ShellWord, state: ShellState): ResolvedArg {
     let text = "";
     let isStatic = true;
@@ -147,55 +155,102 @@ export function analyzeShellCommand(
       defaultText = defaultText === null || fallback === null ? null : defaultText + fallback;
     };
 
-    for (const part of word.parts) {
+    const glob = word.quoting ? createGlobCollector() : null;
+    word.parts.forEach((part, k) => {
+      const quoting = word.quoting?.[k] ?? "q";
       if (part.kind === "literal") {
         pushText(part.text);
+        glob?.add(part.text, quoting);
       } else if (part.kind === "var") {
         const bound = state.vars.get(part.name);
         if (bound !== undefined && bound !== null) {
           pushText(bound);
+          glob?.add(bound, quoting);
         } else {
           pushDynamic(null);
+          glob?.dynamic();
           const source = state.varSources.get(part.name);
           if (source) sources.push(source);
         }
       } else if (part.kind === "cmdsub") {
         pushDynamic(null);
+        glob?.dynamic();
         walkNested(part.script, state, part.raw);
       } else if (part.kind === "procsub") {
         pushDynamic(null);
+        glob?.dynamic();
         walkNested(part.script, state, `${part.direction}(${part.script})`);
       } else {
         const param = parseParamDefault(part.raw);
         const bound = param ? state.vars.get(param.name) : undefined;
         if (param && bound !== undefined && bound !== null) {
-          pushText(param.colon && bound === "" ? param.word : bound);
+          const value = param.colon && bound === "" ? param.word : bound;
+          pushText(value);
+          glob?.add(value, quoting);
         } else {
           pushDynamic(param ? param.word : null);
+          glob?.dynamic();
           const source = param ? state.varSources.get(param.name) : undefined;
           if (source) sources.push(source);
         }
       }
-    }
+    });
+    // An unquoted glob makes the word non-static; its literal text is the no-match fallback.
+    const globbed = glob?.finish() ?? null;
+    const literal = isStatic && globbed !== null ? text : defaultText;
+    isStatic = isStatic && globbed === null;
 
     const only = word.parts.length === 1 ? word.parts[0] : undefined;
     return {
       value: isStatic ? text : null,
       raw: word.raw,
       isStatic,
-      ...(isStatic ? {} : { segments }),
-      ...(!isStatic && defaultText !== null ? { defaultValue: defaultText } : {}),
+      ...(isStatic
+        ? {}
+        : { segments: globbed !== null && literal === text ? globbed.segments : segments }),
+      ...(!isStatic && literal !== null ? { defaultValue: literal } : {}),
       ...(only?.kind === "procsub"
         ? { procsub: { direction: only.direction, script: only.script } }
         : {}),
       ...(sources.length > 0 ? { provenance: sources.join("\n") } : {}),
+      ...(globbed !== null ? { glob: { pattern: globbed.pattern } } : {}),
     };
   }
 
-  /** Resolve command words, splitting unquoted static expansions and `$@` the way the shell does. */
-  function resolveWords(words: readonly ShellWord[], state: ShellState): ResolvedArg[] {
+  /**
+   * Brace-expand a word. Past the limit it stays one word with `*` for each brace expression, and
+   * the command also goes through the keyword fallback.
+   */
+  function braceWords(word: ShellWord, rawContext: string): readonly ShellWord[] {
+    const braced = braceExpandWord(word);
+    if (braced.overflow) {
+      for (const w of braced.words) overflowWords.add(w);
+      opaqueSegments.push({
+        raw: rawContext,
+        reason: `brace expansion beyond ${MAX_BRACE_WORDS} words`,
+      });
+    }
+    return braced.words;
+  }
+  /** Words standing for a brace expansion past the limit: their `*` is not literal text. */
+  const overflowWords = new WeakSet<ShellWord>();
+  function withoutOverflowLiteral(word: ShellWord, r: ResolvedArg): ResolvedArg {
+    if (!overflowWords.has(word) || r.defaultValue === undefined) return r;
+    const { defaultValue: _literal, ...rest } = r;
+    return rest;
+  }
+
+  /**
+   * Resolve command words: brace expansion, then splitting unquoted static expansions and `$@` the
+   * way the shell does.
+   */
+  function resolveWords(
+    words: readonly ShellWord[],
+    state: ShellState,
+    rawContext: string,
+  ): ResolvedArg[] {
     const out: ResolvedArg[] = [];
-    for (const w of words) {
+    for (const w of words.flatMap((word) => braceWords(word, rawContext))) {
       const only = w.parts.length === 1 ? w.parts[0] : undefined;
       if (only?.kind === "var" && (only.name === "@" || only.name === "*") && state.positional) {
         for (const p of state.positional) {
@@ -211,18 +266,28 @@ export function analyzeShellCommand(
         }
         continue;
       }
-      const r = resolveWord(w, state);
+      const r = withoutOverflowLiteral(w, resolveWord(w, state));
+      const text = r.value ?? (r.glob?.pattern != null ? (r.defaultValue ?? null) : null);
       const splits =
-        !w.quoted &&
-        r.value !== null &&
-        w.parts.some((p) => p.kind === "var") &&
-        /\s/.test(r.value);
-      if (!splits || r.value === null) {
+        !w.quoted && text !== null && w.parts.some((p) => p.kind === "var") && /\s/.test(text);
+      if (!splits || text === null) {
         out.push(r);
         continue;
       }
-      for (const piece of r.value.split(/\s+/)) {
-        if (piece !== "") out.push({ value: piece, raw: piece, isStatic: true });
+      for (const piece of text.split(/\s+/)) {
+        if (piece === "") continue;
+        out.push(
+          hasGlobSyntax(piece)
+            ? {
+                value: null,
+                raw: piece,
+                isStatic: false,
+                segments: [null],
+                defaultValue: piece,
+                glob: { pattern: piece },
+              }
+            : { value: piece, raw: piece, isStatic: true },
+        );
       }
     }
     return out;
@@ -236,15 +301,22 @@ export function analyzeShellCommand(
     for (const redir of redirects) {
       const target = resolveWord(redir.target, state);
       if (isWriteRedirect(redir, target.value)) {
-        writeTargets.push({
-          kind: "redirect",
-          target: target.isStatic ? target.value : null,
-          raw: redir.target.raw,
-          cwd: state.cwd,
-          cwdUnknown: state.cwdUnknown,
-          sourceCommand: rawCommand,
-          ...(target.provenance ? { provenance: target.provenance } : {}),
-        });
+        // bash and zsh brace-expand and glob a redirect target (zsh writes to every word).
+        const words = braceWords(redir.target, rawCommand);
+        for (const t of words[0] === redir.target
+          ? [target]
+          : words.map((w) => resolveWord(w, state))) {
+          writeTargets.push({
+            kind: "redirect",
+            target: t.isStatic ? t.value : null,
+            raw: t.raw,
+            cwd: state.cwd,
+            cwdUnknown: state.cwdUnknown,
+            sourceCommand: rawCommand,
+            ...(t.provenance ? { provenance: t.provenance } : {}),
+            ...(t.glob?.pattern != null ? { pattern: t.glob.pattern } : {}),
+          });
+        }
       }
       // POSIX: unquoted here-doc bodies expand `$(...)` and backticks even for non-shell commands.
       if (
@@ -349,111 +421,6 @@ export function analyzeShellCommand(
     for (const s of extractInlineCommandStrings(code)) walkNested(s, state, code);
   }
 
-  function updateStateForBuiltin(
-    cmdName: string,
-    cmdArgs: readonly ResolvedArg[],
-    state: ShellState,
-    rawCommand: string,
-  ): boolean {
-    if (cmdName === "cd" || cmdName === "pushd") {
-      const target = cmdArgs.find((a) => a.value !== "--" && a.value !== "-L" && a.value !== "-P");
-      if (!target) {
-        state.cwdUnknown = true;
-      } else if (target.isStatic && target.value !== null && target.value !== "-") {
-        if (!state.cwdUnknown || target.value.startsWith("/")) {
-          state.cwd = joinPaths(state.cwd, target.value);
-          state.cwdUnknown = false;
-        }
-      } else {
-        state.cwdUnknown = true;
-      }
-      return true;
-    }
-
-    if (cmdName === "set") {
-      for (const a of cmdArgs) {
-        if (a.value === "-a" || a.value === "allexport") state.exportAll = true;
-        if (a.value === "+a") state.exportAll = false;
-      }
-      // `set -- a b c` (or `set a b c`) replaces the positional parameters `"$@"`.
-      const dashDash = cmdArgs.findIndex((a) => a.value === "--");
-      const first = cmdArgs[0]?.value;
-      const params =
-        dashDash !== -1
-          ? cmdArgs.slice(dashDash + 1)
-          : first !== undefined && first !== null && !/^[-+]/.test(first)
-            ? cmdArgs
-            : null;
-      if (params !== null) {
-        const zero = state.vars.get("0");
-        bindPositional(state, [
-          { value: zero ?? null, raw: "$0", isStatic: zero != null },
-          ...params,
-        ]);
-        if (zero === undefined) state.vars.delete("0");
-      }
-      return true;
-    }
-
-    if (cmdName === "read") {
-      for (const a of cmdArgs) {
-        if (a.value === null || a.value.startsWith("-")) continue;
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(a.value)) continue;
-        state.vars.set(a.value, null);
-        state.varSources.set(a.value, rawCommand);
-      }
-      return false;
-    }
-
-    if (cmdName === "export" || cmdName === "declare" || cmdName === "typeset") {
-      const isExportBuiltin =
-        cmdName === "export" ||
-        cmdArgs.some((a) => a.value !== null && /^-[a-zA-Z]*x/.test(a.value));
-      const source = cmdName === "export" ? "export" : "declare";
-      for (const a of cmdArgs) {
-        if (a.value?.startsWith("-")) continue;
-        const text = a.value ?? a.raw;
-        const eq = text.indexOf("=");
-        if (eq > 0) {
-          const name = text.slice(0, eq);
-          const val = a.isStatic && a.value !== null ? a.value.slice(eq + 1) : null;
-          state.vars.set(name, val);
-          if (val === null) state.varSources.set(name, a.raw);
-          else state.varSources.delete(name);
-          if (isExportBuiltin) envAssignments.push({ name, value: val, raw: a.raw, source });
-        } else if (isExportBuiltin && /^[A-Za-z_][A-Za-z0-9_]*$/.test(text)) {
-          envAssignments.push({
-            name: text,
-            value: state.vars.get(text) ?? null,
-            raw: a.raw,
-            source,
-          });
-        }
-      }
-      return true;
-    }
-
-    if (cmdName === "alias") {
-      for (const a of cmdArgs) {
-        if (a.value?.startsWith("-")) continue;
-        if (a.isStatic && a.value !== null) {
-          const eq = a.value.indexOf("=");
-          if (eq > 0) {
-            const aliasName = a.value.slice(0, eq);
-            const aliasVal = a.value.slice(eq + 1);
-            state.aliases.set(aliasName, aliasVal);
-            // Conservatively inspect the alias body right away (Plan 2.1.6)
-            walkNested(aliasVal, state, rawCommand);
-          }
-        } else {
-          opaqueSegments.push({ raw: rawCommand, reason: "dynamic alias definition" });
-        }
-      }
-      return true;
-    }
-    return false;
-  }
-
   function analyzeResolvedInvocation(
     resolvedArgs: readonly ResolvedArg[],
     state: ShellState,
@@ -540,7 +507,7 @@ export function analyzeShellCommand(
     const cmdName = unwrapped.cmdName;
     const cmdArgs = unwrapped.args;
 
-    if (updateStateForBuiltin(cmdName, cmdArgs, state, rawCommand)) return;
+    if (updateStateForBuiltin(builtins, cmdName, cmdArgs, state, rawCommand)) return;
 
     walkPackageScripts(cmdName, cmdArgs, state, cwd, rawCommand);
 
@@ -667,7 +634,7 @@ export function analyzeShellCommand(
     walkRedirects(node.redirects, state, node.raw);
 
     if (node.words.length === 0) return;
-    const resolvedArgs = resolveWords(node.words, state);
+    const resolvedArgs = resolveWords(node.words, state, node.raw);
     analyzeResolvedInvocation(resolvedArgs, state, prefixAssignments, node.redirects, node.raw);
   }
 
@@ -714,7 +681,7 @@ export function analyzeShellCommand(
         return;
 
       case "for": {
-        const items = resolveWords(node.items, state);
+        const items = resolveWords(node.items, state, `for ${node.variable} in ...`);
         const body = cloneState(state);
         const single = items.length === 1 ? items[0] : undefined;
         if (single?.isStatic && single.value !== null) {

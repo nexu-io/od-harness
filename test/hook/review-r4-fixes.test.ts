@@ -4,6 +4,7 @@
 // - B2: wrapper option spellings, bogus command names after a wrapper, gc --prune
 // - B3: any number of wrapper layers
 // - B4: `heads/` and `tags/` refspec shorthands
+// - B5: brace expansion and pathname globs
 import { describe, expect, it } from "vitest";
 import {
   ALL_AGENTS,
@@ -253,6 +254,51 @@ const FIX_FIXTURES: readonly FixFixture[] = [
     command: "git push origin HEAD:refs/heads/tags-cleanup",
     expected: ALLOW_ALL,
   },
+  { id: "b5-01", fix: "B5", command: "rm -rf dist/*", expected: ALLOW_ALL },
+  { id: "b5-02", fix: "B5", command: "cp src/*.ts /tmp/x/", expected: ALLOW_ALL },
+  { id: "b5-03", fix: "B5", command: "echo {a,b}", expected: ALLOW_ALL },
+  { id: "b5-04", fix: "B5", command: "ls *.md", expected: ALLOW_ALL },
+  { id: "b5-05", fix: "B5", command: "rm -rf {dist,build}", expected: ALLOW_ALL },
+  { id: "b5-06", fix: "B5", command: "mkdir -p src/{a,b}/__tests__", expected: ALLOW_ALL },
+  { id: "b5-07", fix: "B5", command: "git push origin feature/{a,b}", expected: ALLOW_ALL },
+  { id: "b5-08", fix: "B5", command: "touch file{1..100}.txt", expected: ALLOW_ALL },
+  { id: "b5-09", fix: "B5", command: "find . -name '*.orig' -delete", expected: ALLOW_ALL },
+  { id: "b5-10", fix: "B5", command: "git log --format='%h {x,y}' -n 1", expected: ALLOW_ALL },
+  { id: "b5-11", fix: "B5", command: "find . -name x -exec echo {} ;", expected: ALLOW_ALL },
+  { id: "b5-12", fix: "B5", command: "[ -f package.json ] && echo yes", expected: ALLOW_ALL },
+  { id: "b5-13", fix: "B5", command: "git rev-parse @{u}", expected: ALLOW_ALL },
+  { id: "b5-14", fix: "B5", command: "rm -rf .git{,}", expected: DENY_ALL },
+  { id: "b5-15", fix: "B5", command: "rm -rf *", expected: DENY_ALL },
+  { id: "b5-16", fix: "B5", command: "rm -rf ./.[g]it", expected: DENY_ALL },
+  { id: "b5-17", fix: "B5", command: "echo x > .github/workflows/*.yml", expected: DENY_ALL },
+  { id: "b5-18", fix: "B5", command: "tee .oxlintrc.{json,bak} < /tmp/x", expected: DENY_ALL },
+  {
+    id: "b5-19",
+    fix: "B5",
+    command: "rm -rf {a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}/x .gi{t,}",
+    expected: DENY_ALL,
+  },
+  {
+    id: "b5-20",
+    fix: "B5",
+    command: "mv node_modules/@opendesignai/harnes? /tmp/",
+    expected: DENY_ALL,
+  },
+  {
+    id: "b5-21",
+    fix: "B5",
+    command: "git push origin 'refs/heads/*:refs/heads/*'",
+    expected: DENY_ALL,
+  },
+  {
+    id: "b5-22",
+    fix: "B5",
+    command: "git push origin refs/heads/*:refs/heads/*",
+    expected: DENY_ALL,
+  },
+  { id: "b5-23", fix: "B5", command: "rm -rf node_modul?s", expected: ASK_DENY },
+  { id: "b5-24", fix: "B5", command: "/usr/bin/g?t push origin main", expected: ASK_DENY },
+  { id: "b5-25", fix: "B5", command: "git push origin {1..100}", expected: ASK_DENY },
 ];
 
 describe("independent review round 4, section 7 fixtures", () => {

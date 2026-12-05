@@ -1,8 +1,11 @@
 // Baseline/harness commands, destructive `rm`, bulk writes, and write-target rules (Plan 2.1.2 rows 14, 15, 16, 20, 23).
+import { classifyProtectedGlob, globMeetsPattern } from "../path-globs.ts";
 import {
   classifyProtectedPath,
   findProtectedLiteralMention,
+  isAbsolutePath,
   isCaseInsensitivePlatform,
+  normalizePath,
   resolveRepoRelative,
 } from "../paths.ts";
 import { inlineCodeWrites } from "../shell/inline-code.ts";
@@ -65,6 +68,82 @@ export function evaluateOxlintOrHarnessCommand(
   }
 }
 
+/**
+ * Repository-relative pattern of a glob target, or `null` outside the repository. Under an unknown
+ * working directory a relative glob is read from the repository root.
+ */
+function repoRelativeGlob(
+  pattern: string,
+  cwd: string,
+  cwdUnknown: boolean,
+  ctx: HookEvalContext,
+  caseInsensitive: boolean,
+): string | null {
+  const rel =
+    cwdUnknown && !isAbsolutePath(pattern)
+      ? normalizePath(pattern)
+      : resolveRepoRelative(pattern, cwd, ctx.repoRoot, caseInsensitive).relPath;
+  return rel === null || rel === "." || rel.startsWith("..") ? null : rel;
+}
+
+/**
+ * True when a glob can name a `node_modules` directory or its pnpm store, or all of a `node_modules`
+ * (`node_modules/*`). A bare `*` as the last segment only counts when its parent is `node_modules`
+ * or it sits at the root: `packages/*` and `dist/*` do not remove the root `node_modules`.
+ */
+function globNamesNodeModules(rel: string, ci: boolean): boolean {
+  const slash = rel.lastIndexOf("/");
+  const last = rel.slice(slash + 1);
+  const parent = slash === -1 ? "" : rel.slice(0, slash);
+  if (/^[*?]+$/.test(last)) {
+    return parent === ""
+      ? globMeetsPattern(rel, "node_modules", ci)
+      : globMeetsPattern(parent, "**/node_modules", ci);
+  }
+  return ["**/node_modules", "**/node_modules/.pnpm"].some((dir) => globMeetsPattern(rel, dir, ci));
+}
+
+/** Rows 15 and 23 for a recursive `rm` or a `mv` source with a glob (`rm -rf ./*`, `node_modul?s`). */
+function evaluateGlobRemoval(
+  arg: ResolvedArg,
+  cmd: AnalyzedCommand,
+  ctx: HookEvalContext,
+  verdicts: RuleVerdict[],
+): void {
+  const ci = isCaseInsensitivePlatform(ctx.platform);
+  const pattern = arg.glob?.pattern;
+  if (pattern === null || pattern === undefined) return;
+  const rel = repoRelativeGlob(pattern, cmd.cwd, cmd.cwdUnknown, ctx, ci);
+  if (rel === null) return;
+  if (cmd.name === "rm" && !rel.includes("/") && /^[*?.]*\*[*?.]*$/.test(rel)) {
+    verdicts.push(
+      makeVerdict(
+        "local-destructive",
+        ctx,
+        `\`rm -r ${arg.raw}\` removes every entry of the repository root.`,
+      ),
+    );
+  }
+  if (cmd.name === "rm" && globMeetsPattern(rel, ".git", ci)) {
+    verdicts.push(
+      makeVerdict(
+        "local-destructive",
+        ctx,
+        `\`rm -r ${arg.raw}\` can remove \`.git\` and its history.`,
+      ),
+    );
+  }
+  if (globNamesNodeModules(rel, ci)) {
+    verdicts.push(
+      makeVerdict(
+        "disable-harness-rm-node-modules",
+        ctx,
+        `'${cmd.name} ${arg.raw}' can remove \`node_modules\`, which removes the installed \`@opendesignai/harness\` package and disables hooks.`,
+      ),
+    );
+  }
+}
+
 export function evaluateRmAndBulkWriteCommands(
   cmd: AnalyzedCommand,
   ctx: HookEvalContext,
@@ -92,6 +171,7 @@ export function evaluateRmAndBulkWriteCommands(
 
     if (recursive) {
       for (const t of targets) {
+        if (t.glob) evaluateGlobRemoval(t, cmd, ctx, verdicts);
         if (!t.isStatic || t.value === null) continue;
         const resolved = resolveRepoRelative(t.value, cmd.cwd, ctx.repoRoot, caseInsensitive);
         const rel = resolved.relPath;
@@ -177,6 +257,7 @@ export function evaluateRmAndBulkWriteCommands(
     }
     const sources = hasTargetDir ? positionals : positionals.slice(0, -1);
     for (const s of sources) {
+      if (s.glob) evaluateGlobRemoval(s, cmd, ctx, verdicts);
       if (!s.isStatic || s.value === null) continue;
       const resolved = resolveRepoRelative(s.value, cmd.cwd, ctx.repoRoot, caseInsensitive);
       const rel = resolved.relPath;
@@ -301,6 +382,28 @@ export function evaluateWriteTargets(
         );
       }
       continue;
+    }
+
+    if (wt.target === null && wt.pattern !== undefined) {
+      // Glob target: deny when some protected path matches the pattern.
+      const rel = repoRelativeGlob(wt.pattern, wt.cwd, wt.cwdUnknown, ctx, caseInsensitive);
+      const cls =
+        rel === null
+          ? null
+          : classifyProtectedGlob(rel, ctx.config, {
+              caseInsensitive,
+              ...(wt.recursiveRemovalOrMove ? { recursiveRemovalOrMove: true } : {}),
+            });
+      if (cls !== null && cls.kind !== "none") {
+        verdicts.push(
+          makeVerdict(
+            "shell-write-protected",
+            ctx,
+            `Shell write target '${wt.raw}' can expand to ${cls.kind}-class protected path '${cls.pattern ?? ""}' and is denied. Name the files explicitly.`,
+          ),
+        );
+        continue;
+      }
     }
 
     if (wt.target === null) {

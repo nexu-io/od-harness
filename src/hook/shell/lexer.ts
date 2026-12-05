@@ -43,14 +43,42 @@ function isIdentPart(ch: string): boolean {
   return isIdentStart(ch) || isAsciiDigit(ch);
 }
 
-function appendLiteral(parts: WordPart[], text: string): void {
+/** Quoting of literal and variable parts while a word is lexed (see `ShellWord.quoting`). */
+const partQuoting = new WeakMap<WordPart, string>();
+
+function appendLiteral(parts: WordPart[], text: string, quoted = false): void {
   if (text === "") return;
+  const mask = (quoted ? "q" : "u").repeat(text.length);
   const last = parts[parts.length - 1];
   if (last && last.kind === "literal") {
-    parts[parts.length - 1] = { kind: "literal", text: last.text + text };
+    const merged: WordPart = { kind: "literal", text: last.text + text };
+    partQuoting.set(merged, (partQuoting.get(last) ?? "u".repeat(last.text.length)) + mask);
+    parts[parts.length - 1] = merged;
   } else {
-    parts.push({ kind: "literal", text });
+    const part: WordPart = { kind: "literal", text };
+    partQuoting.set(part, mask);
+    parts.push(part);
   }
+}
+
+function varPart(name: string, quoted: boolean): WordPart {
+  const part: WordPart = { kind: "var", name };
+  partQuoting.set(part, quoted ? "q" : "u");
+  return part;
+}
+
+/** True when an unquoted glob character or an unquoted variable can trigger pathname expansion. */
+function mayGlob(parts: readonly WordPart[]): boolean {
+  return parts.some((p) => {
+    const mask = partQuoting.get(p);
+    if (mask === undefined) return false;
+    if (p.kind === "var") return mask === "u";
+    if (p.kind !== "literal") return false;
+    for (let i = 0; i < p.text.length; i++) {
+      if (mask[i] === "u" && "*?[".includes(p.text[i] ?? "")) return true;
+    }
+    return false;
+  });
 }
 
 export function lexShell(rawInput: string): LexResult {
@@ -226,7 +254,7 @@ export function lexShell(rawInput: string): LexResult {
         const c = input[pos] ?? "";
         if (c === "'") {
           pos++;
-          appendLiteral(parts, decoded);
+          appendLiteral(parts, decoded, true);
           return;
         }
         if (c === "\\" && pos + 1 < len) {
@@ -239,7 +267,7 @@ export function lexShell(rawInput: string): LexResult {
         pos++;
       }
       markOpaque("unterminated ANSI-C quote");
-      appendLiteral(parts, decoded);
+      appendLiteral(parts, decoded, true);
       return;
     }
 
@@ -293,7 +321,7 @@ export function lexShell(rawInput: string): LexResult {
       }
       const raw = input.slice(start, sub.next);
       if (/^(?:[A-Za-z_][A-Za-z0-9_]*|\d+|[@*])$/.test(sub.content)) {
-        parts.push({ kind: "var", name: sub.content });
+        parts.push(varPart(sub.content, inDoubleQuotes));
       } else {
         collectNestedCmdSubs(sub.content, parts, inDoubleQuotes);
         parts.push({ kind: "dynamic", raw });
@@ -307,14 +335,14 @@ export function lexShell(rawInput: string): LexResult {
       let end = pos + 2;
       while (end < len && isIdentPart(input[end] ?? "")) end++;
       const name = input.slice(pos + 1, end);
-      parts.push({ kind: "var", name });
+      parts.push(varPart(name, inDoubleQuotes));
       pos = end;
       return;
     }
 
     // Positional parameters $0-$9, $@ and $*: variables the analyzer may bind (`sh -c '...' a b`)
     if (isAsciiDigit(next) || next === "@" || next === "*") {
-      parts.push({ kind: "var", name: next });
+      parts.push(varPart(next, inDoubleQuotes));
       pos += 2;
       return;
     }
@@ -327,7 +355,7 @@ export function lexShell(rawInput: string): LexResult {
     }
 
     // Literal `$`
-    appendLiteral(parts, "$");
+    appendLiteral(parts, "$", inDoubleQuotes);
     pos++;
   }
 
@@ -376,11 +404,11 @@ export function lexShell(rawInput: string): LexResult {
           continue;
         }
         if (nx === '"' || nx === "\\" || nx === "$" || nx === "`") {
-          appendLiteral(parts, nx);
+          appendLiteral(parts, nx, true);
           pos += 2;
           continue;
         }
-        appendLiteral(parts, `\\${nx}`);
+        appendLiteral(parts, `\\${nx}`, true);
         pos += 2;
         continue;
       }
@@ -392,7 +420,7 @@ export function lexShell(rawInput: string): LexResult {
         readBacktick(parts, true);
         continue;
       }
-      appendLiteral(parts, c);
+      appendLiteral(parts, c, true);
       pos++;
     }
     markOpaque("unterminated double quote");
@@ -403,14 +431,14 @@ export function lexShell(rawInput: string): LexResult {
     const start = pos;
     while (pos < len) {
       if (input[pos] === "'") {
-        appendLiteral(parts, input.slice(start, pos));
+        appendLiteral(parts, input.slice(start, pos), true);
         pos++;
         return;
       }
       pos++;
     }
     markOpaque("unterminated single quote");
-    appendLiteral(parts, input.slice(start));
+    appendLiteral(parts, input.slice(start), true);
   }
 
   function readWord(): ShellWord {
@@ -465,7 +493,7 @@ export function lexShell(rawInput: string): LexResult {
       }
       if (c === "\\" && pos + 1 < len) {
         quoted = true;
-        appendLiteral(parts, input[pos + 1] ?? "");
+        appendLiteral(parts, input[pos + 1] ?? "", true);
         pos += 2;
         continue;
       }
@@ -483,7 +511,8 @@ export function lexShell(rawInput: string): LexResult {
     }
 
     const raw = input.slice(start, pos);
-    return { raw, parts, quoted };
+    if (!mayGlob(parts)) return { raw, parts, quoted };
+    return { raw, parts, quoted, quoting: parts.map((p) => partQuoting.get(p) ?? "") };
   }
 
   function consumePendingHeredocs(): void {
