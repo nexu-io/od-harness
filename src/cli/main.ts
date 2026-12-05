@@ -1,5 +1,6 @@
 // od-harness CLI. Exit codes: 0 pass, 1 a check failed, 2 usage or environment error.
 import { parseArgs } from "node:util";
+import { runAgentsSync } from "./agents/sync.ts";
 import { runBaselineMove } from "./baseline-move.ts";
 import { isGitHubActions } from "./child-env.ts";
 import { runClones } from "./clones.ts";
@@ -33,6 +34,8 @@ Commands:
   clones --base <ref>        Fail on duplicated code (jscpd) that <ref> does not have.
   unused --base <ref>        Fail on unused files, exports and dependencies (knip) that <ref>
                              does not have.
+  agents sync [--check]      Update the managed AGENTS.md block and CLAUDE.md stubs.
+                             --check  report drift without writing files
   baseline move <from> <to>  After moving files (git mv, staged), move their entries in both
                              baselines to the new paths. Each new file must be a rename git
                              sees (git diff -M${MOVE_SIMILARITY}% -l0), as ratchet requires.
@@ -106,6 +109,13 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
       for (const { file, message } of violations) console.error(lintScopeAnnotation(file, message));
     }
     return status;
+  }
+  if (command === "agents") {
+    const [sub, ...args] = rest;
+    if (sub !== "sync") throw new UsageError(`unknown agents command "${sub ?? ""}"`);
+    const { values } = parseArgs({ args, options: { check: { type: "boolean" } }, strict: true });
+    const result = runAgentsSync({ cwd, check: values.check ?? false });
+    return print("agents sync", result, `${result.bytes} B managed block`);
   }
   if (command === "size") {
     const { values } = parseArgs({

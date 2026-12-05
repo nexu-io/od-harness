@@ -1,0 +1,58 @@
+import { spawnSync } from "node:child_process";
+import { lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
+import path from "node:path";
+import { HARNESS_CONFIG } from "../config.ts";
+import { EnvironmentError, UsageError } from "../git.ts";
+
+export const AGENTS = "AGENTS.md";
+export const CLAUDE = "CLAUDE.md";
+
+export function fileInfo(target: string): Stats | undefined {
+  try {
+    return lstatSync(target, { throwIfNoEntry: false });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
+    return undefined;
+  }
+}
+
+export function repositoryRoot(cwd: string): string {
+  const result = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" });
+  if (result.status !== 0) throw new EnvironmentError("Run this check in a Git working tree.");
+  return realpathSync(result.stdout.trimEnd());
+}
+
+export function readDocument(root: string, file: string): string | undefined {
+  const target = path.join(root, file);
+  const stat = fileInfo(target);
+  if (!stat) return undefined;
+  if (!stat.isFile() || realpathSync(target) !== target) {
+    throw new EnvironmentError(`${file} must be a regular file inside the repository.`);
+  }
+  const bytes = readFileSync(target);
+  const text = bytes.toString("utf8");
+  if (!bytes.equals(Buffer.from(text))) throw new EnvironmentError(`${file} must be UTF-8.`);
+  return text;
+}
+
+export function objectSetting(value: unknown, name: string): Record<string, unknown> {
+  if (value === undefined) return {};
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new UsageError(`${HARNESS_CONFIG}: ${name} must be an object.`);
+  }
+  return value as Record<string, unknown>;
+}
+
+export function readPackage(root: string, file: string): Record<string, unknown> {
+  const contents = readFileSync(path.join(root, file), "utf8");
+  let value: unknown;
+  try {
+    value = JSON.parse(contents);
+  } catch {
+    throw new EnvironmentError(`${file} is not valid JSON.`);
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new EnvironmentError(`${file} must be a JSON object.`);
+  }
+  return value as Record<string, unknown>;
+}

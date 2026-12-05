@@ -36,9 +36,9 @@ function patterns(config: Record<string, unknown>, section: string): string[] {
   return ignore as string[];
 }
 
-export function readHarnessConfig(cwd: string): HarnessConfig {
+export function readHarnessSettings(cwd: string): Record<string, unknown> {
   const file = path.join(cwd, HARNESS_CONFIG);
-  if (!existsSync(file)) return { sizeIgnore: [], clonesIgnore: [] };
+  if (!existsSync(file)) return {};
   const text = readFileSync(file, "utf8");
   let config: unknown;
   try {
@@ -54,6 +54,10 @@ export function readHarnessConfig(cwd: string): HarnessConfig {
       `${HARNESS_CONFIG} must be a JSON object, for example ${EXAMPLE}.`,
     );
   }
-  const record = config as Record<string, unknown>;
+  return config as Record<string, unknown>;
+}
+
+export function readHarnessConfig(cwd: string): HarnessConfig {
+  const record = readHarnessSettings(cwd);
   return { sizeIgnore: patterns(record, "size"), clonesIgnore: patterns(record, "clones") };
 }
