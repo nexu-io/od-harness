@@ -3,7 +3,6 @@ import type { AgentKind, HookEventKind } from "../hook/types.ts";
 import { parseProjectJson, record } from "./agent-project.ts";
 import { UsageError } from "./git.ts";
 
-// Use the A4-1b command template (3c700da) until this branch can import hookCommand after rebasing.
 const HOOK_LAUNCHER = [
   "const fs=require('node:fs'),p=require('node:path'),m=require('node:module'),u=require('node:url')",
   "const [a,e]=process.argv.slice(1),pre=e==='pre-bash'||e==='pre-edit'",
