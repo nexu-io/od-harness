@@ -44,7 +44,7 @@ export function printGate(
   const prefix = relativeTo && outcome.diagnostics.length > 0 ? repositoryPrefix(relativeTo) : "";
   const diagnostics = outcome.diagnostics.map((diagnostic) => ({
     ...diagnostic,
-    file: prefix ? path.posix.join(prefix, diagnostic.file) : diagnostic.file,
+    file: path.posix.join(prefix, diagnostic.file),
     line: diagnostic.line ?? 1,
   }));
   if (format === "json") {

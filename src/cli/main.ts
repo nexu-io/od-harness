@@ -51,6 +51,8 @@ Commands:
 Options:
   --format text|json|github   Diagnostic output for lint-scope, size, ratchet, clones, unused,
                              agents docs and agents size (default: text).
+  --json                     Print the legacy findings array for agents docs or agents size.
+                             Use either --json or --format.
   --version                  Print the version of od-harness.
   --help                     Print this help.
 
@@ -93,7 +95,7 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
         diagnostics: violations,
         notes: [],
       },
-      "no alternate lint configs or ignored tracked files",
+      violations.length === 0 ? "no alternate lint configs or ignored tracked files" : "",
       format,
     );
   }
@@ -105,10 +107,14 @@ function run(command: string | undefined, rest: string[], cwd: string): number {
         options: { json: { type: "boolean" }, format: formatOption },
         strict: true,
       });
-      const format = outputFormat(values.format ?? (values.json ? "json" : undefined));
-      if (values.json && format !== "json") throw new UsageError("--json requires --format json");
+      if (values.json && values.format !== undefined) {
+        throw new UsageError(
+          "use either --json or --format (--json prints the legacy findings array)",
+        );
+      }
+      const format = outputFormat(values.format);
       const result = sub === "docs" ? runAgentsDocs({ cwd }) : runAgentsSize({ cwd });
-      if (values.json && values.format === undefined) {
+      if (values.json) {
         console.log(JSON.stringify(result.findings));
         return result.ok ? 0 : 1;
       }

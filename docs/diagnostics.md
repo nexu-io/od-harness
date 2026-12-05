@@ -35,7 +35,7 @@ For example, `od-harness size --format json` can produce this report:
 }
 ```
 
-`agents docs --json` and `agents size --json` still select JSON and return their original findings array. Use the explicit `--format json` spelling for the shared report schema.
+`agents docs --json` and `agents size --json` print the legacy findings array. Use `--format json` for the shared report object. The `--json` and `--format` flags are mutually exclusive.
 
 ## Use the reporter in repository scripts
 
@@ -53,4 +53,6 @@ reportDiagnostic({
 });
 ```
 
-Supply `file`, `kind`, and `message`. `line` defaults to 1. Supply `rule`, `fix`, `exemption`, and `docs` when relevant. The function writes the file and `Violation / Fix / Exemption / Docs` text to stderr and adds an escaped file annotation in GitHub Actions. Pass `{ format: "github" }` as the second argument to emit just the annotation in any environment. The caller controls the script's exit code.
+Supply `file`, `kind`, and `message`. The `kind` and `rule` fields appear only in JSON output, where consumers can use them to group findings. `reportDiagnostic` writes the file and `Violation / Fix / Exemption / Docs` text to stderr and adds an escaped file annotation in GitHub Actions. Empty `fix`, `exemption`, and `docs` strings are treated as omitted.
+
+Annotations use line 1 if `line` is omitted or is anything other than a positive integer. Pass `{ format: "github" }` as the second argument to emit just the annotation in any environment. The caller controls the script's exit code.

@@ -29,9 +29,9 @@ export interface GateOutcome extends TextOutcome {
 export function diagnosticMessage({ message, fix, exemption, docs }: Diagnostic): string {
   return [
     `Violation: ${message}`,
-    fix === undefined ? "" : `Fix: ${fix}`,
-    exemption === undefined ? "" : `Exemption: ${exemption}`,
-    docs === undefined ? "" : `Docs: ${docs}`,
+    fix ? `Fix: ${fix}` : "",
+    exemption ? `Exemption: ${exemption}` : "",
+    docs ? `Docs: ${docs}` : "",
   ]
     .filter(Boolean)
     .join(" ");

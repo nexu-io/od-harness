@@ -54,6 +54,7 @@ const cases = [
     line: 801,
     kind: "size-limit",
     text: "big.ts: 801 lines, over the 800-line budget",
+    summary: "1 files checked",
   },
   {
     command: ["ratchet", "--base", "HEAD"],
@@ -79,6 +80,7 @@ const cases = [
     line: 2,
     kind: "duplicate-fragment",
     text: "A new duplicated fragment",
+    summary: expect.stringMatching(/^2 files, 1 clones, 1 new against HEAD /),
   },
   {
     command: ["unused", "--base", "HEAD"],
@@ -93,6 +95,7 @@ const cases = [
     line: 2,
     kind: "unused-export",
     text: "src/lib.ts:2 unused",
+    summary: expect.stringMatching(/^1 findings, 1 new against HEAD /),
   },
   {
     command: ["agents", "docs"],
@@ -102,6 +105,7 @@ const cases = [
     kind: "link",
     text: "AGENTS.md:3: missing.md:",
     legacy: { target: "missing.md" },
+    summary: "1 files checked",
   },
   {
     command: ["agents", "size"],
@@ -111,6 +115,7 @@ const cases = [
     kind: "root",
     text: "Expanded root instructions is 12289 B (limit 12288 B).",
     legacy: { target: "AGENTS.md", bytes: 12_289, limit: 12_288 },
+    summary: "1 files checked",
   },
 ];
 
@@ -139,6 +144,7 @@ it.each(cases)("reports $kind in all three formats", (test) => {
   expect(log).toHaveBeenCalledTimes(1);
   expect(error).not.toHaveBeenCalled();
   const report = JSON.parse(log.mock.lastCall?.[0] ?? "") as DiagnosticReport;
+  expect(report.summary).toEqual(test.summary);
   expect(report).toMatchObject({
     ok: false,
     diagnostics: [
@@ -180,6 +186,77 @@ it("reports a success as an empty diagnostic list and rejects an invalid format 
   expect(main(["size", "--init", "--format", "json"], repo.dir)).toBe(0);
 });
 
+it("keeps the lint-scope summary on success", () => {
+  expect(main(["lint-scope", "--format", "json"], repo.dir)).toBe(0);
+  expect(JSON.parse(vi.mocked(console.log).mock.lastCall?.[0] ?? "")).toEqual({
+    ok: true,
+    diagnostics: [],
+    summary: "no alternate lint configs or ignored tracked files",
+  });
+});
+
+it.each(
+  ["docs", "size"].flatMap((sub) =>
+    ["text", "json", "github", "xml"].map((format) => ({ sub, format })),
+  ),
+)("rejects agents $sub --json with --format $format", ({ sub, format }) => {
+  expect(main(["agents", sub, "--json", "--format", format], repo.dir)).toBe(2);
+  expect(console.log).not.toHaveBeenCalled();
+  expect(console.error).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /^od-harness: use either --json or --format \(--json prints the legacy findings array\)/,
+    ),
+  );
+});
+
+it("describes the legacy findings array in help", () => {
+  expect(main(["--help"], repo.dir)).toBe(0);
+  expect(console.log).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /--json +Print the legacy findings array for agents docs or agents size\./,
+    ),
+  );
+});
+
+it.each([
+  { cwd: ".", suppressionsPath: "./packages/app/oxlint-suppressions.json" },
+  { cwd: "packages/app", suppressionsPath: "./oxlint-suppressions.json" },
+])("normalizes the suppressions path when run from $cwd", ({ cwd, suppressionsPath }) => {
+  const file = "packages/app/oxlint-suppressions.json";
+  repo.write(file, suppressions(1));
+  repo.commit("base");
+  const args = ["ratchet", "--base", "HEAD", "--suppressions", suppressionsPath];
+  const directory = path.join(repo.dir, cwd);
+
+  expect(main([...args, "--format", "json"], directory)).toBe(1);
+  expect(JSON.parse(vi.mocked(console.log).mock.lastCall?.[0] ?? "")).toMatchObject({
+    diagnostics: [{ file, kind: "stale-suppressions" }],
+  });
+
+  expect(main([...args, "--format", "github"], directory)).toBe(1);
+  expect(console.error).toHaveBeenCalledWith(expect.stringContaining(`::error file=${file},`));
+});
+
+it("reports a skipped ratchet in JSON and GitHub formats", () => {
+  repo.commit("base");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const args = ["ratchet", "--merge-base", "origin/main"];
+  const note = "skipped: cannot resolve origin/main (fetch it to enable the check).";
+
+  expect(main([...args, "--format", "json"], repo.dir)).toBe(0);
+  expect(vi.mocked(console.log).mock.calls).toEqual([
+    [JSON.stringify({ ok: true, diagnostics: [], notes: [note] })],
+  ]);
+  expect(warn).not.toHaveBeenCalled();
+  expect(console.error).not.toHaveBeenCalled();
+  vi.mocked(console.log).mockClear();
+
+  expect(main([...args, "--format", "github"], repo.dir)).toBe(0);
+  expect(warn.mock.calls).toEqual([[`od-harness ratchet: ${note}`]]);
+  expect(console.log).not.toHaveBeenCalled();
+  expect(console.error).not.toHaveBeenCalled();
+});
+
 it("escapes annotation properties and message data", () => {
   vi.stubEnv("GITHUB_ACTIONS", "true");
   reportDiagnostic({
@@ -197,5 +274,33 @@ it("escapes annotation properties and message data", () => {
     [
       "::error file=src/a%25%3A%2C%0D%0Ab.ts,line=1::Violation: Use 100%25:%0D%0Anew, value Fix: Update the value. Exemption: Use a fixture. Docs: https://example.invalid/guide",
     ],
+  ]);
+});
+
+it.each([0, -2, 2.5, NaN, Infinity])("reports an invalid annotation line %s as 1", (line) => {
+  reportDiagnostic(
+    { file: "src/a.ts", line, kind: "example", message: "Invalid line." },
+    { format: "github" },
+  );
+  expect(vi.mocked(console.error).mock.calls).toEqual([
+    ["::error file=src/a.ts,line=1::Violation: Invalid line."],
+  ]);
+});
+
+it("renders diagnostics without JSON metadata or empty guidance", () => {
+  vi.stubEnv("GITHUB_ACTIONS", "true");
+  reportDiagnostic({
+    file: "src/a.ts",
+    line: 7,
+    kind: "example",
+    rule: "od/example",
+    message: "Missing value.",
+    fix: "",
+    exemption: "",
+    docs: "",
+  });
+  expect(vi.mocked(console.error).mock.calls).toEqual([
+    ['"src/a.ts": Violation: Missing value.'],
+    ["::error file=src/a.ts,line=7::Violation: Missing value."],
   ]);
 });

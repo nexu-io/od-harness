@@ -318,11 +318,17 @@ console.log(JSON.stringify([Object.keys(lib).toSorted(), Object.keys(comments)])
     [
       "--input-type=module",
       "-e",
-      `import { reportDiagnostic } from "@opendesignai/harness/report";
-reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed reporter." });`,
+      `import * as report from "@opendesignai/harness/report";
+console.log(JSON.stringify(Object.keys(report).toSorted()));
+report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed reporter." });`,
     ],
     app,
     { ...process.env, GITHUB_ACTIONS: "true" },
+  );
+  check(
+    "the packed reporter exports only reportDiagnostic",
+    report.stdout.trim() === JSON.stringify(["reportDiagnostic"]),
+    report.stdout.trim() || report.stderr.trim(),
   );
   check(
     "the packed reporter renders text and a GitHub annotation",

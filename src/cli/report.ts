@@ -17,7 +17,8 @@ export function reportDiagnostic(
   const message = diagnosticMessage(diagnostic);
   if (format === "text") console.error(`${JSON.stringify(file)}: ${message}`);
   if (format === "github" || isGitHubActions()) {
+    const annotationLine = Number.isInteger(line) && line >= 1 ? line : 1;
     const property = escapeData(file).replaceAll(":", "%3A").replaceAll(",", "%2C");
-    console.error(`::error file=${property},line=${line}::${escapeData(message)}`);
+    console.error(`::error file=${property},line=${annotationLine}::${escapeData(message)}`);
   }
 }
