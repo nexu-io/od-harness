@@ -17,7 +17,7 @@ import type { Plugin } from "./public-types.ts";
 export type { Plugin, PluginRule, RuleContextLike, RuleMeta } from "./public-types.ts";
 
 /** Kept in sync with package.json by test/plugin.test.ts. */
-export const VERSION = "0.1.0-alpha.0";
+export const VERSION = "0.2.0-alpha.0";
 
 const plugin: Plugin = {
   meta: { name: "od", version: VERSION },
