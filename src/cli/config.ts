@@ -25,15 +25,16 @@ export interface HarnessHooks extends HookConfig {
 
 const EXAMPLE = `{"size": {"ignore": ["path/pattern/**"]}, "clones": {"ignore": ["**/generated/**"]}}`;
 
-function patterns(config: Record<string, unknown>, section: string): string[] {
+function patterns(config: Record<string, unknown>, section: string): string[] | undefined {
   const value = config[section];
-  if (value === undefined) return [];
+  if (value === undefined) return undefined;
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new HarnessConfigError(
       `${HARNESS_CONFIG}: "${section}" must be an object, as in ${EXAMPLE}`,
     );
   }
-  const ignore = (value as { ignore?: unknown }).ignore ?? [];
+  const ignore = (value as { ignore?: unknown }).ignore ?? undefined;
+  if (ignore === undefined) return undefined;
   if (!Array.isArray(ignore) || !ignore.every((p) => typeof p === "string")) {
     throw new HarnessConfigError(
       `${HARNESS_CONFIG}: ${section}.ignore must be an array of path patterns`,
@@ -73,7 +74,15 @@ export function readHarnessSettings(cwd: string): Record<string, unknown> {
 
 export function readHarnessConfig(cwd: string): HarnessConfig {
   const record = readHarnessSettings(cwd);
-  return { sizeIgnore: patterns(record, "size"), clonesIgnore: patterns(record, "clones") };
+  return {
+    sizeIgnore: patterns(record, "size") ?? [],
+    clonesIgnore: patterns(record, "clones") ?? [],
+  };
+}
+
+export function readCommentsIgnore(cwd: string): string[] {
+  const record = readHarnessSettings(cwd);
+  return patterns(record, "comments") ?? patterns(record, "clones") ?? [];
 }
 
 function strings(value: unknown, field: string): string[] {

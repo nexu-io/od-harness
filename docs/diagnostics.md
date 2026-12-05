@@ -1,18 +1,18 @@
 # CLI diagnostics
 
-`lint-scope`, `size`, `ratchet`, `clones`, `unused`, `agents docs`, `agents size`, and [`verify`](verify.md) accept `--format text|json|github`.
+`lint-scope`, `size`, `ratchet`, `clones`, `unused`, [`comments`](comments.md), `agents docs`, `agents size`, and [`verify`](verify.md) accept `--format text|json|github`.
 
-| Format           | Output                                                                                                                   |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `text` (default) | Prints the usual gate summary and details. When `GITHUB_ACTIONS=true`, it also prints file annotations to stderr.        |
-| `json`           | Prints one `DiagnosticReport` object on stdout, including in GitHub Actions.                                             |
-| `github`         | Prints `::error file=…,line=…::…` annotations on stderr and a short gate status. This format also works outside Actions. |
+| Format           | Output                                                                                                                |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `text` (default) | Prints the usual gate summary and details. When `GITHUB_ACTIONS=true`, it also prints file annotations to stderr.     |
+| `json`           | Prints one `DiagnosticReport` object on stdout, including in GitHub Actions.                                          |
+| `github`         | Prints `::error` or `::notice` annotations on stderr and a short gate status. This format also works outside Actions. |
 
-Exit code 0 means the check passed or was skipped, 1 means the check reported findings, and 2 means a usage or environment error. Exit code 2 reports the error on stderr and produces no JSON report.
+Exit code 0 means the check passed, was skipped or emitted only advisory notices. Exit code 1 means the check reported blocking findings. Exit code 2 reports a usage or environment error on stderr and produces no JSON report.
 
 ## JSON report
 
-`ok` and `diagnostics` are always present. A passing or skipped check has `ok: true` and an empty `diagnostics` array. A report can also include a `summary` string and a `notes` array of strings.
+`ok` and `diagnostics` are always present. A passing or skipped check has `ok: true`. Its `diagnostics` array is empty or contains advisory diagnostics with `severity: "notice"`. A report can also include a `summary` string and a `notes` array of strings.
 
 Every diagnostic has a repository-relative `file` (empty for repository-wide diagnostics), a one-based `line`, a `kind` identifier, and a human-readable `message`. The line defaults to 1 when the check has no more precise location. Optional `rule`, `fix`, `exemption`, and `docs` fields are omitted when unavailable. Use the command and `kind` to group findings. `rule`, when present, identifies the underlying lint rule.
 
@@ -53,6 +53,6 @@ reportDiagnostic({
 });
 ```
 
-Supply `file`, `kind`, and `message`. The `kind` and `rule` fields appear only in JSON output, where consumers can use them to group findings. `reportDiagnostic` writes the file and `Violation / Fix / Exemption / Docs` text to stderr and adds an escaped file annotation in GitHub Actions. Empty `fix`, `exemption`, and `docs` strings are treated as omitted.
+Supply `file`, `kind`, and `message`. The `kind` and `rule` fields appear only in JSON output, where consumers can use them to group findings. `reportDiagnostic` writes the file and `Violation / Fix / Exemption / Docs` text to stderr and adds an escaped annotation in GitHub Actions. Set `severity: "notice"` to print `Notice` and emit a `::notice` annotation. Empty `fix`, `exemption`, and `docs` strings are treated as omitted.
 
 Annotations use line 1 if `line` is omitted or is anything other than a positive integer. Pass `{ format: "github" }` as the second argument to emit just the annotation in any environment. The caller controls the script's exit code.

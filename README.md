@@ -84,6 +84,7 @@ od-harness ratchet --base <ref>       baselines may only shrink relative to <ref
                  --merge-base <ref>   … relative to `git merge-base HEAD <ref>` (local runs)
 od-harness clones --base <ref>        no duplicated code that <ref> does not have (jscpd)
 od-harness unused --base <ref>        no unused files, exports, dependencies that <ref> does not have (knip)
+od-harness comments --base <ref>      report excess added comment lines as a notice
 od-harness baseline move <from> <to>  move baseline entries along with moved files
 od-harness init [--check]             generate or check repository agent configuration
 od-harness doctor                     check the installed harness version and Codex hook trust
@@ -100,6 +101,8 @@ File-based checks support `--format text|json|github`. Consumer scripts can reus
 Generate and check repository hook configuration with [the agent setup commands](docs/agent-setup.md).
 
 Run `od-harness verify` to check a change locally. It includes the lint scope gate by default and can run the agent reference check when configured. [Verify guide](docs/verify.md)
+
+[od-harness comments](docs/comments.md) reports excess added comments as a notice.
 
 ## CI
 

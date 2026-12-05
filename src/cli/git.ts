@@ -316,6 +316,7 @@ export function changedLines(
   commit: string,
   pathspecs: string[],
   readGit: (cwd: string, args: string[]) => string = git,
+  { interHunkContext }: { interHunkContext?: number } = {},
 ): Map<string, [number, number][]> {
   const diff = readGit(cwd, [
     "-c",
@@ -327,6 +328,7 @@ export function changedLines(
     "--no-color",
     "--no-prefix",
     "--unified=0",
+    ...(interHunkContext === undefined ? [] : [`--inter-hunk-context=${interHunkContext}`]),
     "--find-renames",
     "--relative",
     commit,
