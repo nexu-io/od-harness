@@ -89,6 +89,7 @@ const REPOSITORY_COMMANDS = new Set([
   "clones",
   "unused",
   "baseline",
+  "agents",
 ]);
 
 function run(command: string | undefined, rest: string[], cwd: string): number {

@@ -2,8 +2,8 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import plugin from "../../plugin/index.ts";
 import { compilePathPatterns } from "../../plugin/utils/paths.ts";
-import { HARNESS_CONFIG, readHarnessSettings } from "../config.ts";
-import { EnvironmentError, listFiles, UsageError } from "../git.ts";
+import { HARNESS_CONFIG, HarnessConfigError, readHarnessSettings } from "../config.ts";
+import { EnvironmentError, listFiles } from "../git.ts";
 import {
   AGENTS,
   agentExclusion,
@@ -47,7 +47,7 @@ function ignoreSetting(settings: Record<string, unknown>): (target: string) => b
   const setting = objectSetting(settings.agentsDocs, "agentsDocs").ignore;
   if (setting === undefined) return () => false;
   if (!Array.isArray(setting) || !setting.every((item) => typeof item === "string")) {
-    throw new UsageError(
+    throw new HarnessConfigError(
       `${HARNESS_CONFIG}: agentsDocs.ignore must be an array of reference patterns.`,
     );
   }
@@ -71,7 +71,7 @@ function ignoredPaths(cwd: string, targets: Set<string>): Set<string> {
   }
   const paths = [...targets].filter((target) => {
     const bare = target.replace(/\/$/, "");
-    const parents = ancestors(bare).reverse();
+    const parents = ancestors(bare).toReversed();
     if (target.endsWith("/")) parents.push(bare);
     return !parents.some(isLink);
   });
@@ -130,7 +130,7 @@ export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
   const trackedLowercase = new Set(tracked.map((file) => file.toLowerCase()));
   const all: DocReference[] = [];
   let checked = 0;
-  for (const file of files.filter((name) => DOCUMENT.test(name) && !excluded(name)).sort()) {
+  for (const file of files.filter((name) => DOCUMENT.test(name) && !excluded(name)).toSorted()) {
     const text = readDocument(cwd, file);
     if (text === undefined) continue;
     checked++;
@@ -159,23 +159,23 @@ export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
   function checkPath(file: string, value: string): string | undefined {
     const paths = candidates(file, value);
     if (paths.length === 0) return;
-    const directory = value.endsWith("/");
-    if (paths.some((candidate) => ignored.has(directory ? `${candidate}/` : candidate))) return;
+    const isDirectory = value.endsWith("/");
+    if (paths.some((candidate) => ignored.has(isDirectory ? `${candidate}/` : candidate))) return;
     const name = value.replace(/\/$/, "");
     if (!GLOB.test(name)) {
-      const suffix = directory ? "/" : "";
+      const suffix = isDirectory ? "/" : "";
       if (paths.some((candidate) => exists(candidate + suffix))) return;
       if (!name.includes("/")) {
-        if (!directory && basename.get(name)?.some(exists)) return;
+        if (!isDirectory && basename.get(name)?.some(exists)) return;
         return "Basename not found anywhere in the repository.";
       }
     } else {
       presentTracked ??= tracked.filter(exists);
-      const entries = directory
+      const entries = isDirectory
         ? (trackedDirectories ??= [...new Set(presentTracked.flatMap(ancestors))])
         : presentTracked;
       const patterns = paths.map((candidate) =>
-        !directory && candidate.endsWith("/**") ? `${candidate}/*` : candidate,
+        !isDirectory && candidate.endsWith("/**") ? `${candidate}/*` : candidate,
       );
       const simple = compilePathPatterns(patterns.filter((pattern) => !pattern.includes("[")));
       const characterClasses = patterns.filter((pattern) => pattern.includes("["));

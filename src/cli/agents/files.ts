@@ -9,8 +9,8 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { compilePathPatterns } from "../../plugin/utils/paths.ts";
-import { HARNESS_CONFIG } from "../config.ts";
-import { EnvironmentError, UsageError } from "../git.ts";
+import { HARNESS_CONFIG, HarnessConfigError } from "../config.ts";
+import { EnvironmentError } from "../git.ts";
 
 export const AGENTS = "AGENTS.md";
 export const CLAUDE = "CLAUDE.md";
@@ -19,7 +19,9 @@ export function agentExclusion(agents: Record<string, unknown>): (file: string) 
   const exclude = agents.exclude;
   if (exclude === undefined) return () => false;
   if (!Array.isArray(exclude) || !exclude.every((pattern) => typeof pattern === "string")) {
-    throw new UsageError(`${HARNESS_CONFIG}: agents.exclude must be an array of path globs.`);
+    throw new HarnessConfigError(
+      `${HARNESS_CONFIG}: agents.exclude must be an array of path globs.`,
+    );
   }
   return compilePathPatterns(exclude);
 }
@@ -90,7 +92,7 @@ export function ancestors(file: string): string[] {
 export function objectSetting(value: unknown, name: string): Record<string, unknown> {
   if (value === undefined) return {};
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new UsageError(`${HARNESS_CONFIG}: ${name} must be an object.`);
+    throw new HarnessConfigError(`${HARNESS_CONFIG}: ${name} must be an object.`);
   }
   return value as Record<string, unknown>;
 }

@@ -1,7 +1,7 @@
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { HARNESS_CONFIG, readHarnessSettings } from "../config.ts";
-import { listFiles, UsageError } from "../git.ts";
+import { HARNESS_CONFIG, HarnessConfigError, readHarnessSettings } from "../config.ts";
+import { listFiles } from "../git.ts";
 import {
   AGENTS,
   CLAUDE,
@@ -32,7 +32,7 @@ function insertBlock(text: string, offset: number | undefined, block: string, eo
 function usesPnpm(cwd: string, manager: unknown): boolean {
   if (manager !== undefined) {
     if (manager === "pnpm" || manager === "npm") return manager === "pnpm";
-    throw new UsageError(`${HARNESS_CONFIG}: agents.packageManager must be npm or pnpm.`);
+    throw new HarnessConfigError(`${HARNESS_CONFIG}: agents.packageManager must be npm or pnpm.`);
   }
   if (existsSync(path.join(cwd, "package.json"))) {
     const declared = readPackage(cwd, "package.json").packageManager;
@@ -69,7 +69,7 @@ export function runAgentsSync(options: { cwd: string; check: boolean }): SyncRes
   const scoped = new Map<string, string>();
   const files = new Set(listFiles(cwd, [":(glob)**/AGENTS.md"]));
   files.delete(AGENTS);
-  for (const file of [...files].sort()) {
+  for (const file of [...files].toSorted()) {
     if (excluded(file)) continue;
     const document = readDocument(cwd, file);
     if (document !== undefined) scoped.set(path.posix.dirname(file), document);

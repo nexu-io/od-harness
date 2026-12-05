@@ -62,7 +62,7 @@ export function runAgentsSize({ cwd: directory }: { cwd: string }): SizeResult {
     ),
   ]
     .filter((file) => !excluded(file))
-    .sort();
+    .toSorted();
   const exists = exactPathExists(cwd);
   const documents = new Map<string, Document | undefined>();
 
@@ -141,7 +141,7 @@ export function runAgentsSize({ cwd: directory }: { cwd: string }): SizeResult {
   for (const file of scoped.keys()) {
     if (file === AGENTS) continue;
     const chain = ancestors(path.posix.dirname(file))
-      .reverse()
+      .toReversed()
       .map((parent) => path.posix.join(parent, AGENTS))
       .filter((parent) => scoped.has(parent));
     for (const parent of chain) parents.add(parent);
