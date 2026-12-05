@@ -97,6 +97,8 @@ Generate and check repository hook configuration with [the agent setup commands]
 
 Run `od-harness verify` to check a change locally. It includes the lint scope gate by default and can run the agent reference check when configured. [Verify guide](docs/verify.md)
 
+[od-harness comments](docs/comments.md) reports excess added comments as a notice.
+
 ## CI
 
 ```yaml
