@@ -292,6 +292,15 @@ describe("errors in the repository, not in the command line", () => {
     );
   });
 
+  it("keeps an unknown base ref containing a line break on one line", () => {
+    repo.commit();
+    expectOneLine(
+      ["ratchet", "--base", "no\nsuch-ref"],
+      repo.dir,
+      /^od-harness ratchet: cannot resolve base ref "no\\nsuch-ref"\./,
+    );
+  });
+
   it.each([
     ["{ size: ", /is not valid JSON/],
     ["[]", /must be a JSON object/],
