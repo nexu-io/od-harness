@@ -84,10 +84,28 @@ function swallows(statement: Node | null | undefined): boolean {
   );
 }
 
-function returnsBoolean(statement: Node | null | undefined, value: boolean): boolean {
+function returnsBoolean(statement: Node | undefined, value: boolean): boolean {
   if (statement?.type !== "ReturnStatement") return false;
   const argument = unwrap(statement.argument);
   return argument?.type === "Literal" && argument.value === value;
+}
+
+function isProbePredicate(tryBlock: TSESTree.BlockStatement, catchBlock: TSESTree.BlockStatement) {
+  const [probe, success] = tryBlock.body;
+  if (
+    tryBlock.body.length !== 2 ||
+    probe?.type !== "ExpressionStatement" ||
+    !returnsBoolean(success, true) ||
+    catchBlock.body.length !== 1 ||
+    !returnsBoolean(catchBlock.body[0], false)
+  ) {
+    return false;
+  }
+  let expression = unwrap(probe.expression);
+  if (expression?.type === "AwaitExpression") expression = unwrap(expression.argument);
+  if (expression?.type !== "CallExpression") return false;
+  const name = calleeName(expression.callee);
+  return name !== "writeFile" && name !== "writeFileSync";
 }
 
 function isSwallowingHandler(input: Node | undefined): boolean {
@@ -174,8 +192,7 @@ export const noSwallowedCatch: RuleModule = {
         const tryStatement = node.parent;
         if (
           tryStatement?.type === "TryStatement" &&
-          returnsBoolean(tryStatement.block.body.at(-1), true) &&
-          returnsBoolean(statement, false)
+          isProbePredicate(tryStatement.block, node.body)
         ) {
           return;
         }

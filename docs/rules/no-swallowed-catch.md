@@ -24,7 +24,7 @@ const config = await load().then(parse, () => ({}));
 
 Not reported:
 
-- a probe whose `try` block ends with `return true` and whose `catch` block only returns `false`;
+- a probe with exactly two statements in `try`: a direct call (optionally `await`ed) followed by `return true`. Its `catch` must contain exactly one statement, `return false`. Examples include `process.kill(pid, 0)`, `await access(path)` and `execFileSync("which", [cmd])`. Calls named `writeFile` or `writeFileSync` still report when they are the only call;
 - non-empty string literals such as `'retry' as const` and non-empty template literals without interpolations, in both catch blocks and promise rejection handlers;
 - a `try` block that only calls cleanup functions (`close`, `cancel`, `abort`, `destroy`, `dispose`, `release`, `rm`, `unlink`, `removeItem`, …), and `.catch()` / `.then()` on such a call: `body.cancel().catch(() => {})`;
 - catch blocks and handlers that use the error or return a real fallback value (`.catch(() => defaultConfig)`, `catch (e) { return toResult(e); }`);
