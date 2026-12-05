@@ -21,22 +21,32 @@ export const SCRIPT_EXTENSIONS: string[] = ["js", "jsx", "mjs", "cjs", "ts", "ts
 export const JSCPD_EXTENSIONS: string[] = [...SCRIPT_EXTENSIONS, "es", "es6"];
 
 /**
- * First-line shebangs for which jscpd 5.4.3 scans a file without an extension in
- * `JSCPD_EXTENSIONS` as JavaScript (`env node`, `/usr/bin/node`, `env nodejs`, `env ts-node`,
- * `env -S node …`). Review it when upgrading jscpd; test/cli/clones.test.ts runs jscpd on
- * candidate shebangs to check it.
+ * First lines for which jscpd 5.4.3 scans a file without an extension in `JSCPD_EXTENSIONS` as
+ * JavaScript: a shebang that contains `node` anywhere, case-sensitively (`env node`,
+ * `/usr/bin/node16`, `env nodemon`, `/usr/bin/xnode`, `env sh -c node`, …), however long the line.
+ * jscpd ends the line at `\n` only, so `[^\n]` and not `.` (which stops at `\r` and U+2028). jscpd
+ * skips such a line that also names python; matching it anyway only fails closed. Review it when
+ * upgrading jscpd; test/cli/clones.test.ts runs jscpd on candidate first lines to check it.
  */
-const NODE_SHEBANG = /^#!.*\b(node|nodejs|ts-node)\b/;
+const NODE_SHEBANG = /^#![^\n]*node/;
 
+/** The first line of `file` up to `\n`, however long, when it starts with `#!`; otherwise "". */
 function readFirstLine(cwd: string, file: string): string {
   let fd: number | undefined;
   try {
     fd = openSync(path.join(cwd, file), "r");
-    const buffer = Buffer.alloc(512);
-    const bytes = readSync(fd, buffer, 0, buffer.length, 0);
-    const text = buffer.toString("utf8", 0, bytes);
-    const end = text.indexOf("\n");
-    return (end === -1 ? text : text.slice(0, end)).replace(/\r$/, "");
+    const chunks: Buffer[] = [];
+    for (let position = 0; ;) {
+      const chunk = Buffer.alloc(4096);
+      const bytes = readSync(fd, chunk, 0, chunk.length, position);
+      const read = chunk.subarray(0, bytes);
+      if (position === 0 && (read[0] !== 0x23 || read[1] !== 0x21)) return "";
+      const end = read.indexOf(0x0a);
+      chunks.push(end === -1 ? read : read.subarray(0, end));
+      if (end !== -1 || bytes === 0) break;
+      position += bytes;
+    }
+    return Buffer.concat(chunks).toString("utf8");
   } catch {
     return "";
   } finally {
@@ -46,9 +56,10 @@ function readFirstLine(cwd: string, file: string): string {
 
 /**
  * Subset of `files` (relative to `cwd`) that do not have an extension in `JSCPD_EXTENSIONS` and
- * whose first line matches `NODE_SHEBANG`. Only the first line of each file is read. Over-matching
- * a file whose extension jscpd maps to another format (such as `.sh` or `.txt`) is deliberate: it
- * can only fail closed on marker text or an ignore rule in that file.
+ * whose first line matches `NODE_SHEBANG`. Only the first line of each file is read, and only the
+ * first 4 KiB of a file that does not start with `#!`. Over-matching a file whose extension jscpd
+ * maps to another format (such as `.sh` or `.txt`) is deliberate: it can only fail closed on marker
+ * text or an ignore rule in that file.
  */
 export function nodeShebangFiles(cwd: string, files: Iterable<string>): string[] {
   const found: string[] = [];

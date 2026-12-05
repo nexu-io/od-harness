@@ -154,8 +154,9 @@ export function runClones(options: ClonesOptions): ClonesResult {
   // touches lines it adds or edits; one that only re-pairs untouched code is not new.
   const reported = report.duplicates.filter((clone) => clone.isNew);
   // jscpd also reads files without an extension in JSCPD_EXTENSIONS as JavaScript when their first
-  // line is a node shebang. Check changed paths and ignored tracked files so marker checks, ignored
-  // file checks and changedLines cover them too (including when an ignore rule newly hides one).
+  // line is a shebang that contains `node`. Check changed paths and ignored tracked files so marker
+  // checks, ignored file checks and changedLines cover them too (also when an ignore rule newly
+  // hides one).
   const shebang = nodeShebangFiles(cwd, [
     ...changedFiles(cwd, commit),
     ...ignoredTrackedFiles(cwd, []),
@@ -189,7 +190,7 @@ export function runClones(options: ClonesOptions): ClonesResult {
   }
   // Markers on the lines this change adds or edits (also markers moved from elsewhere), in the
   // files jscpd scans: every extension it reads as one of the four formats (`.es` and `.es6` too)
-  // and files without such an extension whose first line is a node shebang.
+  // and files without such an extension whose first line is a shebang that contains `node`.
   const scanned = scriptPathspecs(JSCPD_EXTENSIONS, ignore, shebang);
   const markers = addedLinesMatching(cwd, changed, MARKER, scanned);
   if (markers.length > 0) {

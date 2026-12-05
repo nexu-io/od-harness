@@ -334,28 +334,35 @@ describe("od-harness clones", () => {
     },
   );
 
-  it("fails on jscpd:ignore markers around a new clone in a node-shebang file without a script extension", () => {
-    repo.write("src/a.js", `export const a = 1;\n${jsBlock("first")}`);
-    repo.write("src/other.js", "export const other = 3;\n");
-    const base = repo.commit("base");
-    repo.write("bin/tool", `#!/usr/bin/env node\n${jsBlock("second")}`);
-    const plain = runClones({ cwd: repo.dir, base });
-    expect(plain.ok).toBe(false);
-    expect(plain.errors[0]).toMatch(/^A new duplicated fragment /);
-    expect(plain.errors[1]).toMatch(/bin\/tool:2-/);
-    repo.write(
-      "bin/tool",
-      `#!/usr/bin/env node\n// jscpd:ignore-start\n${jsBlock("second")}// jscpd:ignore-end\n`,
-    );
-    repo.commit("hide a copy");
-    const result = runClones({ cwd: repo.dir, base });
-    expect(result.ok).toBe(false);
-    // jscpd hides the copy: the markers are what fails.
-    expect(result.errors.join("\n")).not.toMatch(/duplicated fragment/);
-    expect(result.errors[0]).toMatch(
-      /^This change adds jscpd:ignore markers .*: bin\/tool \(2\)\./,
-    );
-  });
+  it.each([
+    ["env node", "#!/usr/bin/env node"],
+    ["node16", "#!/usr/bin/node16"],
+    ["node after 9 KB of the first line", `#!/usr/bin/env -S ${"-x ".repeat(3000)}node`],
+  ])(
+    "fails on jscpd:ignore markers around a new clone in a node-shebang file without a script extension (%s)",
+    (_name, firstLine) => {
+      repo.write("src/a.js", `export const a = 1;\n${jsBlock("first")}`);
+      repo.write("src/other.js", "export const other = 3;\n");
+      const base = repo.commit("base");
+      repo.write("bin/tool", `${firstLine}\n${jsBlock("second")}`);
+      const plain = runClones({ cwd: repo.dir, base });
+      expect(plain.ok).toBe(false);
+      expect(plain.errors[0]).toMatch(/^A new duplicated fragment /);
+      expect(plain.errors[1]).toMatch(/bin\/tool:2-/);
+      repo.write(
+        "bin/tool",
+        `${firstLine}\n// jscpd:ignore-start\n${jsBlock("second")}// jscpd:ignore-end\n`,
+      );
+      repo.commit("hide a copy");
+      const result = runClones({ cwd: repo.dir, base });
+      expect(result.ok).toBe(false);
+      // jscpd hides the copy: the markers are what fails.
+      expect(result.errors.join("\n")).not.toMatch(/duplicated fragment/);
+      expect(result.errors[0]).toMatch(
+        /^This change adds jscpd:ignore markers .*: bin\/tool \(2\)\./,
+      );
+    },
+  );
 
   it("leaves jscpd:ignore markers alone that the change does not touch", () => {
     repo.write("src/m.ts", "// jscpd:ignore-start\nexport const m = 1;\n// jscpd:ignore-end\n");
@@ -554,16 +561,35 @@ describe("JSCPD_EXTENSIONS", () => {
   });
 
   it("pins the node shebangs jscpd scans as JavaScript (review on a jscpd upgrade)", () => {
+    // [file name, first line]. File names differ in more than case (macOS).
     const shebangs: [string, string][] = [
       ["env-node", "#!/usr/bin/env node"],
       ["usr-node", "#!/usr/bin/node"],
       ["env-nodejs", "#!/usr/bin/env nodejs"],
       ["env-ts-node", "#!/usr/bin/env ts-node"],
       ["env-s-node", "#!/usr/bin/env -S node --no-warnings"],
+      ["usr-node16", "#!/usr/bin/node16"],
+      ["env-nodemon", "#!/usr/bin/env nodemon"],
+      ["env-nodejs18", "#!/usr/bin/env nodejs18"],
+      ["usr-xnode", "#!/usr/bin/xnode"],
+      ["env-sh-c-node", "#!/usr/bin/env sh -c node"],
+      // node after 100 KB of the first line: well past any fixed-size read.
+      ["long-first-line", `#!/usr/bin/env -S ${"-x ".repeat(34_000)}node`],
+      ["crlf", "#!/usr/bin/env node\r"],
+      // jscpd ends the first line at \n only.
+      ["lone-cr", "#!/bin/sh\rnode"],
+      ["line-separator", "#!/bin/sh\u2028node"],
+      // jscpd skips a node shebang that names python; the gate matches it anyway (fails closed).
+      ["env-python-node", "#!/usr/bin/env python node"],
       ["env-deno", "#!/usr/bin/env deno"],
       ["env-bun", "#!/usr/bin/env bun"],
       ["env-tsx", "#!/usr/bin/env tsx"],
       ["bin-sh", "#!/bin/sh"],
+      ["env-capital-node", "#!/usr/bin/env Node"],
+      ["bom", "\uFEFF#!/usr/bin/env node"],
+      ["leading-space", " #!/usr/bin/env node"],
+      ["node-on-line-2", "#!/bin/sh\n// node"],
+      ["empty-first-line", "\n#!/usr/bin/env node"],
       ["no-shebang", ""],
     ];
     for (const dir of ["one", "two"]) {
@@ -589,7 +615,22 @@ describe("JSCPD_EXTENSIONS", () => {
           .flatMap((clone) => [clone.firstFile.name, clone.secondFile.name])
           .map((name) => path.posix.basename(name)),
       );
-      const expected = ["env-node", "env-nodejs", "env-s-node", "env-ts-node", "usr-node"];
+      const expected = [
+        "crlf",
+        "env-node",
+        "env-nodejs",
+        "env-nodejs18",
+        "env-nodemon",
+        "env-s-node",
+        "env-sh-c-node",
+        "env-ts-node",
+        "line-separator",
+        "lone-cr",
+        "long-first-line",
+        "usr-node",
+        "usr-node16",
+        "usr-xnode",
+      ];
       expect([...scanned].sort()).toEqual(expected);
       const matched = nodeShebangFiles(
         repo.dir,
@@ -597,7 +638,7 @@ describe("JSCPD_EXTENSIONS", () => {
       )
         .map((file) => path.posix.basename(file))
         .sort();
-      expect(matched).toEqual(expected);
+      expect(matched).toEqual([...expected, "env-python-node"].sort());
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
