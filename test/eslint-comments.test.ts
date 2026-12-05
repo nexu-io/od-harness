@@ -15,7 +15,7 @@ describe("eslint-comments wrapper", () => {
 
   it("exposes every upstream rule under the plugin name eslint-comments", () => {
     expect(plugin.meta.name).toBe("eslint-comments");
-    expect(Object.keys(plugin.rules).sort()).toEqual(Object.keys(upstream.rules).sort());
+    expect(Object.keys(plugin.rules).toSorted()).toEqual(Object.keys(upstream.rules).toSorted());
     for (const [name, rule] of Object.entries(plugin.rules)) {
       const upstreamMeta = upstream.rules[name]?.meta;
       if (name === "no-restricted-disable") {

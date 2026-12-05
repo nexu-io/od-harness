@@ -283,7 +283,7 @@ export function runRatchet(options: RatchetOptions): RatchetResult {
     if (base !== null) {
       const baseTotals = totals(base);
       const headTotals = totals(head);
-      for (const [rule, headTotal] of [...headTotals].sort(([a], [b]) => a.localeCompare(b))) {
+      for (const [rule, headTotal] of [...headTotals].toSorted(([a], [b]) => a.localeCompare(b))) {
         const baseTotal = baseTotals.get(rule) ?? 0;
         if (headTotal <= baseTotal) {
           if (headTotal < baseTotal) notes.push(`${rule}: ${baseTotal} → ${headTotal}`);

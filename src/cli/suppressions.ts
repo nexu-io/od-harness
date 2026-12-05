@@ -70,8 +70,8 @@ const byKey = <T>([a]: [string, T], [b]: [string, T]): number => (a < b ? -1 : a
 export function formatSuppressions(suppressions: Suppressions): string {
   const sorted = Object.fromEntries(
     Object.entries(suppressions)
-      .sort(byKey)
-      .map(([file, rules]) => [file, Object.fromEntries(Object.entries(rules).sort(byKey))]),
+      .toSorted(byKey)
+      .map(([file, rules]) => [file, Object.fromEntries(Object.entries(rules).toSorted(byKey))]),
   );
   return JSON.stringify(sorted, null, 2);
 }

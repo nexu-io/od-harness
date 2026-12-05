@@ -135,10 +135,7 @@ pnpm hit-compare <snapshot-dir>...  # ESLint vs Oxlint hits on real code (after 
 | `tools/ts-eslint-parser/` | tests and `scripts/hit-compare.ts` only: typescript-eslint's parser pinned to TypeScript 6                                  |
 | `scripts/`                | `smoke-pack.ts`, `trial.ts`, `hit-compare.ts`                                                                               |
 
-This repository lints itself with the base rule set (`.oxlintrc.json` loads both plugins from `src/`) and, as od-platform does, the `import` and `vitest` plugins, the `suspicious` category, `typescript/no-explicit-any` and `import/no-cycle`. `vitest/valid-expect` allows Vitest's message argument (`expect(value, message)`), `vitest/expect-expect` counts helpers named `expect*` and `assert*` as assertions, and `vitest/valid-title` accepts test names taken from fixtures. Two rules stay off:
-
-- `vitest/no-conditional-expect`: the table-driven tests assert per case (only the cases that expect a message check it), which the rule reports; splitting every table by its branches would duplicate the tables.
-- `unicorn/no-array-sort`: every `sort()` here sorts a fresh array (`Object.keys`, a spread copy, `readdirSync`, the result of `filter` or `map`), where it is as safe as `toSorted()`, so the rule would only change style.
+This repository lints itself with the base rule set (`.oxlintrc.json` loads both plugins from `src/`) and, as od-platform does, the `import` and `vitest` plugins, the `suspicious` category, `typescript/no-explicit-any` and `import/no-cycle`. `vitest/valid-expect` allows Vitest's message argument (`expect(value, message)`), `vitest/expect-expect` counts helpers named `expect*` and `assert*` as assertions, and `vitest/valid-title` accepts test names taken from fixtures. `unicorn/no-array-sort` requires `toSorted()`. `vitest/no-conditional-expect` stays off because the table-driven tests only check a message in the cases that expect one. Splitting those tables would duplicate them.
 
 ## License
 

@@ -104,7 +104,7 @@ function only(a: string[], b: string[]): string[] {
     if (n > 0) left.set(key, n - 1);
     else extra.set(key, (extra.get(key) ?? 0) + 1);
   }
-  return [...extra].map(([key, n]) => (n > 1 ? `${key} x${n}` : key)).sort();
+  return [...extra].map(([key, n]) => (n > 1 ? `${key} x${n}` : key)).toSorted();
 }
 
 let mismatch = false;

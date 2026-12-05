@@ -27,7 +27,7 @@
       }
     ],
     "vitest/no-conditional-expect": "off",
-    "unicorn/no-array-sort": "off"
+    "unicorn/no-array-sort": "error"
   },
   "jsPlugins": [
     {

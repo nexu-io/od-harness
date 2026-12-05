@@ -207,7 +207,12 @@ describe("od-harness clones", () => {
   });
 
   it("has no ignore list of its own", () => {
-    expect(Object.keys(JSCPD_SETTINGS).sort()).toEqual(["format", "minLines", "minTokens", "mode"]);
+    expect(Object.keys(JSCPD_SETTINGS).toSorted()).toEqual([
+      "format",
+      "minLines",
+      "minTokens",
+      "mode",
+    ]);
   });
 
   it("fails when the change adds jscpd:ignore markers in comments", () => {
@@ -554,7 +559,7 @@ describe("JSCPD_EXTENSIONS", () => {
           .flatMap((clone) => [clone.firstFile.name, clone.secondFile.name])
           .map((name) => name.slice(name.lastIndexOf(".") + 1)),
       );
-      expect([...scanned].sort()).toEqual([...JSCPD_EXTENSIONS].sort());
+      expect([...scanned].toSorted()).toEqual([...JSCPD_EXTENSIONS].toSorted());
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
@@ -631,14 +636,14 @@ describe("JSCPD_EXTENSIONS", () => {
         "usr-node16",
         "usr-xnode",
       ];
-      expect([...scanned].sort()).toEqual(expected);
+      expect([...scanned].toSorted()).toEqual(expected);
       const matched = nodeShebangFiles(
         repo.dir,
         shebangs.map(([name]) => `one/${name}`),
       )
         .map((file) => path.posix.basename(file))
-        .sort();
-      expect(matched).toEqual([...expected, "env-python-node"].sort());
+        .toSorted();
+      expect(matched).toEqual([...expected, "env-python-node"].toSorted());
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }

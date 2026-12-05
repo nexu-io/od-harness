@@ -405,7 +405,7 @@ const inFile = (file: string): string[] =>
   diagnostics
     .filter((d) => d.filename === file)
     .map((d) => `${d.labels?.[0]?.span.line ?? 0} ${d.code ?? `${d.severity} ${d.message}`}`)
-    .sort();
+    .toSorted();
 
 beforeAll(() => {
   // Oxlint resolves `extends` from the real path (macOS: /tmp -> /private/tmp).

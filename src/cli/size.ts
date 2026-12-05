@@ -66,7 +66,7 @@ export function readSizeBaseline(text: string, origin: string): SizeBaseline {
 
 export function formatSizeBaseline(baseline: SizeBaseline): string {
   const files = Object.fromEntries(
-    Object.entries(baseline.files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    Object.entries(baseline.files).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   );
   return `${JSON.stringify({ files }, null, 2)}\n`;
 }

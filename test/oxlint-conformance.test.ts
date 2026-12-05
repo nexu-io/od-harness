@@ -128,7 +128,7 @@ afterAll(() => {
 });
 
 const sortByPosition = <T extends { line: number; column: number }>(list: T[]): T[] =>
-  [...list].sort((a, b) => a.line - b.line || a.column - b.column);
+  list.toSorted((a, b) => a.line - b.line || a.column - b.column);
 
 describe("Oxlint reports exactly what RuleTester expects", () => {
   it("covers every RuleTester case", () => {

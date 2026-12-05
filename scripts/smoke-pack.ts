@@ -284,7 +284,7 @@ for (const manager of ["npm", "pnpm"] as const) {
       "-e",
       `const lib = await import("@opendesignai/harness");
 const comments = await import(${JSON.stringify(commentsUrl)});
-console.log(JSON.stringify([Object.keys(lib).sort(), Object.keys(comments)]));`,
+console.log(JSON.stringify([Object.keys(lib).toSorted(), Object.keys(comments)]));`,
     ],
     app,
   );

@@ -90,7 +90,9 @@ export const noShellImportsProduct: RuleModule = {
     // A file is shell when it matches `shell` and is not itself inside a product directory.
     if (!isShell(rel) || isProduct(rel)) return {};
     const dir = path.posix.dirname(rel);
-    const aliases = Object.entries(options.aliases ?? {}).sort((a, b) => b[0].length - a[0].length);
+    const aliases = Object.entries(options.aliases ?? {}).toSorted(
+      (a, b) => b[0].length - a[0].length,
+    );
 
     function resolve(spec: string): string | null {
       if (spec.startsWith(".")) return path.posix.join(dir, spec);

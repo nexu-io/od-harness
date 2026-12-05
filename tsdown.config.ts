@@ -44,7 +44,9 @@ const thirdPartyLicenses: TsdownPlugin = {
       notices.set(key, `## ${key} (${pkg.license ?? "see below"})\n\n${text}\n`);
     }
     if (notices.size === 0) return;
-    const sections = [...notices].sort(([a], [b]) => a.localeCompare(b)).map(([, text]) => text);
+    const sections = [...notices]
+      .toSorted(([a], [b]) => a.localeCompare(b))
+      .map(([, text]) => text);
     this.emitFile({
       type: "asset",
       fileName: "THIRD-PARTY-LICENSES.md",

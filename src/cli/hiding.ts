@@ -189,7 +189,9 @@ export function changedIgnoredFiles(
   const rulesChanged = changedPaths(cwd, commit).some((file) =>
     ignoreFiles.includes(path.posix.basename(file)),
   );
-  return [...ignored].filter((file) => rulesChanged || (changed.get(file) ?? []).length > 0).sort();
+  return [...ignored]
+    .filter((file) => rulesChanged || (changed.get(file) ?? []).length > 0)
+    .toSorted();
 }
 
 /** The tags with which knip never reports an export (knip's `isAlwaysIgnored`). */
