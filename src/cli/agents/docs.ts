@@ -4,6 +4,7 @@ import plugin from "../../plugin/index.ts";
 import { compilePathPatterns } from "../../plugin/utils/paths.ts";
 import { HARNESS_CONFIG, HarnessConfigError, readHarnessSettings } from "../config.ts";
 import { EnvironmentError, listFiles } from "../git.ts";
+import { finding, type Finding } from "../reporter.ts";
 import {
   AGENTS,
   agentExclusion,
@@ -19,15 +20,7 @@ import {
 import { inRepo, localTarget, references, type Reference } from "./references.ts";
 
 const GLOB = /[*?[]/;
-
-interface Finding {
-  file: string;
-  line: number;
-  kind: Reference["kind"];
-  target: string;
-  message: string;
-  fix: string;
-}
+const DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/agents.md";
 
 const FIXES = {
   path: "Update the reference to a repository path with the spelling Git lists.",
@@ -110,11 +103,55 @@ interface DocReference extends Reference {
   file: string;
 }
 
+function instructionReferences(
+  cwd: string,
+  files: string[],
+  settings: Record<string, unknown>,
+): { checked: number; all: DocReference[] } {
+  const ignore = ignoreSetting(settings);
+  const excluded = agentExclusion(objectSetting(settings.agents, "agents"));
+  const all: DocReference[] = [];
+  let checked = 0;
+  for (const file of instructionFiles(files, excluded)) {
+    const text = readDocument(cwd, file);
+    if (text === undefined) continue;
+    checked++;
+    for (const reference of references(text, file === AGENTS)) {
+      if (!ignore(reference.target) && !ignore(reference.value)) all.push({ ...reference, file });
+    }
+  }
+  return { checked, all };
+}
+
+export function instructionPathsChanged(cwd: string, changed: string[], paths: string[]): boolean {
+  const triggers = ["AGENTS.md", "CLAUDE.md", "SKILL.md", "package.json"];
+  if (changed.some(compilePathPatterns([...triggers.map((name) => `**/${name}`), ...paths]))) {
+    return true;
+  }
+  if (changed.length === 0) return false;
+
+  const root = repositoryRoot(cwd);
+  const { all } = instructionReferences(root, listFiles(root), readHarnessSettings(root));
+  const names = new Set(changed.map((file) => path.posix.basename(file)));
+  return all.some(({ file, kind, value }) => {
+    if (kind === "script" || kind === "rule") return false;
+    if (kind === "path" && names.has(value)) return true;
+    const targets = kind === "path" ? candidates(file, value) : [localTarget(file, value)];
+    return targets.some((target) => {
+      if (target === undefined) return false;
+      const matches = compilePathPatterns([target, `${target}/**`]);
+      return changed.some(
+        (entry) =>
+          matches(entry) ||
+          (kind === "path" && target.includes("[") && path.posix.matchesGlob(entry, target)),
+      );
+    });
+  });
+}
+
 export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
   const cwd = repositoryRoot(directory);
   const settings = readHarnessSettings(cwd);
-  const ignore = ignoreSetting(settings);
-  const excluded = agentExclusion(objectSetting(settings.agents, "agents"));
   const files = [...new Set(listFiles(cwd))];
   const tracked = trackedFiles(cwd);
   const basename = new Map<string, string[]>();
@@ -128,16 +165,7 @@ export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
   }
   const knownLowercase = new Set([...known].map((file) => file.toLowerCase()));
   const trackedLowercase = new Set(tracked.map((file) => file.toLowerCase()));
-  const all: DocReference[] = [];
-  let checked = 0;
-  for (const file of instructionFiles(files, excluded)) {
-    const text = readDocument(cwd, file);
-    if (text === undefined) continue;
-    checked++;
-    for (const reference of references(text, file === AGENTS)) {
-      if (!ignore(reference.target) && !ignore(reference.value)) all.push({ ...reference, file });
-    }
-  }
+  const { checked, all } = instructionReferences(cwd, files, settings);
 
   const ignoreTargets = new Set<string>();
   for (const { kind, value, file } of all) {
@@ -236,7 +264,18 @@ export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
     const message = problem(reference);
     if (!message) continue;
     const { file, line, target, kind } = reference;
-    findings.push({ file, line, kind, target, message, fix: FIXES[kind] });
+    findings.push(
+      finding({
+        ruleId: `agents-docs/${kind}`,
+        file,
+        line,
+        kind,
+        target,
+        message,
+        fix: FIXES[kind],
+        docs: DOCS,
+      }),
+    );
   }
   return { ok: findings.length === 0, checked, findings };
 }

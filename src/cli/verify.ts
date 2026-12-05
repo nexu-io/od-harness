@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
+import { instructionPathsChanged, runAgentsDocs } from "./agents/docs.ts";
 import { EnvironmentError, changedFiles, listFiles, resolveRef } from "./git.ts";
 import {
   commandDocs,
@@ -17,7 +18,6 @@ import {
   type TestProject,
   type VerifyConfig,
 } from "./verify-config.ts";
-import { instructionPathsChanged } from "./verify-docs.ts";
 import { lintChanged } from "./verify-lint.ts";
 import {
   commandOutput,
@@ -319,7 +319,12 @@ function checkRegistry(
   }
 
   if (config.agentsDocs && (ci || instructionPathsChanged(cwd, changed, config.agentsDocs.paths))) {
-    tasks.push(commandTask(cwd, base, "agents-docs", config.agentsDocs.run));
+    tasks.push({
+      id: "agents-docs",
+      async run() {
+        return { findings: runAgentsDocs({ cwd }).findings, notes: [] };
+      },
+    });
   }
   return [...tasks, ...prepare, ...typecheck, ...tests, ...extra];
 }

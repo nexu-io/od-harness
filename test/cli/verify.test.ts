@@ -3,6 +3,7 @@ import { chmodSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { runAgentsDocs } from "../../src/cli/agents/docs.ts";
 import { childEnv } from "../../src/cli/child-env.ts";
 import type { Finding } from "../../src/cli/reporter.ts";
 import { verifyBase } from "../../src/cli/verify-config.ts";
@@ -422,7 +423,7 @@ it("runs only applicable checks and schedules no more than three concurrently", 
       paths: ["src/**"],
     })),
     prepare: [{ run: "node task.mjs prepare", when: "typecheck" }],
-    agentsDocs: { run: "node task.mjs docs", paths: ["reference.md"] },
+    agentsDocs: { paths: ["reference.md"] },
     extra: [
       { id: "quick", run: "node task.mjs extra", quick: true, when: ["src/**"] },
       { id: "slow", run: "node task.mjs slow", when: "always" },
@@ -452,22 +453,36 @@ it("runs only applicable checks and schedules no more than three concurrently", 
   expect(events.indexOf("end prepare")).toBeLessThan(events.indexOf("start a"));
 });
 
-it("runs the instruction checker for a deleted document reference", () => {
+it("reports the agents docs findings in process when a linked file is deleted", () => {
   config({
     lint: false,
     size: false,
     ratchet: false,
-    agentsDocs: { run: "node -e 'process.exit(0)'" },
+    agentsDocs: {},
   });
-  repo.write("AGENTS.md", "Read [the guide](docs/guide.md).\n");
-  repo.write("docs/guide.md", "Guide\n");
+  repo.write("AGENTS.md", "Read [the guide](docs/quick%20start.md).\n");
+  repo.write("docs/quick start.md", "Guide\n");
   const base = repo.commit();
   repo.write("unrelated.txt", "changed\n");
   expect(verify(["--quick", "--base", base, "--json"], 0).checks).toEqual([]);
-  repo.remove("docs/guide.md");
-  expect(verify(["--quick", "--base", base, "--json"], 0).checks.map(({ id }) => id)).toEqual([
-    "agents-docs",
+  repo.remove("docs/quick start.md");
+  const result = verify(["--quick", "--base", base, "--json"], 1);
+  expect(result.checks).toMatchObject([
+    {
+      id: "agents-docs",
+      status: "failed",
+      findings: [
+        {
+          ruleId: "agents-docs/link",
+          file: "AGENTS.md",
+          line: 1,
+          target: "docs/quick%20start.md",
+          fix: expect.any(String),
+        },
+      ],
+    },
   ]);
+  expect(result.checks[0]?.findings).toEqual(runAgentsDocs({ cwd: repo.dir }).findings);
 });
 
 it("runs configured full test and extra commands in CI regardless of changed paths", () => {

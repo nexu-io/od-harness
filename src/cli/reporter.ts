@@ -10,6 +10,10 @@ export interface Finding {
   exemption: string;
   docs: string;
   isNew: boolean | null;
+  kind?: string;
+  target?: string;
+  bytes?: number;
+  limit?: number;
 }
 
 export interface Outcome {
@@ -144,5 +148,6 @@ export function formatFinding(item: Finding): string {
   const location = [item.file, item.line, item.column].filter((part) => part !== null).join(":");
   const at = location ? ` ${location}` : "";
   const added = item.isNew ? " [new]" : "";
-  return `  ${item.ruleId}${at}${added}\n    Violation: ${item.message}\n    Fix: ${item.fix}\n    Exemption: ${item.exemption}\n    Docs: ${item.docs}`;
+  const message = item.target ? `${item.target}: ${item.message}` : item.message;
+  return `  ${item.ruleId}${at}${added}\n    Violation: ${message}\n    Fix: ${item.fix}\n    Exemption: ${item.exemption}\n    Docs: ${item.docs}`;
 }

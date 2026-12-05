@@ -141,7 +141,7 @@ function run(
       );
       return printOutcome(
         `agents ${sub}`,
-        { ok: result.ok, errors, notes: [], findings: [] },
+        { ...result, errors, notes: [] },
         `${result.checked} files checked`,
         "text",
       );
@@ -303,7 +303,12 @@ export function main(
   const [command, ...rest] = argv;
   const outputCommand = command === "baseline" && rest[0] === "move" ? "baseline move" : command;
   const onError = (error: unknown): number => {
-    if (outputCommand && jsonRequested(rest, command === "verify")) {
+    if (
+      outputCommand &&
+      command !== "agents" &&
+      command !== "lint-scope" &&
+      jsonRequested(rest, command === "verify")
+    ) {
       return printError(outputCommand, error);
     }
     if (

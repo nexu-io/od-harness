@@ -37,7 +37,7 @@ export interface VerifyConfig {
   typecheck: Project[];
   tests: TestProject[];
   extra: Extra[];
-  agentsDocs: Project | undefined;
+  agentsDocs: { paths: string[] } | undefined;
 }
 
 function invalid(key: string, expected: string): never {
@@ -140,8 +140,6 @@ export function readVerifyConfig(cwd: string): VerifyConfig {
       agentsDocs === undefined
         ? undefined
         : {
-            id: "agents-docs",
-            run: string(agentsDocs.run, "agentsDocs.run"),
             paths: paths(agentsDocs.paths, "agentsDocs.paths", []),
           },
   };
