@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import backend from "oxlint-tsgolint/package.json" with { type: "json" };
 import { parse } from "yaml";
 import {
   type Diagnostic,
@@ -127,9 +128,17 @@ check(
   "the tarball leaves out docs/upstream (issue drafts)",
   !packed.some((f) => f.startsWith("package/docs/upstream/")),
 );
-const manifest = JSON.parse(
-  must("tar", ["-xzOf", tarball, "package/package.json"], work),
-) as Record<string, unknown>;
+const manifest = JSON.parse(must("tar", ["-xzOf", tarball, "package/package.json"], work)) as {
+  [key: string]: unknown;
+  peerDependencies: Record<string, string>;
+  peerDependenciesMeta: Record<string, { optional?: boolean }>;
+};
+check(
+  "the tarball ships the type-aware preset with an exact optional tsgolint peer",
+  packed.includes("package/presets/type-aware.json") &&
+    manifest.peerDependencies["oxlint-tsgolint"] === backend.version &&
+    manifest.peerDependenciesMeta["oxlint-tsgolint"]?.optional === true,
+);
 check(
   "package.json is publishable: Apache-2.0, not private, public access under the alpha tag",
   manifest.license === "Apache-2.0" &&

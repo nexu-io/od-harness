@@ -54,6 +54,7 @@ Create `.oxlintrc.json` at the repository root:
 - `od/no-product-literal` defaults to the full product names (`opengame`, `openmotion`), because the short ids `game` and `motion` are also ordinary words in product code. Platform repositories, where the short ids are product identities (manifest `name`, `/api/<name>/`), list them explicitly: `"od/no-product-literal": ["error", { "products": ["opengame", "openmotion", "game", "motion"] }]`.
 - `react-compiler`: add `./node_modules/@opendesignai/harness/presets/react-compiler.json` after `base` in `extends`. od-platform extends it from the start. A product repository adds it in the change that turns React Compiler on. The preset enables the eight compiler correctness rules that `base` disables, plus `react/unsupported-syntax`. See [ADR 0002](decisions/0002-react-compiler-rules.md).
 - With `categories.suspicious: "error"`, `base` keeps `react/exhaustive-effect-dependencies`, `react/hooks`, and `react/memo-dependencies` off. That category still enables `react/capitalized-calls`. For direct opt-in and factory exceptions, see [optional `react/capitalized-calls`](decisions/0002-react-compiler-rules.md#optional-reactcapitalized-calls).
+- `type-aware`: opt in after `base` once lint can resolve your project's types. See [Type-aware linting](#type-aware-linting).
 - `extends` takes file paths, not package names, so keep the `./node_modules/…` prefix.
 - The base preset reports unused disable directives as errors (`options.reportUnusedDisableDirectives`) and fails the run on warnings (`options.denyWarnings`); there is no need to repeat either here. A rule this file sets to `"warn"` therefore fails the run like an error: during adoption, baseline its findings or turn it off rather than leave it at `warn`.
 - The base preset already turns `od/no-cjk-literal` off in tests and fixtures (`*.test.*`, `*.spec.*`, `__tests__/`, `__fixtures__/`, `fixtures/`). Exclude the repository's own i18n catalog, as `ignorePatterns` does above.
@@ -76,6 +77,34 @@ Add scripts:
 ```
 
 The scripts also tell knip that `oxlint` and `@opendesignai/harness` are in use, so `od-harness unused` does not report the two new devDependencies in the adoption change.
+
+### Type-aware linting
+
+Install the exact backend version as a direct dev dependency when opting in. The harness declares it as an optional peer. Oxlint exits with status 1 if it cannot find the backend executable. Oxlint 1.95 and 1.96 require tsgolint 7.0.2008 or later. Every harness PR that upgrades Oxlint must upgrade the tsgolint pin in the same PR.
+
+```sh
+pnpm add -D --save-exact oxlint-tsgolint@7.0.2009
+# or: npm install -D --save-exact oxlint-tsgolint@7.0.2009
+```
+
+Add `./node_modules/@opendesignai/harness/presets/type-aware.json` to the root `.oxlintrc.json`'s `extends` array after `base`. The preset sets `options.typeAware: true` for ordinary lint, hooks and baseline generation. It enables `typescript/no-floating-promises`, `typescript/no-misused-promises` and `typescript/await-thenable` as errors.
+
+1. **Resolve cross-package types on a clean checkout.** Point `compilerOptions.paths` at workspace package sources, or add a `"source"` condition to package `exports` and enable it with `customConditions: ["source"]`. If lint reads built `.d.ts` files instead, build before lint in CI and locally. With `gates.yml`, a caller can set `lint: false` and put `pnpm build && pnpm exec oxlint --deny-warnings --format github` on one line in `commands`. Without source mappings or built declarations, unresolved types can silently hide violations.
+2. **Make TS 7 compiler options explicit.** Give tsgolint a root `tsconfig.json` that covers the linted projects. A solution config can use `"files": []` and reference the frontend and backend configs. Set `rootDir` to the common source root when a project spans directories. TypeScript 7 defaults to an empty `types` list and enables `strict`, so list needed ambient types explicitly and set `strict` to the intended value for each project. In the product snapshots, tracking needed `rootDir: ".."` and `types: ["node"]`, and the backend needed `strict: false` to preserve its compiler settings. Include linted test helpers in a suitable tsconfig so single-file hooks and full runs use the same project settings.
+3. **Set a backend override if the backend still uses `strict: false`.** Scope the following `overrides` entry to the backend files in your root `.oxlintrc.json`. With non-strict null checking, conditionals produced false positives in the product snapshots. Leave `checksVoidReturn.attributes` at its default, `true`.
+
+   ```json
+   {
+     "files": ["gateway/**", "server.ts"],
+     "rules": {
+       "typescript/no-misused-promises": ["error", { "checksConditionals": false }]
+     }
+   }
+   ```
+
+4. **Generate suppressions with the final tsconfigs and lint overrides.** Where the repository permits a baseline, run `pnpm exec oxlint --suppress-all` with the same type resolution and lint scope that CI uses, then verify with `pnpm exec oxlint`. For a repository with an existing baseline, include the opt-in `.oxlintrc.json` change so the ratchet can recognize the three newly enabled rule IDs. Repositories that adopt with zero debt fix the findings in the opt-in change.
+
+See [ADR 0004](decisions/0004-type-aware-rules.md) for the trial results and decision.
 
 ### Lint scope
 
@@ -185,7 +214,7 @@ A repository whose code already passes (od-platform) adopts without baselines:
 
 - do not run `oxlint --suppress-all` or `od-harness size --init`, and do not commit `oxlint-suppressions.json` or `.harness/size-baseline.json`;
 - every violation fails CI from the first day and is fixed, never frozen;
-- `od-harness ratchet` rejects any later change that creates either baseline file, also a harness upgrade or a change to `.oxlintrc.json`, and also when an administrator merges without owner review, as long as the caller's workflow keeps `ratchet` on (turning a gate off is a reviewed workflow change). This keeps the repository at zero: violations that an upgrade or a config change brings, including a newly extended `react-compiler` preset, are fixed in that change, not frozen.
+- `od-harness ratchet` rejects any later change that creates either baseline file, also a harness upgrade or a change to `.oxlintrc.json`, and also when an administrator merges without owner review, as long as the caller's workflow keeps `ratchet` on (turning a gate off is a reviewed workflow change). This keeps the repository at zero: violations that an upgrade or a config change brings, including a newly extended `react-compiler` or `type-aware` preset, are fixed in that change, not frozen.
 
 ## 5. Call the gate in CI
 
