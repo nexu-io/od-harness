@@ -2,6 +2,7 @@
 import { parseArgs } from "node:util";
 import { runBaselineMove } from "./baseline-move.ts";
 import { runClones } from "./clones.ts";
+import { systemErrorLine } from "./fs-errors.ts";
 import { VERSION } from "../plugin/version.ts";
 import { EnvironmentError, MOVE_SIMILARITY, UsageError, requireWorkTree } from "./git.ts";
 import { runRatchet } from "./ratchet.ts";
@@ -158,9 +159,14 @@ export function main(argv: string[], cwd: string = process.cwd()): number {
       console.error(`od-harness: ${(error as Error).message}\n\n${HELP}`);
       return 2;
     }
+    const name = command === "baseline" ? "baseline move" : command;
     if (error instanceof EnvironmentError) {
-      const name = command === "baseline" ? "baseline move" : command;
       console.error(`od-harness ${name}: ${error.message}`);
+      return 2;
+    }
+    const systemError = systemErrorLine(error);
+    if (systemError !== null) {
+      console.error(`od-harness ${name}: ${systemError}`);
       return 2;
     }
     console.error(`od-harness: ${(error as Error).stack ?? String(error)}`);

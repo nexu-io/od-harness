@@ -2,10 +2,11 @@
 // readable line, never a stack trace, and a baseline entry Oxlint never writes does not get past
 // `ratchet`.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { hidingTags, nodeShebangFiles } from "../../src/cli/hiding.ts";
 import { main } from "../../src/cli/main.ts";
 import { existsExactly } from "../../src/cli/moves.ts";
 import { runSize } from "../../src/cli/size.ts";
@@ -144,6 +145,63 @@ describe("a symbolic link that points to itself", () => {
   it("holds no file when baseline moves look inside it", () => {
     loop("loop");
     expect(existsExactly(repo.dir, "loop/a.ts")).toBe(false);
+  });
+});
+
+describe("a file or directory that cannot be read", () => {
+  // Permissions do not stop root.
+  const asRoot = process.getuid?.() === 0;
+  const locked: string[] = [];
+  const lock = (file: string): void => {
+    chmodSync(path.join(repo.dir, file), 0);
+    locked.push(file);
+  };
+  afterEach(() => {
+    for (const file of locked.splice(0)) chmodSync(path.join(repo.dir, file), 0o755);
+  });
+
+  it.skipIf(asRoot)("fails size with one line that names the file", () => {
+    repo.write("src/a.ts", lines(3));
+    repo.write("src/secret.ts", lines(3));
+    repo.commit();
+    lock("src/secret.ts");
+    expectOneLine(["size"], repo.dir, /^od-harness size: EACCES: .*src\/secret\.ts/);
+  });
+
+  it.skipIf(asRoot)("fails baseline move with one line when a directory cannot be listed", () => {
+    repo.write("d/a.ts", lines(3));
+    repo.write(".harness/size-baseline.json", json({ files: { "d/a.ts": 900 } }));
+    repo.commit();
+    lock("d");
+    expectOneLine(
+      ["baseline", "move", "d/a.ts", "e/a.ts"],
+      repo.dir,
+      /^od-harness baseline move: EACCES: .*\/d'/,
+    );
+  });
+
+  it.skipIf(asRoot)("fails the checks for hidden code instead of reading the file as empty", () => {
+    repo.write("bin/tool", "#!/usr/bin/env node\n");
+    repo.write("src/a.ts", "/** @public */\nexport const a = 1;\n");
+    lock("bin/tool");
+    lock("src/a.ts");
+    expect(() => nodeShebangFiles(repo.dir, ["bin/tool"])).toThrow(/EACCES/);
+    expect(() => hidingTags(repo.dir, new Map([["src/a.ts", [[1, 2]]]]))).toThrow(/EACCES/);
+  });
+
+  it.skipIf(asRoot)(
+    "fails existsExactly instead of reading a directory it cannot list as empty",
+    () => {
+      repo.write("d/a.ts", lines(3));
+      lock("d");
+      expect(() => existsExactly(repo.dir, "d/a.ts")).toThrow(/EACCES/);
+    },
+  );
+
+  it("fails size with one line when the size baseline is a directory", () => {
+    repo.write("src/a.ts", lines(3));
+    repo.write(".harness/size-baseline.json/x", "");
+    expectOneLine(["size"], repo.dir, /^od-harness size: EISDIR: /);
   });
 });
 
