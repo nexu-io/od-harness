@@ -107,11 +107,13 @@ jobs:
       commands: pnpm test # optional: extra commands after the gates
 ```
 
-The workflow picks pnpm or npm from the lockfile and sets up Node from `.node-version`. Before installing, it checks that `@opendesignai/harness` uses an exact registry version in dependency fields, overrides and resolutions. Exact pins via `npm:` aliases and pnpm `catalog:` entries are supported. Both lockfile formats require integrity. pnpm entries must omit `tarball`, `directory` and `repo`, and npm entries must resolve under `https://registry.npmjs.org/@opendesignai/harness/-/`. Local, workspace, Git and direct HTTP(S) tarball sources fail the check.
+The workflow picks pnpm or npm from the lockfile and sets up Node from `.node-version`. Before installing, `Check harness source` requires an exact registry version for `@opendesignai/harness` in dependency fields, overrides and resolutions, including npm workspace member pins. Exact `npm:` aliases and pnpm catalogs, including `catalog:default`, are supported. The checker matches harness names and protocol prefixes case-insensitively. Both lockfile formats require integrity. pnpm entries must omit `tarball`, `directory` and `repo`. The checker rejects harness patches and checks registry settings in `.npmrc` and `pnpm-workspace.yaml` through the repository root. npm entries must resolve under `https://registry.npmjs.org/@opendesignai/harness/-/`. Local, workspace, Git and direct HTTP(S) tarball sources fail the check.
 
-After a frozen install, workflow revisions with lint scope run `od-harness lint-scope`, `oxlint --deny-warnings --format github`, `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"` by default. Each can be disabled independently. `clones` and `unused` default to false and use the same base when enabled. Oxlint and the harness gates annotate offending files on GitHub pull requests.
+After a frozen install, `Check harness bin` verifies that `node_modules/.bin/od-harness` resolves to the CLI declared inside the installed harness package.
 
-With a workflow ref that supports `use-verify` and harness `0.3.0-alpha.0` or newer, set `use-verify: true` to run `od-harness verify --ci --base "$HARNESS_BASE_REF"` using `.harness/config.json`. Verify runs lint scope by default and receives the base commit directly. It ignores the individual workflow inputs `lint-scope`, `lint`, `size`, `ratchet`, `clones` and `unused`. The workflow warns when their values differ from the defaults.
+Workflow revisions with lint scope run `od-harness lint-scope`, `oxlint --deny-warnings --format github`, `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"` by default. Each can be disabled independently. `clones` and `unused` default to false and use the same base when enabled. Oxlint and the harness gates annotate offending files on GitHub pull requests.
+
+`use-verify` defaults to `false`. With a workflow ref that supports it and harness `0.3.0-alpha.0` or newer, set `use-verify: true` to run `od-harness verify --ci --base "$HARNESS_BASE_REF"` using `.harness/config.json`. Verify runs lint scope by default and uses the base commit directly. It ignores the individual workflow inputs `lint-scope`, `lint`, `size`, `ratchet`, `clones` and `unused`. The workflow warns when their values differ from the defaults.
 
 Both modes run through `pnpm exec` or `npx --no-install`, then run each line of `commands` and report all command failures. [Adoption guide](docs/adopting.md#5-call-the-gate-in-ci)
 
@@ -157,7 +159,7 @@ pnpm hit-compare <snapshot-dir>...  # ESLint vs Oxlint hits on real code (after 
 | `test/`                   | RuleTester cases (`test/rules/*.cases.ts`), Oxlint conformance, CLI, presets, workflow tests                                |
 | `docs/`                   | rule pages, adoption guide, decision records; upstream issue drafts (`docs/upstream/`, not packed)                          |
 | `tools/ts-eslint-parser/` | tests and `scripts/hit-compare.ts` only: typescript-eslint's parser pinned to TypeScript 6                                  |
-| `scripts/`                | `smoke-pack.ts`, `trial.ts`, `hit-compare.ts`                                                                               |
+| `scripts/`                | `smoke-pack.ts`, `trial.ts`, `hit-compare.ts`, `check-harness-source.ts` and `check-harness-bin.ts`                         |
 
 This repository lints itself with the base rule set (`.oxlintrc.json` loads both plugins from `src/`) and, as od-platform does, the `import` and `vitest` plugins, the `suspicious` category, `typescript/no-explicit-any` and `import/no-cycle`. `vitest/valid-expect` allows Vitest's message argument (`expect(value, message)`), `vitest/expect-expect` counts helpers named `expect*` and `assert*` as assertions, and `vitest/valid-title` accepts test names taken from fixtures. `unicorn/no-array-sort` requires `toSorted()`. `vitest/no-conditional-expect` stays off because the table-driven tests only check a message in the cases that expect one. Splitting those tables would duplicate them.
 
