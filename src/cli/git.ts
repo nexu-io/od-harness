@@ -225,7 +225,8 @@ function headerPath(text: string): string {
  * moved file only counts its edited lines; untracked files count whole. Every file is compared as
  * text (`--text`): otherwise a `-diff` or `binary` attribute in .gitattributes, or a NUL byte,
  * makes git print "Binary files … differ" without lines, and the change would seem to touch none.
- * `pathspecs` keeps real binary files out of that comparison (an empty list selects every file).
+ * `pathspecs` keeps binary files with other extensions out of that comparison (an empty list selects
+ * every file).
  */
 export function changedLines(
   cwd: string,
