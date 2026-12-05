@@ -33,7 +33,7 @@ export const DEFAULT_DEADLINE_MS: Readonly<Record<AgentKind, number>> = {
 };
 
 export function hookDeadlineMs(agent: AgentKind, event: HookEventKind): number {
-  return event === "stop" ? 50_000 : DEFAULT_DEADLINE_MS[agent];
+  return event === "stop" ? 170_000 : DEFAULT_DEADLINE_MS[agent];
 }
 
 interface HookRuntimeContext extends Omit<HookEvalContext, "cwd"> {

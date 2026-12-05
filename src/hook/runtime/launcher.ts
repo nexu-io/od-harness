@@ -42,13 +42,13 @@ export function hookCommand(
       type: "command",
       command: "node",
       args: ["-e", LAUNCHER, agent, event],
-      timeout: event === "stop" ? 60 : 5,
+      timeout: event === "stop" ? 180 : 5,
       ...(event === "pre-bash" || event === "pre-edit" ? { onFailure: "block" } : {}),
     };
   }
   return {
     type: "command",
     command: `node -e "${LAUNCHER}" ${agent} ${event}`,
-    timeout: event === "stop" ? 60 : 10,
+    timeout: event === "stop" ? 180 : 10,
   };
 }

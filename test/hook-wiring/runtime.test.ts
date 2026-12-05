@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { childEnv } from "../../src/cli/child-env.ts";
+import { hookDeadlineMs } from "../../src/hook/define.ts";
 import { hookCommand } from "../../src/hook/runtime/launcher.ts";
 import type { AgentKind, HookEventKind } from "../../src/hook/types.ts";
 
@@ -484,9 +485,13 @@ describe("wiring review regressions", () => {
 
   it.each(["cc", "codex", "agy"] as const)("E14 configures the hook timeouts for %s", (agent) => {
     const preTimeout = agent === "cc" ? 5 : 10;
+    const preDeadline = agent === "cc" ? 4_000 : 8_000;
     expect(hookCommand(agent, "pre-bash").timeout).toBe(preTimeout);
     expect(hookCommand(agent, "pre-edit").timeout).toBe(preTimeout);
-    expect(hookCommand(agent, "stop").timeout).toBe(60);
+    expect(hookDeadlineMs(agent, "pre-bash")).toBe(preDeadline);
+    expect(hookDeadlineMs(agent, "pre-edit")).toBe(preDeadline);
+    expect(hookCommand(agent, "stop").timeout).toBe(180);
+    expect(hookDeadlineMs(agent, "stop")).toBe(170_000);
   });
 
   it.each(["cc", "agy"] as const)(

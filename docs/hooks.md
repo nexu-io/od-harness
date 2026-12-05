@@ -20,7 +20,7 @@ installation in a fresh clone and reports load failures separately.
 | Event                  | Claude Code timeout / internal deadline | Codex and Antigravity timeout / internal deadline |
 | ---------------------- | --------------------------------------- | ------------------------------------------------- |
 | `pre-bash`, `pre-edit` | 5 s / 4 s                               | 10 s / 8 s                                        |
-| `stop`                 | 60 s / 50 s                             | 60 s / 50 s                                       |
+| `stop`                 | 180 s / 170 s                           | 180 s / 170 s                                     |
 
 The `timeout` field in `.codex/hooks.json` is part of the Codex hook trust hash.
 Changing it after the first release requires users to trust the hook again.
