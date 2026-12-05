@@ -1,6 +1,6 @@
 // Throwaway git repositories for CLI tests.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -23,7 +23,7 @@ export function lines(count: number): string {
 }
 
 export function createRepo(): TempRepo {
-  const dir = mkdtempSync(path.join(tmpdir(), "od-harness-cli-"));
+  const dir = mkdtempSync(path.join(realpathSync.native(tmpdir()), "od-harness-cli-"));
   const git = (...args: string[]): string =>
     execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -53,7 +53,7 @@ export function createRepo(): TempRepo {
       return git("rev-parse", "HEAD");
     },
     cleanup() {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     },
   };
 }
