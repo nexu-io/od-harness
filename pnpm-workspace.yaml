@@ -28,6 +28,22 @@ catalogs:
   typescript-estree:
     typescript: 6.0.3
 
+# Supply-chain settings, written out so that they hold whatever pnpm's defaults become. Checked
+# against pnpm 12.26.0 (packageManager): it rejects settings it does not know, and the defaults are
+# those of https://pnpm.io/settings/dependency-resolution and https://pnpm.io/settings/build.
+# A version is installed only once it is a day old (default 1440 minutes).
+minimumReleaseAge: 1440
+# Without a version old enough, the install fails instead of excluding the package (default: true
+# only when minimumReleaseAge is set explicitly, as here).
+minimumReleaseAgeStrict: true
+# Fail when a version is published with less trust evidence (provenance, trusted publishing) than
+# an earlier one (default: off).
+trustPolicy: no-downgrade
+# Only direct dependencies may come from git or tarball URLs (default: true).
+blockExoticSubdeps: true
+# Fail on dependency build scripts nobody approved (default: true).
+strictDepBuilds: true
+
 permissions:
   tsdown:
     skills: false
