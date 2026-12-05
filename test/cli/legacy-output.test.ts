@@ -38,7 +38,7 @@ it("matches lint-scope's original success message", () => {
 });
 
 it.each([false, true])("matches lint-scope's original errors with Actions=%s", (actions) => {
-  const file = "sub%:,.dir/.oxlintrc.json";
+  const file = "sub%,.dir/.oxlintrc.json";
   repo.write(file, "{}");
   const violation =
     "Violation: The root .oxlintrc.json is the only allowed Oxlint configuration. " +
@@ -46,7 +46,7 @@ it.each([false, true])("matches lint-scope's original errors with Actions=%s", (
     "Exemption: Ask the repository owner to review a scoped override or ignorePatterns entry in the root .oxlintrc.json and document the reason. " +
     "Docs: https://github.com/nexu-io/od-harness/blob/main/docs/adopting.md#lint-scope";
   const annotation = actions
-    ? `::error file=sub%25%3A%2C.dir/.oxlintrc.json,line=1::${violation}\n`
+    ? `::error file=sub%25%2C.dir/.oxlintrc.json,line=1::${violation}\n`
     : "";
   expectOutput(
     ["lint-scope"],

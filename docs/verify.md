@@ -12,6 +12,7 @@ od-harness verify --ci --base "$HARNESS_BASE_REF"
 | Check               | Quick                                                        | Default                                                | CI                           |
 | ------------------- | ------------------------------------------------------------ | ------------------------------------------------------ | ---------------------------- |
 | Oxlint              | Changed JavaScript and TypeScript files                      | Changed JavaScript and TypeScript files                | Entire repository            |
+| Lint scope          | Entire repository                                            | Entire repository                                      | Entire repository            |
 | Size and ratchet    | Entire repository                                            | Entire repository                                      | Entire repository            |
 | Typecheck           | Affected configured projects                                 | Affected configured projects                           | All configured projects      |
 | Agent instructions  | If instructions, package scripts or referenced paths changed | Same as quick                                          | Every run                    |
@@ -19,7 +20,9 @@ od-harness verify --ci --base "$HARNESS_BASE_REF"
 | Clones and unused   | Skipped                                                      | When enabled                                           | When enabled                 |
 | Tests               | Skipped                                                      | Matching tests and changed tests for affected projects | All configured test projects |
 
-Quick and default mode compare the working tree with the merge base of `HEAD` and the selected ref. This includes committed, staged, unstaged and unignored untracked changes. Local lint runs on files that still exist. A deleted source file can trigger typecheck, surviving related tests and extras for its path. Deleting only a test file does not select a test project. Deletions still participate in the ratchet and can trigger a check for broken instruction references. Git compares changed lines as text, including files marked `binary` or `-diff`. When Oxlint reports a rule above its frozen count, verify identifies diagnostics on changed lines and groups the other occurrences.
+Quick and default mode compare the working tree with the merge base of `HEAD` and the selected ref. This includes committed, staged, unstaged and unignored untracked changes. Local lint runs on files that still exist. A deleted source file can trigger typecheck, surviving related tests and extras for its path. Verify skips a local test project if its only candidates are deleted and no matching tests survive. Deletions still participate in the ratchet and can trigger a check for broken instruction references. Git compares changed lines as text, including files marked `binary` or `-diff`. When Oxlint reports a rule above its frozen count, verify identifies diagnostics on changed lines and groups the other occurrences.
+
+The `lint-scope` check guards alternate lint configs and ignored tracked files in every mode. To omit it for a run, pass `--skip lint-scope`.
 
 The local base ref comes from `--base <ref>`, then a nonblank `OD_HARNESS_BASE`, then `verify.base`, then `origin/main`. For example, the pilot branch can commit `"verify": {"base": "origin/pilot/mfe"}` in `.harness/config.json`. An unavailable ref or history without a merge base exits 2 with a fetch hint. CI requires `--base <ref>` and compares directly with that commit, which must be available in the checkout.
 
@@ -53,11 +56,8 @@ Set repository-specific checks in the owner-reviewed `.harness/config.json`. A r
         "roots": ["tests/backend"]
       }
     ],
-    "agentsDocs": { "run": "pnpm agents-docs", "paths": ["docs/contributing/**"] },
-    "extra": [
-      { "id": "lint-scope", "run": "pnpm lint:scope", "when": "always", "quick": true },
-      { "id": "format", "run": "pnpm format:check", "when": ["docs/**", "src/**"] }
-    ]
+    "agentsDocs": { "paths": ["docs/contributing/**"] },
+    "extra": [{ "id": "format", "run": "pnpm format:check", "when": ["docs/**", "src/**"] }]
   }
 }
 ```
@@ -65,9 +65,9 @@ Set repository-specific checks in the owner-reviewed `.harness/config.json`. A r
 - `lint`, `size` and `ratchet` default to true. `clones` and `unused` default to false, matching the default workflow inputs. Set the booleans to match the gates enabled in CI.
 - `prepare` commands run in order before selected typechecks and tests. `when` accepts `typecheck`, `tests` and `typecheck|tests` (the default). CI runs all preparation commands.
 - `typecheck[].paths` and `tests[].paths` select affected projects locally and default to all paths. Patterns are repository-relative and accept `*`, `**` and `?`. CI selects all projects.
-- `tests[].roots` adds directories, searched recursively, to the source file's own directory. For each changed JavaScript or TypeScript source, verify takes the basename before the first dot and looks for `<stem>*.test.*`. For example `Dock.view.tsx` matches `DockTabs.test.tsx`. Changed tests in project paths or roots also run. Verify passes absolute paths to the runner so it can select files below a custom Vitest root. A selected project with zero matched files, or a runner that reports zero tests or files, fails. A project with no changes in scope is skipped locally.
+- `tests[].roots` adds directories, searched recursively, to the source file's own directory. For each changed JavaScript or TypeScript source, verify takes the basename before the first dot and looks for `<stem>*.test.*`. For example `Dock.view.tsx` matches `DockTabs.test.tsx`. Changed tests must be in project paths or roots and match the glob when one is configured. Verify passes absolute paths to the runner so it can select files below a custom Vitest root. A project with a current test candidate and zero matched files fails, as does a runner that reports zero tests or files.
 - `tests[].config` selects a Vitest configuration. Verify looks for Vitest from the config directory, then from the repository root, then on `PATH`. Vitest evaluates its own include patterns relative to its configured root, which defaults to the repository root. `tests[].glob` filters both changed and discovered test files locally and supplies the CI file selection for the Node runner. Set `tests[].run` to use a specific repository command in CI. Otherwise verify runs the configured runner without the local changed-file selection.
-- `agentsDocs.run` runs the repository's instruction checker. Changes to `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `package.json` or paths referenced by those instructions trigger it locally. `agentsDocs.paths` adds watched paths.
+- Set `verify.agentsDocs` to `{}` to enable the same reference check as [`od-harness agents docs`](agents.md). Changes to instruction files, package manifests or paths referenced by those instructions trigger it locally. `verify.agentsDocs.paths` adds watched paths. Use `verify.extra` for a custom shell check previously configured with `verify.agentsDocs.run`.
 - `extra[].when` is `"always"` by default. It also accepts a path pattern or array of patterns, matched against changed paths including deletions. Quick mode requires both a matching `when` and `quick: true`. CI runs all extras in their listed order.
 - Shell commands run from the repository root with Bash, local package binaries on `PATH`, and the resolved commit in `HARNESS_BASE_REF`. Verify runs at most three checks at a time.
 
@@ -77,7 +77,7 @@ Set repository-specific checks in the owner-reviewed `.harness/config.json`. A r
 
 A verify report has `version`, `command`, `mode`, `base` (commit SHA), `changedFiles`, `checks`, `ok`, `exitCode` and `durationMs`. `changedFiles` lists changed files still present on disk. A check has `id`, `status` (`passed`, `failed`, `error` or `skipped`), `durationMs`, `notes` and `findings`. A setup error has a `setup` check. Other commands report `version`, `command`, `ok`, `exitCode`, `summary`, `notes` and `findings` directly. When `ratchet --merge-base` skips the comparison, its JSON report has `exitCode: 0`, an empty `findings` array and a `skipped` string with the reason.
 
-Every Finding has the same fields.
+Every Finding includes these fields.
 
 | Field                    | Meaning                                                                       |
 | ------------------------ | ----------------------------------------------------------------------------- |
@@ -88,5 +88,7 @@ Every Finding has the same fields.
 | `exemption`              | The supported exemption, if any                                               |
 | `docs`                   | URL for the rule or check                                                     |
 | `isNew`                  | Whether lint located the diagnostic on a changed line, or `null` when unknown |
+
+`agents docs --json` and `agents size --json` still write bare arrays with `kind` and `target` on each Finding. Size findings also include `bytes` and `limit`. Both arrays now include the shared fields above. Verify includes `kind` and `target` on findings from its `agents-docs` check.
 
 Exit codes are 0 if all selected checks pass, 1 if a check finds a violation and 2 for invalid usage or a check that cannot run.
