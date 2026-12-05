@@ -44,6 +44,26 @@ export function changedPaths(cwd: string, commit: string): string[] {
 }
 
 /**
+ * Paths, relative to `cwd`, that the working tree adds, changes, deletes or moves relative to
+ * `commit` (a move counts under both paths), plus untracked files that are not ignored.
+ */
+export function changedFiles(cwd: string, commit: string): string[] {
+  const diff = git(cwd, [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--name-only",
+    "-z",
+    "--no-renames",
+    "--relative",
+    commit,
+    "--",
+  ]);
+  const untracked = git(cwd, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  return `${diff}\0${untracked}`.split("\0").filter(Boolean);
+}
+
+/**
  * Tracked files that ignore rules exclude, relative to `cwd`, limited to `pathspecs`: the rules
  * of .gitignore files, .git/info/exclude and core.excludesFile, or with `perDirectory` only those
  * of the files with that name in each directory (for example `.ignore`).

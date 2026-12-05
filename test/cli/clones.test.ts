@@ -5,7 +5,7 @@ import path from "node:path";
 import { runJscpd } from "jscpd";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { JSCPD_SETTINGS, runClones } from "../../src/cli/clones.ts";
-import { JSCPD_EXTENSIONS } from "../../src/cli/hiding.ts";
+import { JSCPD_EXTENSIONS, nodeShebangFiles } from "../../src/cli/hiding.ts";
 import { createRepo, type TempRepo } from "./repo.ts";
 
 let repo: TempRepo;
@@ -334,6 +334,29 @@ describe("od-harness clones", () => {
     },
   );
 
+  it("fails on jscpd:ignore markers around a new clone in a node-shebang file without a script extension", () => {
+    repo.write("src/a.js", `export const a = 1;\n${jsBlock("first")}`);
+    repo.write("src/other.js", "export const other = 3;\n");
+    const base = repo.commit("base");
+    repo.write("bin/tool", `#!/usr/bin/env node\n${jsBlock("second")}`);
+    const plain = runClones({ cwd: repo.dir, base });
+    expect(plain.ok).toBe(false);
+    expect(plain.errors[0]).toMatch(/^A new duplicated fragment /);
+    expect(plain.errors[1]).toMatch(/bin\/tool:2-/);
+    repo.write(
+      "bin/tool",
+      `#!/usr/bin/env node\n// jscpd:ignore-start\n${jsBlock("second")}// jscpd:ignore-end\n`,
+    );
+    repo.commit("hide a copy");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    // jscpd hides the copy: the markers are what fails.
+    expect(result.errors.join("\n")).not.toMatch(/duplicated fragment/);
+    expect(result.errors[0]).toMatch(
+      /^This change adds jscpd:ignore markers .*: bin\/tool \(2\)\./,
+    );
+  });
+
   it("leaves jscpd:ignore markers alone that the change does not touch", () => {
     repo.write("src/m.ts", "// jscpd:ignore-start\nexport const m = 1;\n// jscpd:ignore-end\n");
     const base = setup();
@@ -383,6 +406,36 @@ describe("od-harness clones", () => {
       );
     },
   );
+
+  it("fails on a tracked clone in a node-shebang file that .gitignore excludes", () => {
+    repo.write("src/a.js", `export const a = 1;\n${jsBlock("first")}`);
+    repo.write("src/other.js", "export const other = 3;\n");
+    const base = repo.commit("base");
+    repo.write(".gitignore", "bin/tool\n");
+    repo.write("bin/tool", `#!/usr/bin/env node\n${jsBlock("second")}`);
+    repo.stage(".gitignore");
+    repo.git("add", "-f", "bin/tool");
+    repo.commit("hide a copy");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      /^jscpd does not scan these tracked files, .*or the ignore rules: bin\/tool\. /,
+    );
+  });
+
+  it("fails when the change ignores an existing node-shebang file from the base", () => {
+    repo.write("bin/tool", `#!/usr/bin/env node\n${jsBlock("first")}`);
+    repo.write("src/other.js", "export const other = 3;\n");
+    const base = repo.commit("base");
+    repo.write(".gitignore", "bin/tool\n");
+    repo.write("src/c.js", `export const c = 4;\n${jsBlock("second")}`);
+    repo.commit("ignore the original, then copy it");
+    const result = runClones({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toMatch(
+      /or the ignore rules: bin\/tool\. The gate cannot see their clones/,
+    );
+  });
 
   it("fails when the change ignores the existing copy of a clone it adds", () => {
     repo.write("src/a.ts", `export const a = 1;\n${block("first")}`);
@@ -495,6 +548,56 @@ describe("JSCPD_EXTENSIONS", () => {
           .map((name) => name.slice(name.lastIndexOf(".") + 1)),
       );
       expect([...scanned].sort()).toEqual([...JSCPD_EXTENSIONS].sort());
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it("pins the node shebangs jscpd scans as JavaScript (review on a jscpd upgrade)", () => {
+    const shebangs: [string, string][] = [
+      ["env-node", "#!/usr/bin/env node"],
+      ["usr-node", "#!/usr/bin/node"],
+      ["env-nodejs", "#!/usr/bin/env nodejs"],
+      ["env-ts-node", "#!/usr/bin/env ts-node"],
+      ["env-s-node", "#!/usr/bin/env -S node --no-warnings"],
+      ["env-deno", "#!/usr/bin/env deno"],
+      ["env-bun", "#!/usr/bin/env bun"],
+      ["env-tsx", "#!/usr/bin/env tsx"],
+      ["bin-sh", "#!/bin/sh"],
+      ["no-shebang", ""],
+    ];
+    for (const dir of ["one", "two"]) {
+      for (const [name, header] of shebangs) {
+        repo.write(`${dir}/${name}`, header ? `${header}\n${jsBlock("same")}` : jsBlock("same"));
+      }
+    }
+    const temp = mkdtempSync(path.join(tmpdir(), "od-harness-jscpd-shebang-"));
+    try {
+      writeFileSync(path.join(temp, "jscpd.json"), JSON.stringify(JSCPD_SETTINGS));
+      const args = ["--config", path.join(temp, "jscpd.json"), "--reporters", "json,silent"];
+      const output = path.join(temp, "report");
+      const result = runJscpd([...args, "--output", output, "--no-colors", "."], {
+        cwd: repo.dir,
+        encoding: "utf8",
+      });
+      expect(result.status).toBe(0);
+      const report = JSON.parse(readFileSync(path.join(output, "jscpd-report.json"), "utf8")) as {
+        duplicates: { firstFile: { name: string }; secondFile: { name: string } }[];
+      };
+      const scanned = new Set(
+        report.duplicates
+          .flatMap((clone) => [clone.firstFile.name, clone.secondFile.name])
+          .map((name) => path.posix.basename(name)),
+      );
+      const expected = ["env-node", "env-nodejs", "env-s-node", "env-ts-node", "usr-node"];
+      expect([...scanned].sort()).toEqual(expected);
+      const matched = nodeShebangFiles(
+        repo.dir,
+        shebangs.map(([name]) => `one/${name}`),
+      )
+        .map((file) => path.posix.basename(file))
+        .sort();
+      expect(matched).toEqual(expected);
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }

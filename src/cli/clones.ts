@@ -9,11 +9,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { runJscpd } from "jscpd";
 import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
-import { EnvironmentError, UsageError, changedLines, resolveRef } from "./git.ts";
+import {
+  EnvironmentError,
+  UsageError,
+  changedFiles,
+  changedLines,
+  ignoredTrackedFiles,
+  resolveRef,
+} from "./git.ts";
 import {
   JSCPD_EXTENSIONS,
   addedLinesMatching,
   changedIgnoredFiles,
+  nodeShebangFiles,
   scriptPathspecs,
 } from "./hiding.ts";
 
@@ -145,15 +153,19 @@ export function runClones(options: ClonesOptions): ClonesResult {
   // can pair them differently and make jscpd call an old clone new. A clone this change adds
   // touches lines it adds or edits; one that only re-pairs untouched code is not new.
   const reported = report.duplicates.filter((clone) => clone.isNew);
-  // The lines of the files with the extensions jscpd scans, and of every file a new clone is in:
-  // jscpd also reads some files without such an extension as JavaScript (a node script).
-  const cloned = new Set(
-    reported.flatMap((clone) => [clone.firstFile.name, clone.secondFile.name]),
-  );
-  const changed = changedLines(cwd, commit, [
-    ...scriptPathspecs(JSCPD_EXTENSIONS),
-    ...[...cloned].map((file) => `:(literal)${file}`),
+  // jscpd also reads files without an extension in JSCPD_EXTENSIONS as JavaScript when their first
+  // line is a node shebang. Check changed paths and ignored tracked files so marker checks, ignored
+  // file checks and changedLines cover them too (including when an ignore rule newly hides one).
+  const shebang = nodeShebangFiles(cwd, [
+    ...changedFiles(cwd, commit),
+    ...ignoredTrackedFiles(cwd, []),
+    ...ignoredTrackedFiles(cwd, [], ".ignore"),
   ]);
+  const extra = new Set([
+    ...shebang,
+    ...reported.flatMap((clone) => [clone.firstFile.name, clone.secondFile.name]),
+  ]);
+  const changed = changedLines(cwd, commit, scriptPathspecs(JSCPD_EXTENSIONS, [], [...extra]));
   const touched = (fragment: Fragment): boolean =>
     (changed.get(fragment.name) ?? []).some(
       ([start, end]) => start <= fragment.end && end >= fragment.start,
@@ -176,8 +188,9 @@ export function runClones(options: ClonesOptions): ClonesResult {
     );
   }
   // Markers on the lines this change adds or edits (also markers moved from elsewhere), in the
-  // files jscpd scans: every extension it reads as one of the four formats, `.es` and `.es6` too.
-  const scanned = scriptPathspecs(JSCPD_EXTENSIONS, ignore);
+  // files jscpd scans: every extension it reads as one of the four formats (`.es` and `.es6` too)
+  // and files without such an extension whose first line is a node shebang.
+  const scanned = scriptPathspecs(JSCPD_EXTENSIONS, ignore, shebang);
   const markers = addedLinesMatching(cwd, changed, MARKER, scanned);
   if (markers.length > 0) {
     errors.push(

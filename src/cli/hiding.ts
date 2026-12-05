@@ -3,7 +3,7 @@
 // comments with which knip never reports an export, and tracked files that ignore rules keep away
 // from the tools. Markers count anywhere in a line's text, as jscpd reads them; tags only in
 // comments, as the parser knip uses reads them (`scriptComments`).
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import path from "node:path";
 import { type Comment, parseSync } from "oxc-parser";
 import { changedPaths, ignoredTrackedFiles, listFiles } from "./git.ts";
@@ -21,12 +21,56 @@ export const SCRIPT_EXTENSIONS: string[] = ["js", "jsx", "mjs", "cjs", "ts", "ts
 export const JSCPD_EXTENSIONS: string[] = [...SCRIPT_EXTENSIONS, "es", "es6"];
 
 /**
- * Pathspecs for the files with these `extensions`, minus `ignore` globs (relative to the working
- * directory).
+ * First-line shebangs for which jscpd 5.4.3 scans a file without an extension in
+ * `JSCPD_EXTENSIONS` as JavaScript (`env node`, `/usr/bin/node`, `env nodejs`, `env ts-node`,
+ * `env -S node …`). Review it when upgrading jscpd; test/cli/clones.test.ts runs jscpd on
+ * candidate shebangs to check it.
  */
-export function scriptPathspecs(extensions: string[], ignore: string[] = []): string[] {
+const NODE_SHEBANG = /^#!.*\b(node|nodejs|ts-node)\b/;
+
+function readFirstLine(cwd: string, file: string): string {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path.join(cwd, file), "r");
+    const buffer = Buffer.alloc(512);
+    const bytes = readSync(fd, buffer, 0, buffer.length, 0);
+    const text = buffer.toString("utf8", 0, bytes);
+    const end = text.indexOf("\n");
+    return (end === -1 ? text : text.slice(0, end)).replace(/\r$/, "");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/**
+ * Subset of `files` (relative to `cwd`) that do not have an extension in `JSCPD_EXTENSIONS` and
+ * whose first line matches `NODE_SHEBANG`. Only the first line of each file is read. Over-matching
+ * a file whose extension jscpd maps to another format (such as `.sh` or `.txt`) is deliberate: it
+ * can only fail closed on marker text or an ignore rule in that file.
+ */
+export function nodeShebangFiles(cwd: string, files: Iterable<string>): string[] {
+  const found: string[] = [];
+  for (const file of new Set(files)) {
+    if (JSCPD_EXTENSIONS.some((ext) => file.endsWith(`.${ext}`))) continue;
+    if (NODE_SHEBANG.test(readFirstLine(cwd, file))) found.push(file);
+  }
+  return found;
+}
+
+/**
+ * Pathspecs for the files with these `extensions`, plus any `extra` literal files, minus `ignore`
+ * globs (relative to the working directory).
+ */
+export function scriptPathspecs(
+  extensions: string[],
+  ignore: string[] = [],
+  extra: string[] = [],
+): string[] {
   return [
     ...extensions.map((ext) => `:(glob)**/*.${ext}`),
+    ...extra.map((file) => `:(literal)${file}`),
     ...ignore.map((glob) => `:(exclude,glob)${glob}`),
   ];
 }
