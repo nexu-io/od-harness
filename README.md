@@ -80,6 +80,8 @@ od-harness --version                  print the version
 
 See the [lint scope policy](docs/adopting.md#lint-scope) and the command guides for [size](docs/size.md), [ratchet](docs/ratchet.md), [clones](docs/clones.md), [unused](docs/unused.md) and [baseline move](docs/baseline-move.md).
 
+Manage and check agent instructions with [the `agents` commands](docs/agents.md).
+
 ## CI
 
 ```yaml
