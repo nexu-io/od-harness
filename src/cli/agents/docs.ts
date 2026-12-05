@@ -1,0 +1,232 @@
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import plugin from "../../plugin/index.ts";
+import { compilePathPatterns } from "../../plugin/utils/paths.ts";
+import { HARNESS_CONFIG, readHarnessSettings } from "../config.ts";
+import { EnvironmentError, listFiles, UsageError } from "../git.ts";
+import { fileInfo, objectSetting, readDocument, readPackage, repositoryRoot } from "./files.ts";
+import { references, type Reference } from "./references.ts";
+
+const DOCUMENT = /(?:^|\/)(?:AGENTS|CLAUDE)\.md$|^\.(?:agents|claude)\/skills\/.+\/SKILL\.md$/;
+const GLOB = /[*?[]/;
+
+interface Finding {
+  file: string;
+  line: number;
+  kind: Reference["kind"];
+  target: string;
+  message: string;
+}
+
+interface DocsResult {
+  ok: boolean;
+  checked: number;
+  findings: Finding[];
+}
+
+function ignoreSetting(cwd: string): (target: string) => boolean {
+  const setting = objectSetting(readHarnessSettings(cwd).agentsDocs, "agentsDocs").ignore;
+  if (setting === undefined) return () => false;
+  if (!Array.isArray(setting) || !setting.every((item) => typeof item === "string")) {
+    throw new UsageError(
+      `${HARNESS_CONFIG}: agentsDocs.ignore must be an array of reference patterns.`,
+    );
+  }
+  return compilePathPatterns(setting);
+}
+
+function inRepo(base: string, value: string): string | undefined {
+  const target = path.posix.normalize(path.posix.join(base, value)).replace(/\/$/, "");
+  return target === ".." || target.startsWith("../") ? undefined : target;
+}
+
+function candidates(file: string, value: string): string[] {
+  return [...new Set([inRepo(".", value), inRepo(path.posix.dirname(file), value)])].filter(
+    (target): target is string => target !== undefined,
+  );
+}
+
+function ignoredPaths(cwd: string, targets: Set<string>): Set<string> {
+  const links = new Map<string, boolean>();
+  function isLink(file: string): boolean {
+    const cached = links.get(file);
+    if (cached !== undefined) return cached;
+    const linked = fileInfo(path.join(cwd, file))?.isSymbolicLink() ?? false;
+    links.set(file, linked);
+    return linked;
+  }
+  const paths = [...targets].filter((target) => {
+    const bare = target.replace(/\/$/, "");
+    const parents = ancestors(bare).reverse();
+    if (target.endsWith("/")) parents.push(bare);
+    return !parents.some(isLink);
+  });
+  if (paths.length === 0) return new Set();
+  // A ./ prefix keeps Git from interpreting a leading colon as pathspec magic.
+  const result = spawnSync("git", ["check-ignore", "--no-index", "-z", "--stdin"], {
+    cwd,
+    input: paths.map((target) => `./${target}\0`).join(""),
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (result.status !== 0 && result.status !== 1) {
+    throw new EnvironmentError(`git check-ignore failed (${result.error ?? result.stderr}).`);
+  }
+  return new Set(
+    result.stdout
+      .split("\0")
+      .filter(Boolean)
+      .map((target) => target.slice(2)),
+  );
+}
+
+function trackedFiles(cwd: string): string[] {
+  const result = spawnSync("git", ["ls-files", "--cached", "-z"], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (result.status !== 0) {
+    throw new EnvironmentError(`git ls-files failed (${result.error ?? result.stderr}).`);
+  }
+  return result.stdout.split("\0").filter(Boolean);
+}
+
+function ancestors(file: string): string[] {
+  const parents = [];
+  for (
+    let directory = path.posix.dirname(file);
+    directory !== ".";
+    directory = path.posix.dirname(directory)
+  ) {
+    parents.push(directory);
+  }
+  return [...parents, "."];
+}
+
+interface DocReference extends Reference {
+  file: string;
+}
+
+export function runAgentsDocs({ cwd: directory }: { cwd: string }): DocsResult {
+  const cwd = repositoryRoot(directory);
+  const ignore = ignoreSetting(cwd);
+  const files = [...new Set(listFiles(cwd))];
+  const basename = new Map<string, string[]>();
+  const known = new Set(files);
+  for (const file of files) {
+    const name = path.posix.basename(file);
+    const matches = basename.get(name) ?? [];
+    matches.push(file);
+    basename.set(name, matches);
+    for (const parent of ancestors(file)) known.add(parent);
+  }
+  const all: DocReference[] = [];
+  let checked = 0;
+  for (const file of files.filter((name) => DOCUMENT.test(name)).sort()) {
+    const text = readDocument(cwd, file);
+    if (text === undefined) continue;
+    checked++;
+    for (const reference of references(text)) {
+      if (!ignore(reference.target) && !ignore(reference.value)) all.push({ ...reference, file });
+    }
+  }
+
+  const ignoreTargets = new Set<string>();
+  for (const { kind, value, file } of all) {
+    if (kind !== "path") continue;
+    for (const candidate of candidates(file, value)) {
+      ignoreTargets.add(value.endsWith("/") ? `${candidate}/` : candidate);
+    }
+  }
+  const ignored = ignoredPaths(cwd, ignoreTargets);
+  const manifests = new Map<string, Record<string, unknown>>();
+  let tracked: string[] | undefined;
+  let trackedDirectories: string[] | undefined;
+  const exists = (file: string): boolean => existsSync(path.join(cwd, file));
+
+  function checkPath(file: string, value: string): string | undefined {
+    const paths = candidates(file, value);
+    if (paths.length === 0) return;
+    const directory = value.endsWith("/");
+    if (paths.some((candidate) => ignored.has(directory ? `${candidate}/` : candidate))) return;
+    const name = value.replace(/\/$/, "");
+    if (!GLOB.test(name)) {
+      const suffix = directory ? "/" : "";
+      if (paths.some((candidate) => exists(candidate + suffix))) return;
+      if (!name.includes("/")) {
+        if (!directory && basename.get(name)?.some(exists)) return;
+        return "Basename not found anywhere in the repository.";
+      }
+    } else {
+      tracked ??= trackedFiles(cwd).filter(exists);
+      const entries = directory
+        ? (trackedDirectories ??= [...new Set(tracked.flatMap(ancestors))])
+        : tracked;
+      const patterns = paths.map((candidate) =>
+        !directory && candidate.endsWith("/**") ? `${candidate}/*` : candidate,
+      );
+      const simple = compilePathPatterns(patterns.filter((pattern) => !pattern.includes("[")));
+      const characterClasses = patterns.filter((pattern) => pattern.includes("["));
+      if (
+        entries.some(
+          (entry) =>
+            simple(entry) ||
+            characterClasses.some((pattern) => path.posix.matchesGlob(entry, pattern)),
+        )
+      )
+        return;
+    }
+    const first = name.split("/", 1)[0] ?? "";
+    if (
+      !GLOB.test(first) &&
+      !candidates(file, first).some((target) => known.has(target) || exists(target))
+    )
+      return;
+    return GLOB.test(name) ? "No tracked file matches this path." : "Path does not exist.";
+  }
+
+  function checkScript(file: string, value: string): string | undefined {
+    const manifest = ancestors(file)
+      .map((parent) => path.posix.join(parent, "package.json"))
+      .find(exists);
+    if (manifest === undefined) return "No package.json found for this script.";
+    const pkg = manifests.get(manifest) ?? readPackage(cwd, manifest);
+    manifests.set(manifest, pkg);
+    const scripts = pkg.scripts;
+    if (
+      scripts &&
+      typeof scripts === "object" &&
+      Object.hasOwn(scripts, value) &&
+      typeof (scripts as Record<string, unknown>)[value] === "string"
+    )
+      return;
+    return `Script "${value}" is missing from ${manifest}.`;
+  }
+
+  function problem({ kind, file, value }: DocReference): string | undefined {
+    if (kind === "path") return checkPath(file, value);
+    if (kind === "script") return checkScript(file, value);
+    if (kind === "rule") {
+      return Object.hasOwn(plugin.rules, value.slice(3))
+        ? undefined
+        : "Unknown od-harness rule ID.";
+    }
+    const target = value.startsWith("/")
+      ? inRepo(".", value.slice(1))
+      : inRepo(path.posix.dirname(file), value);
+    return target !== undefined && exists(target)
+      ? undefined
+      : "Target does not exist in the repository.";
+  }
+
+  const findings: Finding[] = [];
+  for (const reference of all) {
+    const message = problem(reference);
+    if (!message) continue;
+    const { file, line, target, kind } = reference;
+    findings.push({ file, line, kind, target, message });
+  }
+  return { ok: findings.length === 0, checked, findings };
+}
