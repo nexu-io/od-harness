@@ -330,8 +330,93 @@ export function evaluateRmAndBulkWriteCommands(
   }
 }
 
-const TAR_SHORT_VALUE_FLAGS = /[CfbITX]/;
-const TAR_LONG_VALUE_FLAGS = new Set(["--directory", "--file", "--files-from", "--exclude-from"]);
+const TAR_SHORT_VALUE_FLAGS = /[CbFfgHIKLNTVX]/;
+const TAR_LONG_VALUE_FLAGS = new Set([
+  "--add-file",
+  "--after-date",
+  "--block-size",
+  "--blocking-factor",
+  "--cd",
+  "--checkpoint-action",
+  "--directory",
+  "--exclude",
+  "--exclude-from",
+  "--exclude-ignore",
+  "--exclude-ignore-recursive",
+  "--exclude-tag",
+  "--exclude-tag-all",
+  "--exclude-tag-under",
+  "--file",
+  "--files-from",
+  "--format",
+  "--gid",
+  "--gname",
+  "--group",
+  "--group-map",
+  "--hole-detection",
+  "--include",
+  "--index-file",
+  "--info-script",
+  "--label",
+  "--level",
+  "--listed-incremental",
+  "--mode",
+  "--mtime",
+  "--new-volume-script",
+  "--newer",
+  "--newer-ctime",
+  "--newer-ctime-than",
+  "--newer-mtime",
+  "--newer-mtime-than",
+  "--newer-than",
+  "--no-quote-chars",
+  "--older",
+  "--older-ctime",
+  "--older-ctime-than",
+  "--older-mtime",
+  "--older-mtime-than",
+  "--older-than",
+  "--options",
+  "--owner",
+  "--owner-map",
+  "--passphrase",
+  "--pax-option",
+  "--quote-chars",
+  "--quoting-style",
+  "--record-size",
+  "--rmt-command",
+  "--rsh-command",
+  "--sort",
+  "--sparse-version",
+  "--starting-file",
+  "--strip-components",
+  "--suffix",
+  "--tape-length",
+  "--to-command",
+  "--totals",
+  "--transform",
+  "--uid",
+  "--uname",
+  "--use-compress-program",
+  "--volno-file",
+  "--warning",
+  "--xattrs-exclude",
+  "--xattrs-include",
+  "--xform",
+]);
+
+function tarShortTakesValue(flag: string, value: string | null): boolean {
+  if (flag !== "s") return TAR_SHORT_VALUE_FLAGS.test(flag);
+  if (!value) return false;
+  const delimiter = value.charAt(0);
+  const patternEnd = value.indexOf(delimiter, 1);
+  const replacementEnd = value.lastIndexOf(delimiter);
+  return (
+    patternEnd > 0 &&
+    replacementEnd > patternEnd &&
+    /^[bghHprRsS]*$/.test(value.slice(replacementEnd + 1))
+  );
+}
 
 function evaluateTarExtract(
   cmd: AnalyzedCommand,
@@ -344,9 +429,15 @@ function evaluateTarExtract(
   let unknownDirectory = cmd.cwdUnknown;
   let rootDestination = false;
   const destinations = new Set<string>();
-  const changeDirectory = (target: string | null): void => {
-    dir = resolveTarDirectory(target, dir, ctx, caseInsensitive);
-    unknownDirectory ||= dir === null;
+  const applyValueOption = (flag: string, target: string | null): void => {
+    if (flag === "C" || flag === "--directory" || flag === "--cd") {
+      dir = resolveTarDirectory(target, dir, ctx, caseInsensitive);
+      unknownDirectory ||= dir === null;
+    } else if (flag === "T" || flag === "--files-from" || flag === "--add-file") {
+      destinations.add(dir ?? cmd.cwd);
+    } else if (flag === "K" || flag === "--starting-file") {
+      destinations.add(cmd.cwd);
+    }
   };
   for (let i = 0; i < cmd.args.length; i++) {
     const arg = cmd.args[i];
@@ -359,25 +450,27 @@ function evaluateTarExtract(
       const target = prefix.includes("=")
         ? (arg?.value?.slice(flag.length + 1) ?? null)
         : (cmd.args[++i]?.value ?? null);
-      if (flag === "--directory") changeDirectory(target);
-      if (flag === "--files-from") destinations.add(dir ?? cmd.cwd);
-    } else if (prefix.startsWith("-")) {
-      const valueIndex = prefix.search(TAR_SHORT_VALUE_FLAGS);
-      extracts ||= prefix.slice(1, valueIndex < 0 ? undefined : valueIndex).includes("x");
-      if (valueIndex < 0) continue;
-      const target =
-        arg?.value === null || valueIndex + 1 < prefix.length
-          ? (arg?.value?.slice(valueIndex + 1) ?? null)
-          : (cmd.args[++i]?.value ?? null);
-      if (prefix[valueIndex] === "C") changeDirectory(target);
-      if (prefix[valueIndex] === "T") destinations.add(dir ?? cmd.cwd);
+      applyValueOption(flag, target);
+    } else if (prefix.startsWith("-") && prefix.length > 1) {
+      for (let j = 1; j < prefix.length; j++) {
+        const flag = prefix.charAt(j);
+        extracts ||= flag === "x";
+        const attached = arg?.value === null || j + 1 < prefix.length;
+        const target = attached
+          ? (arg?.value?.slice(j + 1) ?? null)
+          : (cmd.args[i + 1]?.value ?? null);
+        if (!tarShortTakesValue(flag, target)) continue;
+        if (!attached) i++;
+        applyValueOption(flag, target);
+        break;
+      }
     } else if (i === 0 && /^[a-zA-Z]+$/.test(prefix)) {
       extracts = prefix.includes("x");
       for (const flag of prefix) {
-        if (!TAR_SHORT_VALUE_FLAGS.test(flag)) continue;
-        const target = cmd.args[++i]?.value ?? null;
-        if (flag === "C") changeDirectory(target);
-        if (flag === "T") destinations.add(dir ?? cmd.cwd);
+        const target = cmd.args[i + 1]?.value ?? null;
+        if (!tarShortTakesValue(flag, target)) continue;
+        i++;
+        applyValueOption(flag, target);
       }
     } else {
       destinations.add(dir ?? cmd.cwd);
