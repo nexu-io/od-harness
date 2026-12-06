@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
 import { agentDiagnostics, instructionPathsChanged, runAgentsDocs } from "./agents/docs.ts";
-import { isGitHubActions } from "./child-env.ts";
+import { isGitHubActions, verifyThrottleEnv } from "./child-env.ts";
 import type { DiagnosticReport, VerifyCheck, VerifyReport } from "./diagnostic.ts";
 import { type Format, printReport } from "./gate-output.ts";
 import { EnvironmentError, changedFiles, listFiles, repositoryPrefix, resolveRef } from "./git.ts";
@@ -21,8 +21,10 @@ import {
   invoke,
   type ProcessOutput,
   shellCommand,
+  type VerifyInvoke,
   vitestBin,
 } from "./verify-process.ts";
+import { acquireVerifySlot } from "./verify-slot.ts";
 import { selectTests, testCandidates } from "./verify-tests.ts";
 
 const DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/verify.md";
@@ -33,6 +35,7 @@ type Options = {
   cli: string;
   format: Format;
   skipLintScope: boolean;
+  noSlot: boolean;
 } & ({ mode: "ci"; base: string } | { mode: "quick" | "default"; base: string | undefined });
 
 type Status = VerifyCheck["status"];
@@ -138,20 +141,13 @@ function checkCommand(id: string, run: string, output: ProcessOutput): Result {
 }
 
 async function harnessGate(
-  cwd: string,
+  runProcess: VerifyInvoke,
   cli: string,
-  base: string,
   gate: string,
   ref: string,
 ): Promise<Result> {
   const args = gate === "size" ? [] : ["--base", ref];
-  const output = await invoke(cwd, base, process.execPath, [
-    cli,
-    gate,
-    ...args,
-    "--format",
-    "json",
-  ]);
+  const output = await runProcess(process.execPath, [cli, gate, ...args, "--format", "json"]);
   try {
     const report = JSON.parse(output.stdout) as DiagnosticReport;
     if (
@@ -180,7 +176,7 @@ function noTests(id: string, detail: string): Result {
 
 async function runTests(
   cwd: string,
-  base: string,
+  runProcess: VerifyInvoke,
   ci: boolean,
   project: TestProject,
   id: string,
@@ -188,7 +184,7 @@ async function runTests(
 ): Promise<Result> {
   if (!ci && files.length === 0) return noTests(id, "No test files matched the changed files.");
   if (ci && project.run) {
-    const output = await invoke(cwd, base, "bash", ["-eo", "pipefail", "-c", project.run]);
+    const output = await runProcess("bash", ["-eo", "pipefail", "-c", project.run]);
     if (NO_TESTS.test(commandOutput(output)))
       return noTests(id, "The full test command ran zero tests.");
     return checkCommand(id, project.run, output);
@@ -196,7 +192,7 @@ async function runTests(
   if (project.runner === "node-test") {
     const inputs = ci ? (project.glob ? [project.glob] : []) : files;
     const args = ["--test", "--test-reporter=tap", ...inputs];
-    const output = await invoke(cwd, base, process.execPath, args);
+    const output = await runProcess(process.execPath, args);
     if (NO_TESTS.test(commandOutput(output))) return noTests(id, "Node ran zero tests.");
     return checkCommand(id, shellCommand("node", args), output);
   }
@@ -208,8 +204,8 @@ async function runTests(
     args.push(...files);
     const bin = vitestBin(cwd, project.config);
     const output = bin
-      ? await invoke(cwd, base, process.execPath, [bin, ...args])
-      : await invoke(cwd, base, "vitest", args);
+      ? await runProcess(process.execPath, [bin, ...args])
+      : await runProcess("vitest", args);
     const rerunArgs = ["run", ...(project.config ? ["--config", project.config] : [])];
     const rerun = shellCommand("vitest", rerunArgs);
     try {
@@ -245,11 +241,11 @@ async function runTests(
   }
 }
 
-function commandTask(cwd: string, base: string, id: string, run: string): Task {
+function commandTask(runProcess: VerifyInvoke, id: string, run: string): Task {
   return {
     id,
     async run() {
-      return checkCommand(id, run, await invoke(cwd, base, "bash", ["-eo", "pipefail", "-c", run]));
+      return checkCommand(id, run, await runProcess("bash", ["-eo", "pipefail", "-c", run]));
     },
   };
 }
@@ -261,6 +257,7 @@ function checkRegistry(
   changed: string[],
   present: string[],
   annotate: boolean,
+  runProcess: VerifyInvoke,
 ): Task[] {
   const { cwd, cli, mode } = options;
   const ci = mode === "ci";
@@ -280,18 +277,21 @@ function checkRegistry(
     });
   }
   if (config.lint && (ci || present.length > 0)) {
-    tasks.push({ id: "lint", run: () => lintChanged(cwd, base, present, ci, annotate) });
+    tasks.push({
+      id: "lint",
+      run: () => lintChanged(cwd, base, present, ci, annotate, runProcess),
+    });
   }
   for (const gate of ["size", "ratchet", "clones", "unused"] as const) {
     if (config[gate] && (!quick || (gate !== "clones" && gate !== "unused"))) {
       const ref = gate === "ratchet" && options.mode === "ci" ? options.base : base;
-      tasks.push({ id: gate, run: () => harnessGate(cwd, cli, base, gate, ref) });
+      tasks.push({ id: gate, run: () => harnessGate(runProcess, cli, gate, ref) });
     }
   }
 
   const typecheck = config.typecheck
     .filter((project) => ci || touches(project.paths))
-    .map((project) => commandTask(cwd, base, `typecheck/${project.id}`, project.run));
+    .map((project) => commandTask(runProcess, `typecheck/${project.id}`, project.run));
   const tests: Task[] = [];
   const presentFiles = new Set(present);
   let files: string[] | undefined;
@@ -303,7 +303,7 @@ function checkRegistry(
       continue;
     }
     const id = `tests/${project.id}`;
-    tests.push({ id, run: () => runTests(cwd, base, ci, project, id, selected) });
+    tests.push({ id, run: () => runTests(cwd, runProcess, ci, project, id, selected) });
   }
   const prepare = config.prepare
     .filter(
@@ -312,7 +312,7 @@ function checkRegistry(
         (when.includes("typecheck") && typecheck.length > 0) ||
         (when.includes("tests") && tests.length > 0),
     )
-    .map(({ run }, i) => commandTask(cwd, base, `prepare/${i + 1}`, run));
+    .map(({ run }, i) => commandTask(runProcess, `prepare/${i + 1}`, run));
   for (const [i, task] of prepare.entries()) {
     const previous = prepare[i - 1];
     if (previous) task.needs = [previous];
@@ -323,7 +323,7 @@ function checkRegistry(
     .filter(
       ({ when, quick: fast }) => ci || ((!quick || fast) && (when === "always" || touches(when))),
     )
-    .map(({ id, run }) => commandTask(cwd, base, `extra/${id}`, run));
+    .map(({ id, run }) => commandTask(runProcess, `extra/${id}`, run));
   for (const [i, task] of extra.entries()) {
     const previous = extra[i - 1];
     task.after = [...(ci ? prepare : []), ...(previous ? [previous] : [])];
@@ -342,19 +342,43 @@ function checkRegistry(
 }
 
 export async function runVerify(options: Options): Promise<number> {
-  const { cwd, mode, format } = options;
+  const { cwd } = options;
   const start = performance.now();
   const config = readVerifyConfig(cwd);
   const base =
     options.mode === "ci"
       ? resolveRef(cwd, options.base)
       : verifyBase(cwd, options.base, config.base);
+  const slot = await acquireVerifySlot(options);
+  try {
+    const runProcess: VerifyInvoke = (bin, args) =>
+      invoke(
+        cwd,
+        base,
+        bin,
+        args,
+        slot && { ...verifyThrottleEnv(slot.activeSlots), OD_HARNESS_NO_SLOT: "1" },
+      );
+    return await verifyChecks(options, config, base, start, runProcess);
+  } finally {
+    slot?.release();
+  }
+}
+
+async function verifyChecks(
+  options: Options,
+  config: VerifyConfig,
+  base: string,
+  start: number,
+  runProcess: VerifyInvoke,
+): Promise<number> {
+  const { cwd, mode, format } = options;
   const changed = [...new Set(changedFiles(cwd, base, true))].toSorted();
   const present = changed.filter((file) =>
     statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile(),
   );
   const annotate = format === "github" || (format === "text" && isGitHubActions());
-  const tasks = checkRegistry(options, config, base, changed, present, annotate);
+  const tasks = checkRegistry(options, config, base, changed, present, annotate, runProcess);
   if (mode === "ci" && tasks.length === 0) {
     tasks.push({
       id: "setup",

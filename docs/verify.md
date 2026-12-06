@@ -26,6 +26,14 @@ The `lint-scope` check guards alternate lint configs and ignored tracked files i
 
 The local base ref comes from `--base <ref>`, then a nonblank `OD_HARNESS_BASE`, then `verify.base`, then `origin/main`. For example, the pilot branch can commit `"verify": {"base": "origin/pilot/mfe"}` in `.harness/config.json`. An unavailable ref or history without a merge base exits 2 with a fetch hint. CI requires `--base <ref>` and compares directly with that commit, which must be available in the checkout.
 
+## Local concurrency
+
+Default and `--ci` runs on a developer machine share host-level slots across repositories and worktrees. The slot count defaults to the number of available logical CPUs divided by four, rounded down with a minimum of two. Set `OD_HARNESS_VERIFY_SLOTS` to a positive integer to override it. Runs wait for a slot when all slots are occupied. The default slot directory in the OS temporary directory is `od-harness-verify-slots-<uid>` on POSIX and `od-harness-verify-slots` elsewhere. Set `OD_HARNESS_SLOT_DIR` to a nonblank path to override it.
+
+When multiple slots are occupied, verify sets thread and worker defaults for new subprocesses using the available CPU count and current slot occupancy. Explicit environment settings take precedence. When only one slot is occupied, verify leaves the tool defaults in effect. `--quick`, `--no-slot`, `OD_HARNESS_NO_SLOT=1`, and a truthy `CI` or `GITHUB_ACTIONS` environment variable bypass slots and their thread defaults.
+
+On macOS, `od-harness doctor` suggests a `.metadata_never_index` marker in the parent directory when neither a linked worktree nor its parent has the marker. This advisory helps reduce Spotlight indexing during parallel runs.
+
 ## Repository configuration
 
 Set repository-specific checks in the owner-reviewed `.harness/config.json`. A repository that only needs the built-in gates can omit `verify`.

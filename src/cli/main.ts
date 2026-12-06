@@ -48,7 +48,7 @@ Commands:
                              --check  report drift without writing files
   agents docs [--json]       Check references in agent instruction files.
   agents size [--json]       Check expanded agent instruction sizes and AGENTS.md chains.
-${includeVerify ? "  verify [--quick | --ci]    Run the repository checks together. CI requires --base <ref>.\n" : ""}  baseline move <from> <to>  After moving files (git mv, staged), move their entries in both
+${includeVerify ? "  verify [--quick | --ci]    Run the repository checks together. CI requires --base <ref>.\n                             --no-slot  bypass host verification slots\n" : ""}  baseline move <from> <to>  After moving files (git mv, staged), move their entries in both
                              baselines to the new paths. Each new file must be a rename git
                              sees (git diff -M${MOVE_SIMILARITY}% -l0), as ratchet requires.
                              --suppressions <path>  default: oxlint-suppressions.json
@@ -69,7 +69,7 @@ Run from the repository root.`;
 }
 
 const VERIFY_USAGE =
-  "Usage: od-harness verify [--quick | --ci] [--base <ref>] [--skip lint-scope] [--json | --format text|json|github]";
+  "Usage: od-harness verify [--quick | --ci] [--base <ref>] [--skip lint-scope] [--no-slot] [--json | --format text|json|github]";
 
 /** An option's value, which must not be empty. */
 function nonEmpty(option: string, value: string): string {
@@ -256,6 +256,7 @@ function verify(rest: string[], cwd: string, cli: string): number | Promise<numb
       ci: { type: "boolean" },
       base: { type: "string" },
       skip: { type: "string" },
+      "no-slot": { type: "boolean" },
       json: { type: "boolean" },
       format: formatOption,
       help: { type: "boolean" },
@@ -277,18 +278,12 @@ function verify(rest: string[], cwd: string, cli: string): number | Promise<numb
     throw new UsageError(`--json conflicts with --format ${requested}`);
   }
   const format = values.json ? "json" : requested;
+  const options = { cwd, cli, format, skipLintScope, noSlot: values["no-slot"] ?? false };
   if (values.ci) {
     if (base === undefined) throw new UsageError("verify --ci requires --base <ref>");
-    return runVerify({ cwd, cli, mode: "ci", base, format, skipLintScope });
+    return runVerify({ ...options, mode: "ci", base });
   }
-  return runVerify({
-    cwd,
-    cli,
-    mode: values.quick ? "quick" : "default",
-    base,
-    format,
-    skipLintScope,
-  });
+  return runVerify({ ...options, mode: values.quick ? "quick" : "default", base });
 }
 
 export function main(

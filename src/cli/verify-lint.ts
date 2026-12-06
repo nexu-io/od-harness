@@ -7,7 +7,7 @@ import { escapeAnnotationProperty } from "./github-annotation.ts";
 import { SCRIPT_EXTENSIONS, scriptPathspecs } from "./hiding.ts";
 import { oxlintBin } from "./lint-config.ts";
 import { SUPPRESSIONS, parseSuppressions } from "./suppressions.ts";
-import { commandOutput, invoke } from "./verify-process.ts";
+import { commandOutput, type VerifyInvoke } from "./verify-process.ts";
 
 interface OxlintDiagnostic {
   code?: string;
@@ -127,6 +127,7 @@ export async function lintChanged(
   files: string[],
   ci: boolean,
   annotate: boolean,
+  runProcess: VerifyInvoke,
 ): Promise<DiagnosticReport & { annotations?: string[] }> {
   const scripts = files.filter((file) => SCRIPT.test(file));
   if (!ci && scripts.length === 0) return { ok: true, diagnostics: [] };
@@ -141,7 +142,7 @@ export async function lintChanged(
       if (existsSync(path.join(cwd, ".oxlintrc.json"))) args.push("-c", ".oxlintrc.json");
       args.push("--no-error-on-unmatched-pattern", "--", ...batch);
     }
-    const output = await invoke(cwd, base, process.execPath, [bin, ...args]);
+    const output = await runProcess(process.execPath, [bin, ...args]);
     if (output.code === 0) continue;
     let rows: OxlintDiagnostic[];
     try {
@@ -169,7 +170,7 @@ export async function lintChanged(
     );
   }
   const prefix = repositoryPrefix(cwd);
-  const annotations = ci && annotate ? await nativeAnnotations(cwd, base, bin, prefix) : undefined;
+  const annotations = ci && annotate ? await nativeAnnotations(runProcess, bin, prefix) : undefined;
   return {
     ok: false,
     diagnostics: diagnostics.map((item) => ({
@@ -182,17 +183,11 @@ export async function lintChanged(
 }
 
 async function nativeAnnotations(
-  cwd: string,
-  base: string,
+  runProcess: VerifyInvoke,
   bin: string,
   prefix: string,
 ): Promise<string[] | undefined> {
-  const output = await invoke(cwd, base, process.execPath, [
-    bin,
-    "--deny-warnings",
-    "--format",
-    "github",
-  ]);
+  const output = await runProcess(process.execPath, [bin, "--deny-warnings", "--format", "github"]);
   const property = escapeAnnotationProperty(prefix);
   const annotations = output.stdout
     .split(/\r?\n/)

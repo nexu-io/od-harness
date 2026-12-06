@@ -1,3 +1,5 @@
+import { existsSync, lstatSync } from "node:fs";
+import path from "node:path";
 import {
   HARNESS_PACKAGE,
   parseProjectJson,
@@ -6,6 +8,7 @@ import {
 } from "./agent-project.ts";
 import { checkCodexTrust } from "./codex-hooks.ts";
 import { declaredHarnessVersions } from "./harness-source.ts";
+import { shellCommand } from "./verify-process.ts";
 
 function checkInstallation(root: string): string[] {
   const file = `node_modules/${HARNESS_PACKAGE}/package.json`;
@@ -29,8 +32,23 @@ function checkInstallation(root: string): string[] {
   return [];
 }
 
+function spotlightNote(root: string, platform: NodeJS.Platform): string | undefined {
+  if (platform !== "darwin") return undefined;
+  try {
+    if (!lstatSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isFile()) return undefined;
+    const marker = ".metadata_never_index";
+    const parentMarker = path.join(path.dirname(root), marker);
+    if (existsSync(path.join(root, marker)) || existsSync(parentMarker)) return undefined;
+    return `Reduce Spotlight indexing during parallel worktree runs with \`${shellCommand("touch", [parentMarker])}\`.`;
+  } catch {
+    // fail-open: the advisory cannot block doctor if worktree metadata is unreadable.
+    return undefined;
+  }
+}
+
 export async function runDoctor(
   cwd: string,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<{ ok: boolean; errors: string[]; notes: string[] }> {
   const root = projectRoot(cwd);
   const errors = checkInstallation(root);
@@ -45,5 +63,7 @@ export async function runDoctor(
       `Could not inspect Codex trust (${(error as Error).message}). Check that Codex CLI with hooks/list is on PATH.`,
     );
   }
+  const advisory = spotlightNote(root, platform);
+  if (advisory) notes.push(advisory);
   return { ok: errors.length === 0, errors, notes };
 }

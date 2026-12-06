@@ -23,7 +23,11 @@ function run(args: string[], actions = false) {
   return spawnSync(process.execPath, [cli, ...args], {
     cwd: repo.dir,
     encoding: "utf8",
-    env: childEnv({ OD_HARNESS_BASE: "HEAD", GITHUB_ACTIONS: String(actions) }),
+    env: childEnv({
+      OD_HARNESS_BASE: "HEAD",
+      GITHUB_ACTIONS: String(actions),
+      OD_HARNESS_NO_SLOT: "1",
+    }),
   });
 }
 
