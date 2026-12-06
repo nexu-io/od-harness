@@ -302,8 +302,13 @@ describe("od-harness ratchet: new rule IDs with a changed .oxlintrc.json", () =>
   });
 });
 
+const harnessManifest = (version: string | null) =>
+  config(version === null ? {} : { devDependencies: { "@opendesignai/harness": version } });
+const workspaceWithNamedCatalog = (version: string) =>
+  `catalog:\n  "@opendesignai/harness": ${version}\ncatalogs:\n  platform:\n    "@opendesignai/harness": 0.1.0\n`;
+
 function upgradeHarness(): void {
-  repo.write("package.json", config({ devDependencies: { "@opendesignai/harness": "0.2.0" } }));
+  repo.write("package.json", harnessManifest("0.2.0"));
 }
 
 describe("od-harness ratchet: growth for existing rule IDs", () => {
@@ -320,6 +325,61 @@ describe("od-harness ratchet: growth for existing rule IDs", () => {
     expect(result.notes).toContain(
       "eqeqeq: 2 → 3 (allowed: @opendesignai/harness 0.1.0 → 0.2.0 in this change, which the owner reviews).",
     );
+  });
+
+  it.each([
+    ["catalog:", "catalog:"],
+    ["catalog:default", "catalogs:\n  default:"],
+  ])("admits growth when %s upgrades to a higher prerelease", (specifier, key) => {
+    repo.write("package.json", harnessManifest(specifier));
+    repo.write("pnpm-workspace.yaml", `${key} { "@opendesignai/harness": 0.2.0-alpha.9 }\n`);
+    repo.stage("package.json", "pnpm-workspace.yaml");
+    repo.git("commit", "-qm", "use a catalog prerelease");
+    const catalogBase = repo.git("rev-parse", "HEAD");
+    repo.write("pnpm-workspace.yaml", `${key} { "@opendesignai/harness": 0.2.0-alpha.10 }\n`);
+
+    const result = runRatchet({ cwd: repo.dir, base: catalogBase });
+    expect(result).toMatchObject({ ok: true, errors: [] });
+    expect(result.notes[0]).toContain("0.2.0-alpha.9 → 0.2.0-alpha.10");
+  });
+
+  it("rejects growth when an unreferenced catalog changes", () => {
+    repo.write("package.json", harnessManifest("catalog:platform"));
+    repo.write("pnpm-workspace.yaml", workspaceWithNamedCatalog("0.1.0"));
+    repo.stage("package.json", "pnpm-workspace.yaml");
+    repo.git("commit", "-qm", "use a named catalog");
+    const catalogBase = repo.git("rev-parse", "HEAD");
+    repo.write("pnpm-workspace.yaml", workspaceWithNamedCatalog("0.2.0"));
+
+    const result = runRatchet({ cwd: repo.dir, base: catalogBase });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toContain("eqeqeq grew from 2 to 3");
+  });
+
+  it.each([
+    ["the prerelease is downgraded", "0.2.0-alpha.10", "0.2.0-alpha.9"],
+    ["the dependency is removed", "0.1.0", null],
+    ["the same version moves to a catalog", "0.1.0", "catalog:"],
+    ["the base version is a range", "^0.1.0", "0.2.0"],
+    ["the new version is a tag", "0.1.0", "latest"],
+    ["the named catalog is missing", "0.1.0", "catalog:missing"],
+    [
+      "the default catalog is declared twice",
+      "0.1.0",
+      "catalog:",
+      'catalog:\n  "@opendesignai/harness": 0.2.0\ncatalogs:\n  default:\n    "@opendesignai/harness": 0.2.0\n',
+    ],
+  ])("rejects growth when %s", (_scenario, before, after, workspace?: string) => {
+    repo.write("package.json", harnessManifest(before));
+    repo.stage("package.json");
+    repo.git("commit", "-qm", "pin the base harness version");
+    const versionBase = repo.git("rev-parse", "HEAD");
+    repo.write("package.json", harnessManifest(after));
+    repo.write("pnpm-workspace.yaml", workspace ?? 'catalog:\n  "@opendesignai/harness": 0.1.0\n');
+
+    const result = runRatchet({ cwd: repo.dir, base: versionBase });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toContain("eqeqeq grew from 2 to 3");
   });
 
   it("rejects growth without a harness upgrade", () => {

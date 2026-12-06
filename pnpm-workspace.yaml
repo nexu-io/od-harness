@@ -18,7 +18,9 @@ catalog:
   # The version knip depends on (^0.160.0): unused reads comments with the parser knip uses. Upgrade
   # it together with knip, to the version the new knip depends on (test/cli/unused.test.ts checks).
   oxc-parser: 0.160.0
+  semver: 7.8.6
   "@types/node": 26.6.11
+  "@types/semver": 7.8.0
   eslint: 10.16.0
   "@typescript-eslint/parser": 8.74.0
   "@typescript-eslint/types": 8.74.0

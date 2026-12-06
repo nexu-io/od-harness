@@ -192,6 +192,9 @@ catalogs:
     '@types/node':
       specifier: 26.6.11
       version: 26.6.11
+    '@types/semver':
+      specifier: 7.8.0
+      version: 7.8.0
     '@typescript-eslint/parser':
       specifier: 8.74.0
       version: 8.74.0
@@ -222,6 +225,9 @@ catalogs:
     publint:
       specifier: 0.3.25
       version: 0.3.25
+    semver:
+      specifier: 7.8.6
+      version: 7.8.6
     tsdown:
       specifier: 0.23.8
       version: 0.23.8
@@ -252,6 +258,9 @@ importers:
       oxc-parser:
         specifier: 'catalog:'
         version: 0.160.0
+      semver:
+        specifier: 'catalog:'
+        version: 7.8.6
       yaml:
         specifier: 'catalog:'
         version: 2.9.1
@@ -268,6 +277,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      '@types/semver':
+        specifier: 'catalog:'
+        version: 7.8.0
       '@typescript-eslint/types':
         specifier: 'catalog:'
         version: 8.74.0
@@ -1056,6 +1068,9 @@ packages:
 
   '@types/node@26.6.11':
     resolution: {integrity: sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ==}
+
+  '@types/semver@7.8.0':
+    resolution: {integrity: sha512-1mAINjtQCXXeLkJ9ehXkwOcBpqtLxiVtKhpUf83DdRNdQKV0iXZpaHYqRr7nj+wvxuJzoAmAwXI+sCNMv1CzLQ==}
 
   '@typescript-eslint/parser@8.74.0':
     resolution: {integrity: sha512-ecr8AYdig7avVkxaHdQvxHnIJ/mOyliO4Gv/uWF8q69vBew/z3sexqBwHUZX5Vql+Ns0w4sH6gBLkICGbOvJkA==}
@@ -2532,6 +2547,8 @@ snapshots:
   '@types/node@26.6.11':
     dependencies:
       undici-types: 8.9.0
+
+  '@types/semver@7.8.0': {}
 
   '@typescript-eslint/parser@8.74.0(eslint@10.16.0(jiti@2.7.0))(typescript@6.0.3)':
     dependencies:
