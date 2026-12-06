@@ -453,7 +453,7 @@ describe("hooks report", () => {
     const result = report([flag!, value!]);
     expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("Usage: od-harness hooks report");
+    expect(result.stderr).toMatch(/^od-harness: [^\r\n]+\nRun `od-harness --help` for usage\.\n$/);
   });
 });
 

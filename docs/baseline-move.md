@@ -28,7 +28,9 @@ The command:
 
 `--base <ref>` checks a move that is committed already against the commit before it (for example `--base origin/main`). It is a pre-check only: the gate is `ratchet` against the PR base, which applies the same condition to the whole change.
 
-Exit codes: 0 moved, 1 refused (the message says why and what to do), 2 usage error (no baseline here, a path outside the working directory, `<to>` inside `<from>`, an unknown `--base`).
+If the suppressions file is absent or has no entries under `<from>`, the command prints one line and exits successfully without writing anything. If the file exists, check the spelling of `<from>` against its keys. The CI ratchet still reports entries left at old paths.
+
+Exit code 0 means entries moved or there was nothing to move. Exit code 1 means a move was refused, and the message says why and what to do. Exit code 2 means a usage or environment error, such as a path outside the working directory, `<to>` inside `<from>`, or an unknown `--base`.
 
 Paths are compared with their exact spelling, so a case-only rename (`old.ts` → `Old.ts`) works on file systems that ignore case too.
 

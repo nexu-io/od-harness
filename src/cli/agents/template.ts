@@ -43,7 +43,7 @@ export function renderBlock({ pnpm, clones, unused, directories, eol }: BlockOpt
     "- Fix lint violations. Never edit `oxlint-suppressions.json` or run `oxlint --suppress-all`. (ratchet)",
     "- Limit files to 800 lines (tests and CSS: 1,500). Files already over budget at the base commit may only shrink. (size)",
     ...incremental,
-    `- Use ${code("git mv")}. For files with lint suppressions run ${code(`${harness} baseline move <from> <to>`)}. (ratchet)`,
+    `- Use ${code("git mv")} so size follows the rename. For files with lint suppressions, run ${code(`${harness} baseline move <from> <to>`)}. (size, ratchet)`,
     `- Gate files need code owner review: ${code(".oxlintrc.json")}, ${code(".harness/")}, ${code(".github/")}, ${code("package.json")}, ${locks}, this block, ${code(".claude/")}, ${code(".codex/")}, ${code(".agents/")}. (CODEOWNERS)`,
     "- Hooks deny bypasses, pushes to protected branches, unreviewed merges, publishing, and writes to baselines or generated agent files. If denied, ask the user; do not work around it. (hooks)",
     "- Claude Code loads these hooks only from the repository root. Tell the user if it started in a subdirectory. (hooks)",

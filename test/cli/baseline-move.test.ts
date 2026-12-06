@@ -1,8 +1,9 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runBaselineMove } from "../../src/cli/baseline-move.ts";
 import { UsageError } from "../../src/cli/git.ts";
+import { main } from "../../src/cli/main.ts";
 import { runRatchet } from "../../src/cli/ratchet.ts";
 import { runSize } from "../../src/cli/size.ts";
 import { createRepo, lines, type TempRepo } from "./repo.ts";
@@ -11,7 +12,10 @@ let repo: TempRepo;
 beforeEach(() => {
   repo = createRepo();
 });
-afterEach(() => repo.cleanup());
+afterEach(() => {
+  repo.cleanup();
+  vi.restoreAllMocks();
+});
 
 const read = (file: string): string => readFileSync(path.join(repo.dir, file), "utf8");
 const json = (file: string): unknown => JSON.parse(read(file));
@@ -190,13 +194,20 @@ describe("od-harness baseline move", () => {
     expect(Object.keys(json("oxlint-suppressions.json") as object)).toContain("src/Shell.ts");
   });
 
-  it("fails when nothing in the baselines is under <from>", () => {
+  it("reports a successful no-op with a spelling hint when no entries match <from>", () => {
     setup();
-    const result = runBaselineMove({ cwd: repo.dir, from: "src/nothing", to: "src/else" });
-    expect(result.ok).toBe(false);
-    expect(result.errors[0]).toMatch(
-      /has no entry under src\/nothing, so there is nothing to move/,
-    );
+    repo.move("src/shell.ts", "src/app-shell.ts");
+    const before = read("oxlint-suppressions.json");
+    const stdout = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(main(["baseline", "move", "src/shel.ts", "src/app-shell.ts"], repo.dir)).toBe(0);
+    expect(stdout.mock.calls).toEqual([
+      [
+        'od-harness baseline move: OK (No entries in "oxlint-suppressions.json" under "src/shel.ts". Check the spelling of <from> against the baseline keys.)',
+      ],
+    ]);
+    expect(stderr).not.toHaveBeenCalled();
+    expect(read("oxlint-suppressions.json")).toBe(before);
   });
 
   it("rejects paths outside the working directory and overlapping paths", () => {
@@ -214,10 +225,19 @@ describe("od-harness baseline move", () => {
     }
   });
 
-  it("fails with a usage error when the directory has no baseline", () => {
+  it("reports a successful no-op in one line when the suppressions file is absent", () => {
     repo.write("src/a.ts", "a\n");
-    expect(() => runBaselineMove({ cwd: repo.dir, from: "src/a.ts", to: "src/b.ts" })).toThrow(
-      /no baseline here/,
-    );
+    repo.commit();
+    repo.move("src/a.ts", "src/b.ts");
+    const stdout = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(main(["baseline", "move", "src/a.ts", "src/b.ts"], repo.dir)).toBe(0);
+    expect(stdout.mock.calls).toEqual([
+      [
+        'od-harness baseline move: OK ("oxlint-suppressions.json" is absent. Nothing to move. Size follows Git renames automatically.)',
+      ],
+    ]);
+    expect(stderr).not.toHaveBeenCalled();
+    expect(existsSync(path.join(repo.dir, "oxlint-suppressions.json"))).toBe(false);
   });
 });

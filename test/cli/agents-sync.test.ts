@@ -48,6 +48,9 @@ it("syncs a hashed block and adjacent stubs while preserving surrounding bytes",
   );
   expect(document).toBe(`${head}\r\n${block?.[0]}${tail}`);
   expect(document).toContain("`pnpm verify --json`");
+  expect(document).toContain(
+    "- Use `git mv` so size follows the rename. For files with lint suppressions, run `pnpm exec od-harness baseline move <from> <to>`. (size, ratchet)",
+  );
   expect(document).toContain("No new duplicated code. (clones)");
   expect(document).not.toContain("(unused)");
   expect(document).toContain("- `a/**`: `a/AGENTS.md`\r\n- `z/**`: `z/AGENTS.md`");
