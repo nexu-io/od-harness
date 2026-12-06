@@ -126,6 +126,23 @@ function omitsDevDependencies(cmd: AnalyzedCommand, command: string): boolean {
   );
 }
 
+function hasNpmGlobalShorthand(args: readonly ResolvedArg[]): boolean {
+  let global = false;
+  for (let i = 0; i < args.length;) {
+    const value = args[i]?.value;
+    if (value === "--") break;
+    if (value === null) return false;
+    const option = readPackageOption("npm", args, i);
+    i = option?.nextIndex ?? i + 1;
+    if (option?.flag === "-g") {
+      global = value === "-g" && option.enabled;
+    } else if (/^--(?:no-)?glob(?:a|al)?$|^--location$/.test(option?.flag ?? "")) {
+      global = false;
+    }
+  }
+  return global;
+}
+
 function positionalsAfter(manager: string, args: readonly ResolvedArg[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length;) {
@@ -375,6 +392,7 @@ export function evaluatePackageManagerCommand(
       return;
     }
     if (command === "install" || command === "install-test") {
+      if (command === "install" && hasNpmGlobalShorthand(args)) return;
       const hasSaveFlag = afterSub.some(
         (a) =>
           a.value === "-D" ||

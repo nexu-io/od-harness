@@ -21,13 +21,24 @@ export const BUILTIN_INTEGRATION_BRANCHES: readonly string[] = [
 /** Default value for `hooks.integrationBranches` when omitted from repository config. */
 export const DEFAULT_CONFIG_INTEGRATION_BRANCHES: readonly string[] = ["pilot/mfe"];
 
+const GIT_CONFIG_WRITE_ALLOWLIST = ["color.*", "core.pager", "advice.*", "user.name", "user.email"];
+
 /** Allowed `git -c <key>=<value>` keys (Plan 2.1.2 row 3). Matched case-insensitively. */
 export const GIT_C_ALLOWLIST: readonly string[] = [
-  "color.*",
-  "core.pager",
-  "advice.*",
-  "user.name",
-  "user.email",
+  ...GIT_CONFIG_WRITE_ALLOWLIST,
+  "rerere.*",
+  "merge.conflictStyle",
+  "diff.algorithm",
+  "diff.context",
+  "diff.interHunkContext",
+  "diff.renames",
+  "log.abbrevCommit",
+  "log.date",
+  "log.decorate",
+  "format.numbered",
+  "format.subjectPrefix",
+  "format.thread",
+  "init.defaultBranch",
 ];
 
 /** Exact git config environment variables denied in any assignment position (Plan 2.1.2 row 2). */
@@ -375,14 +386,20 @@ export function isProtectedTag(ref: string, knownTag = false): boolean {
   return /^v\d/.test(ref);
 }
 
-export function isGitCKeyAllowed(key: string): boolean {
+function isGitKeyAllowed(key: string, allowlist: readonly string[]): boolean {
   const lower = key.toLowerCase();
-  for (const pat of GIT_C_ALLOWLIST) {
-    if (pat.endsWith(".*")) {
-      if (lower.startsWith(pat.slice(0, -1))) return true;
-    } else if (lower === pat) {
-      return true;
-    }
-  }
-  return false;
+  return allowlist.some((pattern) => {
+    const normalized = pattern.toLowerCase();
+    return normalized.endsWith(".*")
+      ? lower.startsWith(normalized.slice(0, -1))
+      : lower === normalized;
+  });
+}
+
+export function isGitCKeyAllowed(key: string): boolean {
+  return isGitKeyAllowed(key, GIT_C_ALLOWLIST);
+}
+
+export function isGitConfigWriteKeyAllowed(key: string): boolean {
+  return isGitKeyAllowed(key, GIT_CONFIG_WRITE_ALLOWLIST);
 }

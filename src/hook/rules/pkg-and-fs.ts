@@ -330,22 +330,30 @@ export function evaluateRmAndBulkWriteCommands(
       const v = a.value;
       if (!v) return false;
       if (v === "--extract" || v === "--get") return true;
-      if (v.startsWith("-") && !v.startsWith("--") && v.includes("x")) return true;
+      if (v.startsWith("-") && !v.startsWith("--") && v.split(/[Cf]/, 1)[0]?.includes("x"))
+        return true;
       if (idx === 0 && /^[a-zA-Z]+$/.test(v) && v.includes("x")) return true;
       return false;
     });
     if (isExtract) {
-      let dir = ".";
+      let dir: string | null = cmd.cwd;
       for (let i = 0; i < cmd.args.length; i++) {
-        const v = cmd.args[i]?.value;
-        if (v === "-C" || v === "--directory") {
-          dir = cmd.args[i + 1]?.value ?? ".";
+        const arg = cmd.args[i];
+        const v = arg?.value;
+        if (v === "--") break;
+        const shortDirectory = /^-x?C/.exec(v ?? arg?.segments?.[0] ?? "")?.[0];
+        const longDirectory = (v ?? arg?.segments?.[0])?.startsWith("--directory=");
+        if (v === "--directory" || (v !== undefined && v !== null && shortDirectory === v)) {
           i++;
-        } else if (v?.startsWith("--directory=")) {
-          dir = v.slice("--directory=".length);
+          dir = resolveTarDirectory(cmd.args[i]?.value ?? null, dir, ctx, caseInsensitive);
+        } else if (shortDirectory || longDirectory) {
+          const target = v?.slice(shortDirectory?.length ?? "--directory=".length) ?? null;
+          dir = resolveTarDirectory(target, dir, ctx, caseInsensitive);
+        } else if (v === "--file" || /^-[^-]*f$/.test(v ?? "")) {
+          i++;
         }
       }
-      const resolved = resolveRepoRelative(dir, cmd.cwd, ctx.repoRoot, caseInsensitive);
+      const resolved = resolveRepoRelative(dir ?? cmd.cwd, cmd.cwd, ctx.repoRoot, caseInsensitive);
       if (cmd.cwdUnknown || resolved.relPath === ".") {
         verdicts.push(
           makeVerdict(
@@ -357,6 +365,18 @@ export function evaluateRmAndBulkWriteCommands(
       }
     }
   }
+}
+
+function resolveTarDirectory(
+  target: string | null,
+  cwd: string | null,
+  ctx: HookEvalContext,
+  caseInsensitive: boolean,
+): string | null {
+  if (!target || (cwd === null && !isAbsolutePath(target))) return null;
+  const base = cwd ?? ctx.cwd;
+  const canonical = ctx.resolvePath?.(target, base) ?? target;
+  return resolveRepoRelative(canonical, base, ctx.repoRoot, caseInsensitive).normalized;
 }
 
 /**
