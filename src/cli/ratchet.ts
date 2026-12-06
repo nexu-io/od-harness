@@ -3,8 +3,7 @@
 // baseline that the base does not have may only appear in the adoption change, which adds the
 // harness to package.json. Entries may follow a moved file (`od-harness baseline move`) only when
 // git sees the rename at 30% similarity or more (`git diff -M30% -l0 <base>`). For local runs,
-// `--merge-base <ref>` compares with `git merge-base HEAD <ref>` instead, and skips the check when
-// there is none.
+// `--merge-base <ref>` compares with `git merge-base HEAD <ref>` instead. Both modes require a usable base.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import semver from "semver";
@@ -47,10 +46,8 @@ export interface RatchetOptions {
   lintConfig?: string;
 }
 
-/** The commit to compare with, how messages name it, or why there is none. */
-function baseCommit(
-  options: RatchetOptions,
-): { commit: string; ref: string; label: string } | { skip: string } {
+/** The commit to compare with and how to name it in diagnostics. */
+function baseCommit(options: RatchetOptions): { commit: string; ref: string; label: string } {
   const { cwd, base, mergeBase: other } = options;
   if (base && other) throw new UsageError("use --base or --merge-base, not both");
   if (base) {
@@ -58,13 +55,12 @@ function baseCommit(
     return { commit, ref: base, label: `${base} (${commit.slice(0, 10)})` };
   }
   if (other) {
-    const found = mergeBase(cwd, other);
-    if ("skip" in found) return found;
-    const ref = found.commit.slice(0, 12);
+    const commit = mergeBase(cwd, other);
+    const ref = commit.slice(0, 12);
     return {
-      commit: found.commit,
+      commit,
       ref,
-      label: `the merge base with ${other} (${found.commit.slice(0, 10)})`,
+      label: `the merge base with ${other} (${commit.slice(0, 10)})`,
     };
   }
   throw new UsageError("missing --base <ref> or --merge-base <ref>");
@@ -139,13 +135,10 @@ function parsedVersion(spec: string | null, workspace: string | null): semver.Se
   }
 }
 
-export function runRatchet(options: RatchetOptions): GateOutcome & { skipped?: string } {
+export function runRatchet(options: RatchetOptions): GateOutcome {
   const { cwd } = options;
-  const found = baseCommit(options);
-  if ("skip" in found)
-    return { ok: true, errors: [], diagnostics: [], notes: [], skipped: found.skip };
   // `ref` names the base in commands the messages suggest; `at` describes it.
-  const { commit, ref, label: at } = found;
+  const { commit, ref, label: at } = baseCommit(options);
   const suppressionsPath = options.suppressions ?? SUPPRESSIONS;
   const lintConfig = options.lintConfig ?? ".oxlintrc.json";
   const errors: string[] = [];

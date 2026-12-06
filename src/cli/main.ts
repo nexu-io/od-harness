@@ -37,8 +37,7 @@ Commands:
                              adoption change.
                              --merge-base <ref>     instead of --base, for local runs: compare
                                                     with \`git merge-base HEAD <ref>\` (for
-                                                    example origin/main); skipped with a warning
-                                                    when there is none
+                                                    example origin/main); requires common history
                              --suppressions <path>  default: oxlint-suppressions.json
                              --lint-config <path>   default: .oxlintrc.json
   clones --base <ref>        Fail on duplicated code (jscpd) that <ref> does not have.

@@ -154,26 +154,34 @@ export function resolveRef(cwd: string, ref: string): string {
   return result.stdout.trim();
 }
 
-/**
- * The commit `git merge-base HEAD <ref>` names, or why there is none: `ref` does not resolve (not
- * fetched), or HEAD and `ref` share no history (unrelated, or cut off by a shallow clone).
- */
-export function mergeBase(cwd: string, ref: string): { commit: string } | { skip: string } {
-  const resolved = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+function readGitRef(cwd: string, args: string[], absent: number): string | null {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (result.status === absent) return null;
+  if (result.status !== 0) throw new EnvironmentError(gitFailure(args, result.error ?? result));
+  return result.stdout;
+}
+
+/** Local checks need the commit where HEAD diverged from the selected base. */
+export function mergeBase(cwd: string, ref: string, read: typeof readGitRef = readGitRef): string {
+  const sha = read(
     cwd,
-    encoding: "utf8",
-  });
-  if (resolved.status !== 0)
-    return { skip: `cannot resolve ${ref} (fetch it to enable the check)` };
-  const result = spawnSync("git", ["merge-base", "HEAD", resolved.stdout.trim()], {
-    cwd,
-    encoding: "utf8",
-  });
-  const commit = result.status === 0 ? result.stdout.trim() : "";
-  if (commit === "") {
-    return { skip: `no merge base with ${ref} (fetch more history to enable the check)` };
+    ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`],
+    1,
+  );
+  if (!sha) {
+    const branch = /^origin\/([a-z0-9_./][a-z0-9_./-]*)$/i.exec(ref)?.[1];
+    const fetch = branch ? `git fetch origin ${branch}:refs/remotes/origin/${branch}` : "git fetch";
+    throw new EnvironmentError(
+      `cannot resolve ${JSON.stringify(ref)}. Run \`${fetch}\` or select an available base commit from this branch's history.`,
+    );
   }
-  return { commit };
+  const commit = read(cwd, ["merge-base", "HEAD", sha.trim()], 1)?.trim();
+  if (!commit) {
+    throw new EnvironmentError(
+      `no merge base with ${JSON.stringify(ref)}. In a shallow clone, run \`git fetch --unshallow\`. For unrelated histories, select the intended base from this branch's history.`,
+    );
+  }
+  return commit;
 }
 
 /** `<commit>:<path>` with the path read relative to the working directory, like the working tree. */

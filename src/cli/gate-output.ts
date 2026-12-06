@@ -31,16 +31,14 @@ export function printReport(report: DiagnosticReport): void {
 
 export function printGate(
   command: string,
-  outcome: GateOutcome & { skipped?: string },
+  outcome: GateOutcome,
   summary: string,
   format: Format,
   relativeTo?: string,
 ): number {
   const status = outcome.ok ? 0 : 1;
-  const skipped = outcome.skipped === undefined ? "" : `skipped: ${outcome.skipped}.`;
   if (format === "text") {
-    if (skipped) console.warn(`od-harness ${command}: ${skipped}`);
-    else print(command, outcome, summary);
+    print(command, outcome, summary);
     // The existing text presentation groups some findings and includes command-level guidance.
     if (!isGitHubActions()) return status;
   }
@@ -54,16 +52,14 @@ export function printGate(
   if (format === "json") {
     const report: DiagnosticReport = { ok: outcome.ok, diagnostics };
     if (summary) report.summary = summary;
-    if (skipped) report.notes = [skipped];
-    else if (outcome.notes.length > 0) report.notes = outcome.notes;
+    if (outcome.notes.length > 0) report.notes = outcome.notes;
     printReport(report);
     return status;
   }
 
   for (const diagnostic of diagnostics) reportDiagnostic(diagnostic, { format: "github" });
   if (format === "github") {
-    if (skipped) console.warn(`od-harness ${command}: ${skipped}`);
-    else print(command, { ok: outcome.ok, errors: [], notes: [] }, summary);
+    print(command, { ok: outcome.ok, errors: [], notes: [] }, summary);
   }
   return status;
 }
