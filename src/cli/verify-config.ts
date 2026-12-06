@@ -150,8 +150,9 @@ export function verifyBase(
   flag: string | undefined,
   configured: string | undefined,
   env: NodeJS.ProcessEnv = childEnv({}),
+  read?: Parameters<typeof mergeBase>[2],
 ): string {
   const envBase = env.OD_HARNESS_BASE?.trim() || undefined;
   const ref = flag ?? envBase ?? configured ?? "origin/main";
-  return mergeBase(cwd, ref);
+  return mergeBase(cwd, ref, read);
 }

@@ -3,13 +3,14 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { parse } from "yaml";
-import { hookEnv } from "../../cli/child-env.ts";
+import { verifyBase } from "../../cli/verify-config.ts";
 import type { HookOutcome, NormalizedHookInput, PlatformKind } from "../types.ts";
 import { analyzeShellCommand } from "../shell/expand.ts";
 import { changesFingerprint, worktreeFingerprint } from "./fingerprints.ts";
 import { HookIO, readOptional } from "./io.ts";
 import { lintEditedFile } from "./lint.ts";
 import { changedProtected, protectedSnapshot } from "./protected.ts";
+import { canReuseVerifyReceipt } from "./receipt.ts";
 import { canonicalFile, inside, knownWorktree, type Repository } from "./repository.ts";
 import {
   repoState,
@@ -20,6 +21,7 @@ import {
 } from "./state.ts";
 
 const ALLOW: HookOutcome = { decision: "allow" };
+type StopResult = HookOutcome | "reused-receipt";
 
 export function advisory(notice: string): HookOutcome {
   return { decision: "allow-with-notice", notice, ruleId: "hook-runtime" };
@@ -232,15 +234,21 @@ async function checkChangesForStop(
   try {
     // Keep time to record the outcome even when Git or the command runs out of time.
     const checkIO = new HookIO(io.remaining() - 1000);
-    const base = (hookEnv().stopBase?.trim() || undefined) ?? repo.config.base ?? "origin/main";
+    const resolveBase = () =>
+      verifyBase(repo.root, undefined, repo.config.base, undefined, checkIO.git.bind(checkIO));
+    const base = resolveBase();
     const fingerprint = changesFingerprint(checkIO, repo.root, base);
     const needsCheck =
       fingerprint !== null && (cached?.fingerprint !== fingerprint || cached.status === 2);
-    const checked = needsCheck
-      ? await runStopCheck(checkIO, repo.root, command, fingerprint)
-      : undefined;
-    const stillCurrent = !checked || changesFingerprint(checkIO, repo.root, base) === fingerprint;
-    return { fingerprint, checked, stillCurrent };
+    const reused =
+      needsCheck && canReuseVerifyReceipt(checkIO, repo.root, command, base, fingerprint);
+    const checked =
+      needsCheck && !reused
+        ? await runStopCheck(checkIO, repo.root, command, fingerprint)
+        : undefined;
+    const stillCurrent =
+      !checked || changesFingerprint(checkIO, repo.root, resolveBase()) === fingerprint;
+    return { fingerprint, checked, stillCurrent, reused };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const checked = {
@@ -248,7 +256,7 @@ async function checkChangesForStop(
       status: 2 as const,
       notice: `The od-harness Stop check could not complete.\n${detail}`,
     };
-    return { fingerprint: null, checked, stillCurrent: true };
+    return { fingerprint: null, checked, stillCurrent: true, reused: false };
   }
 }
 
@@ -303,6 +311,7 @@ export async function stop(
   }
 
   const messages: string[] = [];
+  let reusedReceipt = false;
   for (const repo of candidates) {
     const original = snapshot.repositories[repo.root];
     if (!original) continue;
@@ -335,13 +344,13 @@ export async function stop(
     const command = repo.config.stopCommand;
     if (!original.dirty || !command) continue;
 
-    const { fingerprint, checked, stillCurrent } = await checkChangesForStop(
+    const { fingerprint, checked, stillCurrent, reused } = await checkChangesForStop(
       io,
       repo,
       command,
       original.checked,
     );
-    const result = await updateState(io, input.agent, session, (state): HookOutcome => {
+    const result = await updateState(io, input.agent, session, (state): StopResult => {
       const entry = state.repositories[repo.root];
       const progress = state.stopProgress[project.root];
       if (
@@ -362,6 +371,12 @@ export async function stop(
         if (prior.status === 0) entry.dirty = false;
         return prior.status === 0 ? ALLOW : advisory(prior.notice);
       }
+      if (reused) {
+        setStopUnverified(repo.root, false);
+        entry.dirty = false;
+        delete entry.checked;
+        return "reused-receipt";
+      }
       if (!checked) return ALLOW;
       if (stillCurrent) {
         entry.checked = checked;
@@ -381,16 +396,19 @@ export async function stop(
       }
       return advisory(checked.notice);
     });
-    if (result?.decision === "block") return result;
-    if (result?.decision === "allow-with-notice") messages.push(result.notice);
+    if (result === "reused-receipt") reusedReceipt = true;
+    else if (result?.decision === "block") return result;
+    else if (result?.decision === "allow-with-notice") messages.push(result.notice);
   }
-  if (messages.length > 0) return advisory(messages.join("\n"));
-  await updateState(io, input.agent, session, (state) => {
-    const progress = state.stopProgress[project.root];
-    if (progress && progress.round === snapshot.round && progress.blocks === snapshot.blocks)
-      progress.blocks = 0;
-  });
-  return ALLOW;
+  if (messages.length === 0) {
+    await updateState(io, input.agent, session, (state) => {
+      const progress = state.stopProgress[project.root];
+      if (progress && progress.round === snapshot.round && progress.blocks === snapshot.blocks)
+        progress.blocks = 0;
+    });
+  }
+  if (reusedReceipt) messages.push("Reused the od-harness verify receipt for this worktree.");
+  return messages.length > 0 ? advisory(messages.join("\n")) : ALLOW;
 }
 
 export async function preInvocation(io: HookIO, input: NormalizedHookInput): Promise<HookOutcome> {

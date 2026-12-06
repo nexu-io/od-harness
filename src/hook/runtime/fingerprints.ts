@@ -9,7 +9,6 @@ import {
   readSync,
 } from "node:fs";
 import path from "node:path";
-import { mergeBase } from "../../cli/git.ts";
 import { type HookIO, missing } from "./io.ts";
 
 export interface FileStamp {
@@ -68,8 +67,7 @@ export function worktreeFingerprint(io: HookIO, root: string): string {
     .digest("hex");
 }
 
-export function changesFingerprint(io: HookIO, root: string, base: string): string | null {
-  const commit = mergeBase(root, base, io.git.bind(io));
+export function changesFingerprint(io: HookIO, root: string, commit: string): string | null {
   const diffArgs = ["diff", "--no-ext-diff", "--no-textconv", "--binary", "--no-color"];
   const diff = io.git(root, [...diffArgs, commit, "--"]);
   const index = io.git(root, [...diffArgs, "--cached", commit, "--"]);

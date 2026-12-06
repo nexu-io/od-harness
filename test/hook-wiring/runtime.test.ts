@@ -1,10 +1,12 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -18,8 +20,10 @@ import { childEnv } from "../../src/cli/child-env.ts";
 import { hookDeadlineMs } from "../../src/hook/define.ts";
 import { hookCommand } from "../../src/hook/runtime/launcher.ts";
 import type { AgentKind, HookEventKind } from "../../src/hook/types.ts";
+import { VERSION } from "../../src/plugin/version.ts";
 
 const entry = new URL("../../src/hook/runtime/index.ts", import.meta.url);
+const cliEntry = new URL("../../src/cli/index.ts", import.meta.url);
 const emptyPatch =
   "*** Begin Patch\n*** Update File: src/example.ts\n@@\n-old\n+new\n*** End Patch";
 const css = "export const version = 1;\n";
@@ -93,6 +97,7 @@ function invocation(agent: AgentKind, event: HookEventKind, cwd?: string) {
       env: childEnv({
         CLAUDE_PROJECT_DIR: root,
         OD_HARNESS_BASE: "",
+        PATH: [path.join(root, "node_modules/.bin"), childEnv({}).PATH].join(path.delimiter),
         TMPDIR: tmp,
         TEMP: tmp,
         TMP: tmp,
@@ -519,6 +524,117 @@ describe("post-tool feedback and Stop gate", () => {
     expect(verify().stderr).toBe("");
   });
 
+  it("reuses a passing verify receipt in Stop and runs the check after another edit", () => {
+    verifyForStop(["--quick"]);
+    const verify = standaloneVerify("--quick");
+    expect(verify.status, verify.stderr).toBe(0);
+    const checks = path.join(root, "node_modules/checks");
+    expect(readFileSync(checks, "utf8")).toBe("checked\n");
+
+    const reused = invoke("cc", "stop", stop("cc"));
+    expect(reused.status).toBe(0);
+    expect(decision(reused)).toBe("allow");
+    expect(reused.output["systemMessage"]).toContain("Reused the od-harness verify receipt");
+    expect(readFileSync(checks, "utf8")).toBe("checked\n");
+
+    write("src/example.ts", "export const version = 3;\n");
+    invoke("cc", "post-tool", edit("cc"));
+    expect(invoke("cc", "stop", stop("cc")).output).toEqual({});
+    expect(readFileSync(checks, "utf8")).toBe("checked\nchecked\n");
+  });
+
+  it.each([
+    { mode: "quick", args: ["--quick", "--skip", "lint-scope"], skipped: ["lint-scope"] },
+    { mode: "default", args: ["--no-slot"], skipped: [] },
+  ])("writes $mode receipts for the resolved worktree base", ({ mode, args, skipped }) => {
+    verifyForStop(["--quick"]);
+    const { status, stderr, stdout } = standaloneVerify(...args, "--json");
+    expect(status, stderr).toBe(0);
+    expect(JSON.parse(readFileSync(receiptPath(), "utf8"))).toEqual({
+      schema: 1,
+      mode,
+      skipped,
+      base: JSON.parse(stdout).base,
+      version: VERSION,
+      exitCode: 0,
+      fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+      completedAt: expect.any(Number),
+    });
+  });
+
+  it("leaves receipts untouched in CI mode and executes a configured CI Stop", () => {
+    verifyForStop(["--ci", "--base", "HEAD"]);
+    expect(standaloneVerify("--ci", "--base", "HEAD", "--no-slot").status).toBe(0);
+    expect(existsSync(receiptPath())).toBe(false);
+    expect(standaloneVerify("--quick").status).toBe(0);
+    const original = readFileSync(receiptPath(), "utf8");
+    expect(invoke("cc", "stop", stop("cc")).output).toEqual({});
+    expect(readFileSync(receiptPath(), "utf8")).toBe(original);
+    expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe(
+      "checked\n".repeat(3),
+    );
+  });
+
+  it.each([
+    { reason: "a different fingerprint", fields: { fingerprint: "0".repeat(64) } },
+    { reason: "a different base", fields: { base: "0".repeat(40) } },
+    { reason: "a different harness version", fields: { version: "old" } },
+    { reason: "a nonzero status", fields: { exitCode: 1 } },
+    { reason: "a weaker mode", fields: { mode: "quick" } },
+    { reason: "a skipped check", fields: { skipped: ["lint-scope"] } },
+    { reason: "a malformed receipt", fields: null },
+    { reason: "a missing receipt", fields: undefined },
+  ])("runs Stop with $reason", ({ fields }) => {
+    verifyForStop(["--no-slot"]);
+    expect(standaloneVerify("--no-slot").status).toBe(0);
+    const file = receiptPath();
+    const receipt = JSON.parse(readFileSync(file, "utf8"));
+    if (fields === undefined) rmSync(file);
+    else
+      writeFileSync(
+        file,
+        fields === null ? "{ bad JSON" : JSON.stringify({ ...receipt, ...fields }),
+      );
+    expect(invoke("cc", "stop", stop("cc")).output).toEqual({});
+    expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe(
+      "checked\n".repeat(2),
+    );
+  });
+
+  it("reuses a default receipt for quick Stop with an explicit base and the same skip", () => {
+    git("commit", "--allow-empty", "-qm", "advance HEAD");
+    verifyForStop(["--quick", "--base=HEAD", "--skip=lint-scope"]);
+    const verify = standaloneVerify("--base", "HEAD", "--skip", "lint-scope", "--no-slot");
+    expect(verify.status, verify.stderr).toBe(0);
+    expect(invoke("cc", "stop", stop("cc")).output["systemMessage"]).toContain(
+      "Reused the od-harness verify receipt",
+    );
+    expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe("checked\n");
+  });
+
+  it("runs Stop when the resolved base advances without changing the diff", () => {
+    git("commit", "--allow-empty", "-qm", "advance HEAD");
+    verifyForStop(["--quick"]);
+    expect(standaloneVerify("--quick").status).toBe(0);
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    expect(invoke("cc", "stop", stop("cc")).output).toEqual({});
+    expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe(
+      "checked\n".repeat(2),
+    );
+  });
+
+  it("records failures and does not publish a receipt if a check changes the worktree", () => {
+    verifyForStop(["--quick"], "exit 1");
+    expect(standaloneVerify("--quick").status).toBe(1);
+    const file = receiptPath();
+    const failure = readFileSync(file, "utf8");
+    expect(JSON.parse(failure)).toMatchObject({ mode: "quick", exitCode: 1 });
+
+    verifyForStop(["--quick"], "printf '\\n' >> src/example.ts");
+    expect(standaloneVerify("--quick").status).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(failure);
+  });
+
   it("keeps an idle Stop blocked until the selected base shares history", () => {
     dirtyForStop("require('node:fs').writeFileSync('node_modules/checked', '')", "agy");
     git("update-ref", "-d", "refs/remotes/origin/main");
@@ -815,4 +931,43 @@ function dirtyForStop(script: string, agent: AgentKind = "cc"): void {
   hooks({ stopCommand: [process.execPath, "-e", script] });
   write("src/example.ts", "export const version = 2;\n");
   invoke(agent, "post-tool", edit(agent));
+}
+
+function verifyForStop(args: string[], run = "echo checked >> node_modules/checks"): void {
+  write(
+    "node_modules/.bin/od-harness",
+    `#!/usr/bin/env node\nimport(${JSON.stringify(cliEntry.href)});\n`,
+  );
+  chmodSync(path.join(root, "node_modules/.bin/od-harness"), 0o755);
+  write(
+    ".harness/config.json",
+    JSON.stringify({
+      hooks: { stopCommand: ["od-harness", "verify", ...args] },
+      verify: {
+        lint: false,
+        size: false,
+        ratchet: false,
+        extra: [{ id: "count", run, quick: true }],
+      },
+    }),
+  );
+  write("src/example.ts", "export const version = 2;\n");
+  invoke("cc", "post-tool", edit("cc"));
+}
+
+function standaloneVerify(...args: string[]) {
+  return spawnSync(process.execPath, [fileURLToPath(cliEntry), "verify", ...args], {
+    ...invocation("cc", "stop").options,
+    encoding: "utf8",
+  });
+}
+
+function receiptPath(): string {
+  const uid = process.getuid?.();
+  const key = createHash("sha256").update(realpathSync.native(root)).digest("hex");
+  return path.join(
+    tmp,
+    uid === undefined ? "od-harness" : `od-harness-${uid}`,
+    `verify-${key}.json`,
+  );
 }

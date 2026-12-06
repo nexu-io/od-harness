@@ -85,6 +85,12 @@ state and reports read from the new directory. You can leave the old
 `os.tmpdir()/od-harness` directory in place or delete it if it belongs to you
 and you no longer need its state or logs.
 
+### Reusing a local verification
+
+Stop can reuse a successful [verification receipt](verify.md#local-verification-receipts) from the same worktree when the change fingerprint, resolved base SHA and harness version match. A default run covers a quick Stop check. A quick run covers only quick Stop, and the receipt must include every check that Stop would run. Stop reports reuse with a one-line notice.
+
+Eligible commands are `od-harness verify`, `pnpm exec od-harness verify` and `npx --no-install od-harness verify` with local verify options. `pnpm verify` and `pnpm run verify` are also eligible if the root `package.json` has a plain `od-harness verify` script with literal arguments and no `preverify` or `postverify` scripts. An unavailable or incompatible receipt leaves the configured check in place. `verify --ci` always runs independently of receipts.
+
 ## Local decision log
 
 Each `pre-bash` and `pre-edit` decision adds one JSON line, including plain
