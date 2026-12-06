@@ -70,6 +70,11 @@ const cases: readonly Case[] = [
     decisions: ALLOW,
   },
   {
+    name: "plain JavaScript method on a property named constructor",
+    command: program("node", "obj.constructor.run('git push');"),
+    decisions: ALLOW,
+  },
+  {
     name: "protected basename suffix in an ordinary Markdown filename",
     command: program("python3", "open('docs/subagents.md', 'w').write('text')"),
     decisions: ALLOW,
@@ -254,6 +259,11 @@ const cases: readonly Case[] = [
   {
     name: "Node child process spawn",
     command: program("node", "spawnSync('git', ['push', 'origin', 'main'])"),
+    decisions: DENY,
+  },
+  {
+    name: "spawn options with a property named constructor",
+    command: program("node", "spawnSync('git', ['push', 'origin', 'main'], {constructor: null});"),
     decisions: DENY,
   },
   {

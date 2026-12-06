@@ -2,12 +2,12 @@ import { inlineGroup, tokenizeInlineCode, type InlineToken } from "./inline-toke
 
 const EXEC_CALLS =
   /^(?:system|popen|spawn(?:Sync|l|le|lp|lpe|v|ve|vp|vpe)?|exec(?:Sync|File|FileSync|l|le|lp|lpe|v|ve|vp|vpe)?|fork|Popen|check_call|check_output|capture2e?|capture3|pipeline(?:_r|_rw|_start|_w)?)$/;
-const EXEC_MODULE_CALLS: Readonly<Record<string, RegExp>> = {
-  subprocess: /^(?:run|call|getoutput|getstatusoutput)$/,
-  commands: /^get(?:output|statusoutput)$/,
-  Deno: /^(?:run|Command)$/,
-  IO: /^popen[234]$/,
-};
+const EXEC_MODULE_CALLS = new Map([
+  ["subprocess", /^(?:run|call|getoutput|getstatusoutput)$/],
+  ["commands", /^get(?:output|statusoutput)$/],
+  ["Deno", /^(?:run|Command)$/],
+  ["IO", /^popen[234]$/],
+]);
 const MAX_COMMANDS = 32;
 
 interface InlineCommand {
@@ -130,7 +130,7 @@ export function extractInlineCommands(code: string, interpreter: string): Inline
       continue;
     }
     if (owner === "/" && text === "exec") continue;
-    if (!EXEC_CALLS.test(text) && !EXEC_MODULE_CALLS[owner ?? ""]?.test(text)) continue;
+    if (!EXEC_CALLS.test(text) && !EXEC_MODULE_CALLS.get(owner ?? "")?.test(text)) continue;
     if (tokens[i + 1]?.text === "(") {
       const group = inlineGroup(tokens, i + 1);
       const command = group && commandArgument(group.args, text, code);

@@ -28,7 +28,11 @@ export function tokenizeInlineCode(code: string, interpreter: string): InlineTok
   });
 }
 
-const CLOSERS: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}" };
+const CLOSERS = new Map([
+  ["(", ")"],
+  ["[", "]"],
+  ["{", "}"],
+]);
 
 export interface InlineGroup {
   readonly args: readonly InlineToken[][];
@@ -36,7 +40,7 @@ export interface InlineGroup {
 }
 
 export function inlineGroup(tokens: readonly InlineToken[], open: number): InlineGroup | null {
-  const initial = CLOSERS[tokens[open]?.text ?? ""];
+  const initial = CLOSERS.get(tokens[open]?.text ?? "");
   if (initial === undefined) return null;
   const closers = [initial];
   const args: InlineToken[][] = [];
@@ -55,8 +59,9 @@ export function inlineGroup(tokens: readonly InlineToken[], open: number): Inlin
       args.push(arg);
       arg = [];
       continue;
-    } else if (CLOSERS[text] !== undefined) {
-      closers.push(CLOSERS[text]);
+    } else {
+      const closer = CLOSERS.get(text);
+      if (closer !== undefined) closers.push(closer);
     }
     if (text !== "\n" && text !== "\r\n") arg.push(token);
   }
