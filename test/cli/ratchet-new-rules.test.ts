@@ -302,16 +302,16 @@ describe("od-harness ratchet: new rule IDs with a changed .oxlintrc.json", () =>
   });
 });
 
+function upgradeHarness(): void {
+  repo.write("package.json", config({ devDependencies: { "@opendesignai/harness": "0.2.0" } }));
+}
+
 describe("od-harness ratchet: growth for existing rule IDs", () => {
   let base: string;
   beforeEach(() => {
     base = setup({ rules: { eqeqeq: "warn" } });
     repo.write("oxlint-suppressions.json", config({ "src/a.ts": { eqeqeq: { count: 3 } } }));
   });
-
-  function upgradeHarness(): void {
-    repo.write("package.json", config({ devDependencies: { "@opendesignai/harness": "0.2.0" } }));
-  }
 
   it("admits growth in a harness upgrade and reports the totals and version change", () => {
     upgradeHarness();

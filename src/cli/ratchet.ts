@@ -1,4 +1,4 @@
-// od-harness ratchet --base <ref>: the baselines may only shrink. Compares oxlint-suppressions.json
+// od-harness ratchet --base <ref> compares the baselines oxlint-suppressions.json
 // and .harness/size-baseline.json in the working tree with the same files at the base ref. A
 // baseline that the base does not have may only appear in the adoption change, which adds the
 // harness to package.json. Entries may follow a moved file (`od-harness baseline move`) only when
@@ -311,6 +311,12 @@ export function runRatchet(options: RatchetOptions): GateOutcome & { skipped?: s
         const baseTotal = baseTotals.get(rule) ?? 0;
         if (headTotal <= baseTotal) {
           if (headTotal < baseTotal) notes.push(`${rule}: ${baseTotal} → ${headTotal}`);
+          continue;
+        }
+        if (baseTotal > 0 && upgrade !== null) {
+          notes.push(
+            `${rule}: ${baseTotal} → ${headTotal} (allowed: ${upgrade} in this change, which the owner reviews).`,
+          );
           continue;
         }
         const admitted = baseTotal === 0 ? admits(rule) : null;
