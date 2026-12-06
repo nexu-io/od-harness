@@ -161,7 +161,8 @@ export async function runHook(agent: string, event: string): Promise<void> {
   let output: RenderedHookOutput;
   if (isAgentKind(agent) && isHookEventKind(event)) {
     const deadline = hookDeadlineMs(agent, event);
-    const io = new HookIO(deadline);
+    // Let a timed-out Stop command report its gate failure before the outer hook deadline.
+    const io = new HookIO(event === "stop" ? deadline - 1000 : deadline);
     const mode = hookLogMode();
     const log: DecisionContext | undefined =
       mode !== "0" && (event === "pre-bash" || event === "pre-edit") ? {} : undefined;

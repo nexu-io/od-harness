@@ -1,6 +1,4 @@
-// `od-harness --version`, and `ratchet --merge-base <ref>` for local runs: compare with
-// `git merge-base HEAD <ref>`, as od-platform's `check-api --merge-base` does, and skip with a
-// warning when there is no merge base.
+// Local ratchet comparisons require a common ancestor.
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -81,19 +79,15 @@ describe("od-harness ratchet --merge-base", () => {
     expect(out("error")).toMatch(/no-console grew from 2 to 3/);
   });
 
-  it("skips with a warning when <ref> is unknown or shares no history", () => {
+  it("fails closed when the requested ref is missing or unrelated", () => {
     branchBehindMain();
-    expect(main(["ratchet", "--merge-base", "origin/main"], repo.dir)).toBe(0);
-    expect(out("warn")).toMatch(
-      /^od-harness ratchet: skipped: cannot resolve origin\/main \(fetch it to enable the check\)/,
-    );
+    expect(main(["ratchet", "--merge-base", "origin/main"], repo.dir)).toBe(2);
+    expect(out("error")).toContain("git fetch origin main");
     repo.git("checkout", "-q", "--orphan", "unrelated");
     repo.commit("unrelated root");
-    vi.mocked(console.warn).mockClear();
-    expect(main(["ratchet", "--merge-base", "main"], repo.dir)).toBe(0);
-    expect(out("warn")).toMatch(
-      /^od-harness ratchet: skipped: no merge base with main \(fetch more history to enable the check\)/,
-    );
+    vi.mocked(console.error).mockClear();
+    expect(main(["ratchet", "--merge-base", "main"], repo.dir)).toBe(2);
+    expect(out("error")).toMatch(/no merge base.*git fetch --unshallow/);
   });
 
   it("is a usage error together with --base, or without a value", () => {

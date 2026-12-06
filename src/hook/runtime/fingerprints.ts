@@ -9,6 +9,7 @@ import {
   readSync,
 } from "node:fs";
 import path from "node:path";
+import { mergeBase } from "../../cli/git.ts";
 import { type HookIO, missing } from "./io.ts";
 
 export interface FileStamp {
@@ -68,23 +69,16 @@ export function worktreeFingerprint(io: HookIO, root: string): string {
 }
 
 export function changesFingerprint(io: HookIO, root: string, base: string): string | null {
-  const baseSha = io.git(
-    root,
-    ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`],
-    128,
-  );
-  if (baseSha === null) throw new Error(`Stop base '${base}' could not be resolved`);
-  const mergeBase = io.git(root, ["merge-base", "HEAD", baseSha.trim()], 1)?.trim();
-  if (!mergeBase) throw new Error(`HEAD and '${base}' have no merge base`);
+  const commit = mergeBase(root, base, io.git.bind(io));
   const diffArgs = ["diff", "--no-ext-diff", "--no-textconv", "--binary", "--no-color"];
-  const diff = io.git(root, [...diffArgs, mergeBase, "--"]);
-  const index = io.git(root, [...diffArgs, "--cached", mergeBase, "--"]);
+  const diff = io.git(root, [...diffArgs, commit, "--"]);
+  const index = io.git(root, [...diffArgs, "--cached", commit, "--"]);
   const untracked = (io.git(root, ["ls-files", "-z", "--others", "--exclude-standard"]) ?? "")
     .split("\0")
     .filter(Boolean);
   if (!diff && !index && untracked.length === 0) return null;
   return createHash("sha256")
-    .update(JSON.stringify([mergeBase, diff, index]))
+    .update(JSON.stringify([commit, diff, index]))
     .update(filesFingerprint(io, root, untracked))
     .digest("hex");
 }

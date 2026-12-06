@@ -237,24 +237,11 @@ it.each([
   expect(console.error).toHaveBeenCalledWith(expect.stringContaining(`::error file=${file},`));
 });
 
-it("reports a skipped ratchet in JSON and GitHub formats", () => {
+it.each(["json", "github"])("reports an unavailable ratchet base as an error in %s", (format) => {
   repo.commit("base");
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  const args = ["ratchet", "--merge-base", "origin/main"];
-  const note = "skipped: cannot resolve origin/main (fetch it to enable the check).";
-
-  expect(main([...args, "--format", "json"], repo.dir)).toBe(0);
-  expect(vi.mocked(console.log).mock.calls).toEqual([
-    [JSON.stringify({ ok: true, diagnostics: [], notes: [note] })],
-  ]);
-  expect(warn).not.toHaveBeenCalled();
-  expect(console.error).not.toHaveBeenCalled();
-  vi.mocked(console.log).mockClear();
-
-  expect(main([...args, "--format", "github"], repo.dir)).toBe(0);
-  expect(warn.mock.calls).toEqual([[`od-harness ratchet: ${note}`]]);
+  expect(main(["ratchet", "--merge-base", "origin/main", "--format", format], repo.dir)).toBe(2);
+  expect(console.error).toHaveBeenCalledWith(expect.stringContaining("git fetch origin main"));
   expect(console.log).not.toHaveBeenCalled();
-  expect(console.error).not.toHaveBeenCalled();
 });
 
 it("escapes annotation properties and message data", () => {

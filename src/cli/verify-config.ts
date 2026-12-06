@@ -1,6 +1,6 @@
 import { childEnv } from "./child-env.ts";
 import { HARNESS_CONFIG, HarnessConfigError, readHarnessSettings } from "./config.ts";
-import { EnvironmentError, mergeBase } from "./git.ts";
+import { mergeBase } from "./git.ts";
 
 interface Command {
   id: string;
@@ -153,9 +153,5 @@ export function verifyBase(
 ): string {
   const envBase = env.OD_HARNESS_BASE?.trim() || undefined;
   const ref = flag ?? envBase ?? configured ?? "origin/main";
-  const result = mergeBase(cwd, ref);
-  if ("commit" in result) return result.commit;
-  const branch = /^origin\/([a-z0-9_./][a-z0-9_./-]*)$/i.exec(ref)?.[1];
-  const fetch = branch ? `git fetch origin ${branch}` : "git fetch";
-  throw new EnvironmentError(`${result.skip}. Try \`${fetch}\`.`);
+  return mergeBase(cwd, ref);
 }
