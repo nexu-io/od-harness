@@ -301,3 +301,49 @@ describe("od-harness ratchet: new rule IDs with a changed .oxlintrc.json", () =>
     );
   });
 });
+
+describe("od-harness ratchet: growth for existing rule IDs", () => {
+  let base: string;
+  beforeEach(() => {
+    base = setup({ rules: { eqeqeq: "warn" } });
+    repo.write("oxlint-suppressions.json", config({ "src/a.ts": { eqeqeq: { count: 3 } } }));
+  });
+
+  function upgradeHarness(): void {
+    repo.write("package.json", config({ devDependencies: { "@opendesignai/harness": "0.2.0" } }));
+  }
+
+  it("admits growth in a harness upgrade and reports the totals and version change", () => {
+    upgradeHarness();
+    const result = runRatchet({ cwd: repo.dir, base });
+    expect(result).toMatchObject({ ok: true, errors: [] });
+    expect(result.notes).toContain(
+      "eqeqeq: 2 → 3 (allowed: @opendesignai/harness 0.1.0 → 0.2.0 in this change, which the owner reviews).",
+    );
+  });
+
+  it("rejects growth without a harness upgrade", () => {
+    const result = runRatchet({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toContain("eqeqeq grew from 2 to 3 (src/a.ts +1)");
+  });
+
+  it("rejects growth when only the lint config changes", () => {
+    repo.write(".oxlintrc.json", config({ rules: { eqeqeq: "error" } }));
+    const result = runRatchet({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toContain("eqeqeq grew from 2 to 3 (src/a.ts +1)");
+  });
+
+  it("rejects suppressions in a new file during a harness upgrade", () => {
+    upgradeHarness();
+    repo.write("src/b.ts", "b\n");
+    repo.write(
+      "oxlint-suppressions.json",
+      config({ "src/a.ts": { eqeqeq: { count: 3 } }, "src/b.ts": { eqeqeq: { count: 1 } } }),
+    );
+    const result = runRatchet({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toContain("does not have: src/b.ts (eqeqeq 1)");
+  });
+});
