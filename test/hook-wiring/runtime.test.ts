@@ -22,6 +22,9 @@ import { hookCommand } from "../../src/hook/runtime/launcher.ts";
 import type { AgentKind, HookEventKind } from "../../src/hook/types.ts";
 import { VERSION } from "../../src/plugin/version.ts";
 
+// The Stop command runs `od-harness` through a POSIX shebang shim; Windows cannot spawn it without a .cmd wrapper.
+const posixShim = process.platform !== "win32";
+
 const entry = new URL("../../src/hook/runtime/index.ts", import.meta.url);
 const cliEntry = new URL("../../src/cli/index.ts", import.meta.url);
 const emptyPatch =
@@ -524,26 +527,29 @@ describe("post-tool feedback and Stop gate", () => {
     expect(verify().stderr).toBe("");
   });
 
-  it("reuses a passing verify receipt in Stop and runs the check after another edit", () => {
-    verifyForStop(["--quick"]);
-    const verify = standaloneVerify("--quick");
-    expect(verify.status, verify.stderr).toBe(0);
-    const checks = path.join(root, "node_modules/checks");
-    expect(readFileSync(checks, "utf8")).toBe("checked\n");
+  it.runIf(posixShim)(
+    "reuses a passing verify receipt in Stop and runs the check after another edit",
+    () => {
+      verifyForStop(["--quick"]);
+      const verify = standaloneVerify("--quick");
+      expect(verify.status, verify.stderr).toBe(0);
+      const checks = path.join(root, "node_modules/checks");
+      expect(readFileSync(checks, "utf8")).toBe("checked\n");
 
-    const reused = invoke("cc", "stop", stop("cc"));
-    expect(reused.status).toBe(0);
-    expect(decision(reused)).toBe("allow");
-    expect(reused.output["systemMessage"]).toContain("Reused the od-harness verify receipt");
-    expect(readFileSync(checks, "utf8")).toBe("checked\n");
+      const reused = invoke("cc", "stop", stop("cc"));
+      expect(reused.status).toBe(0);
+      expect(decision(reused)).toBe("allow");
+      expect(reused.output["systemMessage"]).toContain("Reused the od-harness verify receipt");
+      expect(readFileSync(checks, "utf8")).toBe("checked\n");
 
-    write("src/example.ts", "export const version = 3;\n");
-    invoke("cc", "post-tool", edit("cc"));
-    expect(invoke("cc", "stop", stop("cc")).output).toEqual({});
-    expect(readFileSync(checks, "utf8")).toBe("checked\nchecked\n");
-  });
+      write("src/example.ts", "export const version = 3;\n");
+      invoke("cc", "post-tool", edit("cc"));
+      expect(invoke("cc", "stop", stop("cc")).output).toEqual({});
+      expect(readFileSync(checks, "utf8")).toBe("checked\nchecked\n");
+    },
+  );
 
-  it.each([
+  it.runIf(posixShim).each([
     { mode: "quick", args: ["--quick", "--skip", "lint-scope"], skipped: ["lint-scope"] },
     { mode: "default", args: ["--no-slot"], skipped: [] },
   ])("writes $mode receipts for the resolved worktree base", ({ mode, args, skipped }) => {
@@ -562,18 +568,21 @@ describe("post-tool feedback and Stop gate", () => {
     });
   });
 
-  it("leaves receipts untouched in CI mode and executes a configured CI Stop", () => {
-    verifyForStop(["--ci", "--base", "HEAD"]);
-    expect(standaloneVerify("--ci", "--base", "HEAD", "--no-slot").status).toBe(0);
-    expect(existsSync(receiptPath())).toBe(false);
-    expect(standaloneVerify("--quick").status).toBe(0);
-    const original = readFileSync(receiptPath(), "utf8");
-    expect(invoke("cc", "stop", stop("cc")).output).toEqual({});
-    expect(readFileSync(receiptPath(), "utf8")).toBe(original);
-    expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe(
-      "checked\n".repeat(3),
-    );
-  });
+  it.runIf(posixShim)(
+    "leaves receipts untouched in CI mode and executes a configured CI Stop",
+    () => {
+      verifyForStop(["--ci", "--base", "HEAD"]);
+      expect(standaloneVerify("--ci", "--base", "HEAD", "--no-slot").status).toBe(0);
+      expect(existsSync(receiptPath())).toBe(false);
+      expect(standaloneVerify("--quick").status).toBe(0);
+      const original = readFileSync(receiptPath(), "utf8");
+      expect(invoke("cc", "stop", stop("cc")).output).toEqual({});
+      expect(readFileSync(receiptPath(), "utf8")).toBe(original);
+      expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe(
+        "checked\n".repeat(3),
+      );
+    },
+  );
 
   it.each([
     { reason: "a different fingerprint", fields: { fingerprint: "0".repeat(64) } },
@@ -612,7 +621,7 @@ describe("post-tool feedback and Stop gate", () => {
     expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe("checked\n");
   });
 
-  it("runs Stop when the resolved base advances without changing the diff", () => {
+  it.runIf(posixShim)("runs Stop when the resolved base advances without changing the diff", () => {
     git("commit", "--allow-empty", "-qm", "advance HEAD");
     verifyForStop(["--quick"]);
     expect(standaloneVerify("--quick").status).toBe(0);

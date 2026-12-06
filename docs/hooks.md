@@ -42,7 +42,8 @@ The runtime reads `.harness/config.json` at the resolved repository root.
 ```
 
 `hooks.stopCommand` is optional. It runs as an executable and argv from the repository
-root. Use exit 0 for success, exit 1 for findings, and exit 2 for an environment
+root. Stop starts it without a shell, so on Windows name an executable such as `node` rather than
+a `.cmd` shim like `pnpm` or `od-harness`; receipts are reused only for the command forms below. Use exit 0 for success, exit 1 for findings, and exit 2 for an environment
 error. Stop runs the command after a session changes tracked or untracked files,
 including changes the session committed. It compares with the merge base of
 `OD_HARNESS_BASE`, `verify.base`, or `origin/main`, in that order. Hook continuation
