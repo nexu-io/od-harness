@@ -29,6 +29,7 @@ export function C({ on }: { on: boolean }) {
 export const same = () => { debugger; };
 // eslint-disable-next-line no-console
 export const d = 1;
+export const controlChars = /[\\x00-\\x1f]/;
 `;
 
 // Disable comments that name no rule. Line 1 is the case that used to crash the JS plugins.
@@ -594,6 +595,10 @@ describe("presets under Oxlint", () => {
   it("runs React hooks rules and native correctness rules", () => {
     expect(shell()).toContain("10 react-hooks(rules-of-hooks)");
     expect(shell()).toContain("13 eslint(no-debugger)");
+  });
+
+  it("allows regular expressions that match control characters", () => {
+    expect(shell()).not.toContain("16 eslint(no-control-regex)");
   });
 
   it("reports unused disable directives as errors without the root config asking for it", () => {
