@@ -6,7 +6,9 @@ Declare the dependency as `@opendesignai/harness` in `package.json` so the launc
 
 Review and commit `.claude/settings.json`, `.codex/hooks.json`, `.codex/rules/od-harness.rules`, `.agents/hooks.json`, `CLAUDE.md`, and `.gitattributes`. Keep shared instructions in `AGENTS.md`, which the generated `CLAUDE.md` imports. `init` merges Claude Code hooks and deny rules with existing settings. It regenerates the other agents' hook files and the harness rules file. Put repository-specific Codex rules in a separate `.rules` file.
 
-Give each generated path an owner in CODEOWNERS. `od-harness init --check` checks the generated configuration, the last matching CODEOWNERS rule for each generated file, and the harness pin and registry resolution. It reads files without writing them.
+Commit the bundled skills that `init` writes to `.agents/skills/od-*/`, including their references. The identical `.claude/skills/od-*/SKILL.md` copies link to those references from the repository root. Use `od-harness agents sync` to refresh the managed `AGENTS.md` block and `CLAUDE.md` stubs.
+
+Give each generated path an owner in CODEOWNERS. `od-harness init --check` checks the generated configuration and skill files, the last matching CODEOWNERS rule for each generated file, and the harness pin and registry resolution. It reads files without writing them.
 
 If either command reports `disableAllHooks`, remove the setting from `.claude/settings.json` to enable the Claude Code hooks.
 
