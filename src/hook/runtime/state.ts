@@ -50,9 +50,9 @@ export function repoState(state: SessionState, root: string, projectRoot: string
   });
 }
 
-function stateFile(agent: AgentKind, session: string): string {
+export function stateDirectory(create = true): string {
   const dir = path.join(tmpdir(), "od-harness");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (create) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = lstatSync(dir);
   if (
     !stat.isDirectory() ||
@@ -60,8 +60,12 @@ function stateFile(agent: AgentKind, session: string): string {
   ) {
     throw new Error("Hook state directory must be owned by the current user and private");
   }
+  return dir;
+}
+
+function stateFile(agent: AgentKind, session: string): string {
   const key = createHash("sha256").update(session).digest("hex");
-  return path.join(dir, `${agent}-${key}.json`);
+  return path.join(stateDirectory(), `${agent}-${key}.json`);
 }
 
 function load(file: string): SessionState {

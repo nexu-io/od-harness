@@ -65,6 +65,41 @@ appends diagnostics and a reminder for each applicable ancestor `AGENTS.md`
 below the repository root, once per directory, to the original tool result. Session state is stored in the user's private
 temporary directory.
 
+## Local decision log
+
+Each `pre-bash` and `pre-edit` decision adds one JSON line, including plain
+allows. Records contain the UTC time, agent, event, decision, rule ID, a
+static reason, and SHA-256 hashes of the resolved repository root and the
+shell command or edit target path. A multi-file edit hashes the JSON array of
+target paths in payload order. Unavailable inputs have null hashes. Runtime
+failures that block the call use the `hook-error` rule ID. Notices issued by a
+policy rule use that rule's ID.
+
+By default the log keeps commands, raw paths, and file contents out of the
+records. The reason is the rule's description because the message shown to the
+agent can include input values. Set `OD_HARNESS_HOOK_LOG=full` to include the
+first 2,000 characters of each shell command. Shell text may contain credentials
+or inline file contents. Edit payloads and patches are excluded in both modes.
+Set `OD_HARNESS_HOOK_LOG=0` to stop writing and pruning logs.
+
+Logs are stored locally in `decisions-YYYY-MM-DD.jsonl` under
+`os.tmpdir()/od-harness`. The state directory is private and new files are
+created with mode `0600`. Before appending, the hook checks that the daily
+file would stay within 5 MiB and deletes logs older than the latest 14 UTC
+days, including today. Concurrent appends near the limit can exceed it by a
+few records. Logging is best effort and leaves the hook decision unchanged
+if a record cannot be saved.
+
+Run `od-harness hooks report [--days N] [--format text|json]` to summarize
+the latest 1 to 14 UTC days, including today. The default is 14 days and text
+output. The report groups records by agent, decision, and rule. The ratios use
+all recorded decisions and the agent's recorded decisions as denominators.
+The rule ranking counts denials, requests for approval, and allows with a
+notice. Run the report with `OD_HARNESS_HOOK_LOG=full` to display up to five
+stored shell command samples. Decision counts measure recorded interventions.
+Estimating a false-positive rate also requires identifying which interventions
+were incorrect.
+
 ## Three-agent capability and verification matrix
 
 | Capability                    | Claude Code (`cc`, 2.1.332 — G2 verified)                                                                            | Antigravity (`agy`, 1.5.21 — G2 verified)                                                                                                                                                | Codex (`codex`, 0.171 — **pending live-machine verification**)                                                                                                                                                         |

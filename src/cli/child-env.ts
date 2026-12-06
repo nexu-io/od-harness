@@ -53,3 +53,7 @@ export function hookEnv(): { claudeProjectDir: string | undefined; stopBase: str
     stopBase: process.env["OD_HARNESS_BASE"],
   };
 }
+
+export function hookLogMode(): string | undefined {
+  return process.env["OD_HARNESS_HOOK_LOG"];
+}

@@ -1,0 +1,128 @@
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readdirSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import path from "node:path";
+import { RULE_TABLE } from "../rules/data.ts";
+import type { AgentKind, HookOutcome, NormalizedHookInput, PreToolDecision } from "../types.ts";
+import { stateDirectory } from "./state.ts";
+
+export const DECISION_LOG_DAYS = 14;
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
+const MAX_COMMAND_CHARS = 2_000;
+
+export function decisionLogName(now: number, daysAgo = 0): string {
+  const day = new Date(now - daysAgo * 86_400_000).toISOString().slice(0, 10);
+  return `decisions-${day}.jsonl`;
+}
+
+export function openDecisionLog(file: string, append = false): { fd: number; size: number } {
+  const access = append
+    ? constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND
+    : constants.O_RDONLY;
+  const fd = openSync(file, access | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  try {
+    const stat = fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      stat.nlink !== 1 ||
+      (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))
+    ) {
+      throw new Error("Hook decision log must be a private regular file owned by the current user");
+    }
+    return { fd, size: stat.size };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+function pruneLogs(dir: string, now: number): void {
+  const oldest = decisionLogName(now, DECISION_LOG_DAYS - 1);
+  for (const name of readdirSync(dir)) {
+    if (name < oldest && /^decisions-\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)) {
+      try {
+        unlinkSync(path.join(dir, name));
+      } catch {
+        // A failed removal can be retried on the next decision.
+      }
+    }
+  }
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function decisionDetails(outcome: HookOutcome | undefined): {
+  decision: PreToolDecision;
+  ruleId: string;
+  reason: string;
+} {
+  switch (outcome?.decision) {
+    case "allow":
+      return { decision: "allow", ruleId: "allow", reason: "No hook rule intervened." };
+    case "allow-with-notice":
+    case "ask":
+    case "deny": {
+      const { decision, ruleId } = outcome;
+      const reason = RULE_TABLE[ruleId]?.category ?? "Repository context advisory.";
+      return { decision, ruleId, reason };
+    }
+    default:
+      return {
+        decision: "deny",
+        ruleId: "hook-error",
+        reason: "The hook could not evaluate the tool call.",
+      };
+  }
+}
+
+export function recordDecision(
+  agent: AgentKind,
+  event: "pre-bash" | "pre-edit",
+  input: NormalizedHookInput | undefined,
+  repoRoot: string | undefined,
+  outcome: HookOutcome | undefined,
+  full: boolean,
+): void {
+  try {
+    const now = Date.now();
+    const dir = stateDirectory();
+    pruneLogs(dir, now);
+    const { fd, size } = openDecisionLog(path.join(dir, decisionLogName(now)), true);
+    try {
+      if (size >= MAX_LOG_BYTES) return;
+      const command = input?.command ?? null;
+      const paths = input?.editTargets.map((target) => target.path) ?? [];
+      const target = command ?? (paths.length > 1 ? JSON.stringify(paths) : paths[0]);
+      const record = {
+        time: new Date(now).toISOString(),
+        agent,
+        event,
+        ...decisionDetails(outcome),
+        repoHash: repoRoot === undefined ? null : sha256(repoRoot),
+        targetHash: target === undefined ? null : sha256(target),
+        ...(full && command !== null
+          ? {
+              command: Array.from(command.slice(0, MAX_COMMAND_CHARS * 2))
+                .slice(0, MAX_COMMAND_CHARS)
+                .join(""),
+            }
+          : {}),
+      };
+      const line = Buffer.from(`${JSON.stringify(record)}\n`);
+      if (size + line.length <= MAX_LOG_BYTES) writeSync(fd, line);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // fail-open: A local log write must not affect the hook result.
+  }
+}

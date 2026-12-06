@@ -11,9 +11,12 @@ import {
   isAgentKind,
   isHookEventKind,
   type HookOutcome,
+  type NormalizedHookInput,
   type PlatformKind,
   type RenderedHookOutput,
 } from "../types.ts";
+import { hookLogMode } from "../../cli/child-env.ts";
+import { recordDecision } from "./decision-log.ts";
 import { canonicalAlias, HookIO } from "./io.ts";
 import { followedTags, pushTargets } from "./push.ts";
 import { repositories, worktreePolicy } from "./repository.ts";
@@ -30,19 +33,30 @@ export { hookCommand } from "./launcher.ts";
 
 const ALLOW: HookOutcome = { decision: "allow" };
 
+interface DecisionContext {
+  input?: NormalizedHookInput;
+  repoRoot?: string;
+  result?: { outcome: HookOutcome; output: RenderedHookOutput };
+}
+
 function platformKind(platform: NodeJS.Platform): PlatformKind {
   return platform === "darwin" || platform === "win32" ? platform : "linux";
 }
 
-function registry(io: HookIO, processCwd: string): HookRegistry {
+function registry(io: HookIO, processCwd: string, log: DecisionContext | undefined): HookRegistry {
   const platform = platformKind(process.platform);
 
   function register(event: keyof HookRegistry): HookRegistry[keyof HookRegistry] {
     return defineHook({
       event,
+      onOutcome(outcome, output) {
+        if (log) log.result = { outcome, output };
+      },
       async handler(input) {
         if (event === "pre-invocation") return preInvocation(io, input);
+        if (log) log.input = input;
         const { project, active, cwd, notice } = repositories(input, processCwd, io);
+        if (log) log.repoRoot = active.root;
         const repos =
           project === active
             ? [project]
@@ -63,6 +77,7 @@ function registry(io: HookIO, processCwd: string): HookRegistry {
           return afterTool(io, normalized, repos, active, platform, notice);
 
         let warning = notice;
+        let warningRule: string | undefined;
         let ask: HookOutcome | undefined;
         const pushCache = new Map<string, ReturnType<typeof pushTargets>>();
         const tagCache = new Map<string, ReturnType<typeof followedTags>>();
@@ -94,6 +109,7 @@ function registry(io: HookIO, processCwd: string): HookRegistry {
           if (outcome.decision === "deny") return outcome;
           if (outcome.decision === "ask") ask = outcome;
           if (outcome.decision === "allow-with-notice") {
+            warningRule ??= outcome.ruleId;
             warning = warning ? `${warning}\n${outcome.notice}` : outcome.notice;
           }
         }
@@ -101,7 +117,13 @@ function registry(io: HookIO, processCwd: string): HookRegistry {
         io.remaining();
         if (ask?.decision === "ask" && warning)
           return { ...ask, reason: `${ask.reason}\n${warning}` };
-        return ask ?? (warning ? advisory(warning) : ALLOW);
+        if (ask) return ask;
+        if (!warning) return ALLOW;
+        return {
+          decision: "allow-with-notice",
+          notice: warning,
+          ruleId: warningRule ?? "hook-runtime",
+        };
       },
     });
   }
@@ -140,7 +162,10 @@ export async function runHook(agent: string, event: string): Promise<void> {
   if (isAgentKind(agent) && isHookEventKind(event)) {
     const deadline = hookDeadlineMs(agent, event);
     const io = new HookIO(deadline);
-    const hooks = registry(io, process.cwd());
+    const mode = hookLogMode();
+    const log: DecisionContext | undefined =
+      mode !== "0" && (event === "pre-bash" || event === "pre-edit") ? {} : undefined;
+    const hooks = registry(io, process.cwd(), log);
     let timer: NodeJS.Timeout | undefined;
     let fault: (() => void) | undefined;
     const failure = new Promise<RenderedHookOutput>((resolve) => {
@@ -170,6 +195,10 @@ export async function runHook(agent: string, event: string): Promise<void> {
         process.removeListener("unhandledRejection", fault);
       }
       if (!process.stdin.readableEnded) process.stdin.destroy();
+    }
+    if (log && (event === "pre-bash" || event === "pre-edit")) {
+      const outcome = log.result?.output === output ? log.result.outcome : undefined;
+      recordDecision(agent, event, log.input, log.repoRoot, outcome, mode === "full");
     }
   } else {
     output = renderUnknownRouteError(agent, event);

@@ -48,6 +48,7 @@ type HookHandlerFn = (
 export interface HookHandlerSpec {
   readonly event: HookEventKind;
   readonly handler: HookHandlerFn;
+  readonly onOutcome?: (outcome: HookOutcome, output: RenderedHookOutput) => void;
 }
 
 export interface DefinedHook {
@@ -233,7 +234,9 @@ export function defineHook(spec: HookHandlerSpec): DefinedHook {
             : {}),
         };
         const outcome = await spec.handler(normalized, runtimeCtx);
-        emit(renderHookOutput(agent, spec.event, outcome));
+        const output = renderHookOutput(agent, spec.event, outcome);
+        if (!settled) spec.onOutcome?.(outcome, output);
+        emit(output);
       };
 
       void run().catch((err: unknown) => {
