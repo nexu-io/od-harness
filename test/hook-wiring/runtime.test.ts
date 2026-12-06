@@ -22,9 +22,6 @@ import { hookCommand } from "../../src/hook/runtime/launcher.ts";
 import type { AgentKind, HookEventKind } from "../../src/hook/types.ts";
 import { VERSION } from "../../src/plugin/version.ts";
 
-// The Stop command runs `od-harness` through a POSIX shebang shim; Windows cannot spawn it without a .cmd wrapper.
-const posixShim = process.platform !== "win32";
-
 const entry = new URL("../../src/hook/runtime/index.ts", import.meta.url);
 const cliEntry = new URL("../../src/cli/index.ts", import.meta.url);
 const emptyPatch =
@@ -527,10 +524,10 @@ describe("post-tool feedback and Stop gate", () => {
     expect(verify().stderr).toBe("");
   });
 
-  it.runIf(posixShim)(
-    "reuses a passing verify receipt in Stop and runs the check after another edit",
-    () => {
-      verifyForStop(["--quick"]);
+  it.each([["od-harness"], ["pnpm exec od-harness"]])(
+    "reuses a passing %s verify receipt in Stop and runs the check after another edit",
+    (command) => {
+      verifyForStop(["--quick"], undefined, command.split(" "));
       const verify = standaloneVerify("--quick");
       expect(verify.status, verify.stderr).toBe(0);
       const checks = path.join(root, "node_modules/checks");
@@ -568,23 +565,20 @@ describe("post-tool feedback and Stop gate", () => {
     });
   });
 
-  it.runIf(posixShim)(
-    "leaves receipts untouched in CI mode and executes a configured CI Stop",
-    () => {
-      verifyForStop(["--ci", "--base", "HEAD"]);
-      expect(standaloneVerify("--ci", "--base", "HEAD", "--no-slot").status).toBe(0);
-      expect(existsSync(receiptPath())).toBe(false);
-      expect(standaloneVerify("--quick").status).toBe(0);
-      const original = readFileSync(receiptPath(), "utf8");
-      expect(invoke("cc", "stop", stop("cc")).output).toEqual({});
-      expect(readFileSync(receiptPath(), "utf8")).toBe(original);
-      expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe(
-        "checked\n".repeat(3),
-      );
-    },
-  );
+  it("leaves receipts untouched in CI mode and executes a configured CI Stop", () => {
+    verifyForStop(["--ci", "--base", "HEAD"]);
+    expect(standaloneVerify("--ci", "--base", "HEAD", "--no-slot").status).toBe(0);
+    expect(existsSync(receiptPath())).toBe(false);
+    expect(standaloneVerify("--quick").status).toBe(0);
+    const original = readFileSync(receiptPath(), "utf8");
+    expect(invoke("cc", "stop", stop("cc")).output).toEqual({});
+    expect(readFileSync(receiptPath(), "utf8")).toBe(original);
+    expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe(
+      "checked\n".repeat(3),
+    );
+  });
 
-  it.runIf(posixShim).each([
+  it.each([
     { reason: "a different fingerprint", fields: { fingerprint: "0".repeat(64) } },
     { reason: "a different base", fields: { base: "0".repeat(40) } },
     { reason: "a different harness version", fields: { version: "old" } },
@@ -621,7 +615,7 @@ describe("post-tool feedback and Stop gate", () => {
     expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe("checked\n");
   });
 
-  it.runIf(posixShim)("runs Stop when the resolved base advances without changing the diff", () => {
+  it("runs Stop when the resolved base advances without changing the diff", () => {
     git("commit", "--allow-empty", "-qm", "advance HEAD");
     verifyForStop(["--quick"]);
     expect(standaloneVerify("--quick").status).toBe(0);
@@ -942,16 +936,22 @@ function dirtyForStop(script: string, agent: AgentKind = "cc"): void {
   invoke(agent, "post-tool", edit(agent));
 }
 
-function verifyForStop(args: string[], run = "echo checked >> node_modules/checks"): void {
-  write(
-    "node_modules/.bin/od-harness",
-    `#!/usr/bin/env node\nimport(${JSON.stringify(cliEntry.href)});\n`,
-  );
-  chmodSync(path.join(root, "node_modules/.bin/od-harness"), 0o755);
+function verifyForStop(
+  args: string[],
+  run = "echo checked >> node_modules/checks",
+  command = ["od-harness"],
+): void {
+  const shim = "node_modules/.bin/od-harness";
+  if (process.platform === "win32") {
+    write(`${shim}.cmd`, `@"${process.execPath}" "${fileURLToPath(cliEntry)}" %*\r\n`);
+  } else {
+    write(shim, `#!/usr/bin/env node\nimport(${JSON.stringify(cliEntry.href)});\n`);
+    chmodSync(path.join(root, shim), 0o755);
+  }
   write(
     ".harness/config.json",
     JSON.stringify({
-      hooks: { stopCommand: ["od-harness", "verify", ...args] },
+      hooks: { stopCommand: [...command, "verify", ...args] },
       verify: {
         lint: false,
         size: false,
