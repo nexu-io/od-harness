@@ -144,6 +144,7 @@ jobs:
           # Actionlint 1.7.12 predates the reusable workflow metadata in the job context.
           WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
           WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          WORKFLOW_TOKEN: ${{ github.token }}
         run: |
           if [ -z "$WORKFLOW_REPOSITORY" ] || [ -z "$WORKFLOW_SHA" ]; then
             echo "::error title=harness-gates::Cannot determine the reusable workflow repository and commit."
@@ -153,8 +154,25 @@ jobs:
           check_dir=$(mktemp -d "$RUNNER_TEMP/od-harness-source.XXXXXXXX")
           trap 'rm -rf "$check_dir"' EXIT
           cd "$check_dir"
+          workflow_commit="$WORKFLOW_SHA"
+          while :; do
+            status=$(curl --silent --show-error --retry 3 --max-time 30 --output tag.json --write-out '%{http_code}' \
+              --header @- "$GITHUB_API_URL/repos/$WORKFLOW_REPOSITORY/git/tags/$workflow_commit" \
+              <<< "Authorization: Bearer $WORKFLOW_TOKEN")
+            if [ "$status" = 404 ] && [ "$workflow_commit" = "$WORKFLOW_SHA" ]; then break; fi
+            if [ "$status" != 200 ] || ! read -r object_type workflow_commit < <(node -e '
+              const { type, sha } = require("./tag.json").object;
+              if (!["tag", "commit"].includes(type) || !/^[0-9a-f]{40}$/.test(sha)) process.exit(1);
+              console.log(type, sha);
+            '); then
+              echo "::error title=harness-gates::Cannot resolve the reusable workflow commit (tag API HTTP $status)."
+              exit 1
+            fi
+            if [ "$object_type" = commit ]; then break; fi
+          done
+          unset WORKFLOW_TOKEN
           curl --fail --silent --show-error --retry 3 --retry-all-errors --output check-harness-source.ts \
-            "https://raw.githubusercontent.com/$WORKFLOW_REPOSITORY/$WORKFLOW_SHA/scripts/check-harness-source.ts"
+            "https://raw.githubusercontent.com/$WORKFLOW_REPOSITORY/$workflow_commit/scripts/check-harness-source.ts"
           curl --fail --silent --show-error --retry 3 --retry-all-errors --output yaml.tgz https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz
           node -e '
             const sha = require("node:crypto").createHash("sha512");
@@ -169,6 +187,7 @@ jobs:
           cd "$caller_dir"
           packages=$(node "$check_dir/check-harness-source.ts" --bin-packages)
           printf 'packages=%s\n' "$packages" >> "$GITHUB_OUTPUT"
+          printf 'workflow-sha=%s\n' "$workflow_commit" >> "$GITHUB_OUTPUT"
 
       - name: Install
         env:
@@ -183,7 +202,7 @@ jobs:
       - name: Check harness bin
         env:
           WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
-          WORKFLOW_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          WORKFLOW_SHA: ${{ steps.harness-source.outputs.workflow-sha }}
           HARNESS_BIN_PACKAGES: ${{ steps.harness-source.outputs.packages }}
           HARNESS_BIN_REQUIRED: ${{ inputs.use-verify || inputs.lint-scope || inputs.size || inputs.ratchet || inputs.clones || inputs.unused }}
         run: |
