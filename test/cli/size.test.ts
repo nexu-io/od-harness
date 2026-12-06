@@ -118,6 +118,49 @@ it("follows a staged rename and checks growth at the new path", () => {
   expect(check().diagnostics).toMatchObject([{ file: "new.ts", line: 951 }]);
 });
 
+it("follows a case-only rename and checks growth at the new spelling", () => {
+  repo.write("Foo.ts", lines(900));
+  repo.commit();
+  repo.move("Foo.ts", "foo.ts");
+  expect(check().ok).toBe(true);
+  repo.write("foo.ts", lines(901));
+  expect(check().diagnostics).toMatchObject([{ file: "foo.ts", line: 901 }]);
+});
+
+it("keeps a differently cased untracked file separate from a staged rename", () => {
+  repo.write("Foo.ts", lines(900));
+  repo.commit();
+  repo.move("Foo.ts", "Bar.ts");
+  repo.write("foo.ts", lines(900));
+  expect(check().diagnostics).toMatchObject([{ file: "foo.ts", line: 801 }]);
+});
+
+it("applies the standard budget to a file moved out of size.ignore", () => {
+  repo.write(".harness/config.json", '{"size":{"ignore":["generated/**"]}}');
+  repo.write("generated/big.ts", lines(900));
+  repo.commit();
+  expect(check().ok).toBe(true);
+  repo.move("generated/big.ts", "src/big.ts");
+  expect(check().diagnostics).toMatchObject([{ file: "src/big.ts", line: 801 }]);
+});
+
+it("checks existing budgets and cross-directory arrivals from a subdirectory", () => {
+  repo.write("scope/kept.ts", lines(900));
+  repo.write("outside/imported.ts", lines(900));
+  repo.commit();
+  const checkScope = () => runSize({ cwd: path.join(repo.dir, "scope"), base: "HEAD" });
+  expect(checkScope().ok).toBe(true);
+  repo.move("outside/imported.ts", "scope/imported.ts");
+  expect(check().ok).toBe(true);
+  expect(checkScope().diagnostics).toMatchObject([{ file: "imported.ts", line: 801 }]);
+
+  repo.write("scope/kept.ts", lines(901));
+  expect(checkScope().diagnostics).toMatchObject([
+    { file: "imported.ts", line: 801 },
+    { file: "kept.ts", line: 901 },
+  ]);
+});
+
 it("keeps a moved source file at its base size even when the destination budget is larger", () => {
   repo.write("old.ts", lines(900));
   repo.commit();
