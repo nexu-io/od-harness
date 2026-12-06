@@ -14,6 +14,7 @@ import { systemErrorLine } from "./fs-errors.ts";
 import { VERSION } from "../plugin/version.ts";
 import { formatOption, outputFormat, print, printGate } from "./gate-output.ts";
 import { EnvironmentError, MOVE_SIMILARITY, UsageError, requireWorkTree } from "./git.ts";
+import { HOOKS_REPORT_USAGE, runHooksReport } from "./hooks-report.ts";
 import { runInit } from "./init.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
 import { runRatchet } from "./ratchet.ts";
@@ -56,6 +57,7 @@ ${includeVerify ? "  verify [--quick | --ci]    Run the repository checks togeth
                                                     (a pre-check: ratchet decides)
   init [--check]             Generate repository agent configuration or check it without writing.
   doctor                     Check the installed harness version and Codex hook trust.
+  hooks report [--days N]    Summarize local hook decisions (--format text|json).
 
 Options:
   --format text|json|github   Diagnostic output for lint-scope, size, ratchet, clones, unused, comments,
@@ -97,6 +99,11 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
   if (command === "--version" || command === "-v") {
     console.log(VERSION);
     return 0;
+  }
+  if (command === "hooks") {
+    const [sub, ...args] = rest;
+    if (sub !== "report") throw new UsageError(`unknown hooks command "${sub ?? ""}"`);
+    return runHooksReport(args);
   }
   if (REPOSITORY_COMMANDS.some((candidate) => candidate === command)) requireWorkTree(cwd);
   if (command === "lint-scope") {
@@ -304,11 +311,12 @@ export function main(
       (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")
     ) {
       console.error(
-        `od-harness: ${(error as Error).message}\n\n${command === "verify" ? VERIFY_USAGE : help(false)}`,
+        `od-harness: ${(error as Error).message}\n\n${command === "verify" ? VERIFY_USAGE : command === "hooks" ? HOOKS_REPORT_USAGE : help(false)}`,
       );
       return 2;
     }
-    const name = command === "baseline" ? "baseline move" : command;
+    const name =
+      command === "baseline" ? "baseline move" : command === "hooks" ? "hooks report" : command;
     if (error instanceof EnvironmentError) {
       const prefix = error instanceof HarnessConfigError ? "od-harness" : `od-harness ${name}`;
       console.error(`${prefix}: ${error.message}`);
