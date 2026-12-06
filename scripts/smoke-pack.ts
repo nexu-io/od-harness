@@ -111,7 +111,9 @@ console.log(`packed ${path.basename(tarball)}`);
 
 // What the tarball ships: the license, no internal drafts, and a publishable package.json.
 const packed = must("tar", ["-tzf", tarball], work).split("\n");
+const skillReference = "skills/od-pre-pr-review/references/rule-intents.md";
 check("the tarball contains LICENSE", packed.includes("package/LICENSE"));
+check("the tarball ships the review skill reference", packed.includes(`package/${skillReference}`));
 check(
   "the tarball contains the licenses of the bundled packages",
   packed.includes("package/dist/THIRD-PARTY-LICENSES.md"),
@@ -503,6 +505,14 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
     "od-harness --version prints the packed version",
     version.status === 0 && version.stdout.trim() === manifest.version,
     `exit ${version.status}: ${version.stdout.trim() || version.stderr.trim()}`,
+  );
+  const init = run(cli, ["init"], app);
+  check(
+    `the packed CLI installs the review skill reference (${manager})`,
+    init.status === 0 &&
+      readFileSync(path.join(app, ".agents", skillReference), "utf8") ===
+        readFileSync(path.join(root, skillReference), "utf8"),
+    init.stderr.trim(),
   );
 
   // --suppress-all freezes every current diagnostic, including the rejected disable comment;

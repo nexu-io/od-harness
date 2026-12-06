@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  globSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AGY_SETTINGS, claudeSettings, CODEX_SETTINGS } from "./agent-hooks.ts";
@@ -18,12 +27,13 @@ function gitAttributes(existing: string): string {
   const eol = existing.includes("\r\n") ? "\r\n" : "\n";
   const userLines = existing.split(/\r?\n/).filter((line) => {
     if (line === ATTRIBUTES_MARKER) return false;
-    const [pattern, attribute, extra] = line.trim().split(/\s+/);
+    const [pattern, attribute, textAttribute, extra] = line.trim().split(/\s+/);
     return !(
       pattern &&
       SKILL_PATTERNS.includes(pattern) &&
       attribute &&
       /^[-!]?linguist-generated(?:=\S+)?$/.test(attribute) &&
+      (textAttribute === undefined || textAttribute === "-text") &&
       extra === undefined
     );
   });
@@ -31,7 +41,7 @@ function gitAttributes(existing: string): string {
   return [
     ...userLines,
     ATTRIBUTES_MARKER,
-    ...SKILL_PATTERNS.map((pattern) => `${pattern} linguist-generated=true`),
+    ...SKILL_PATTERNS.map((pattern) => `${pattern} linguist-generated=true -text`),
     "",
   ].join(eol);
 }
@@ -56,7 +66,7 @@ function ensureProjectPath(root: string, file: string): number | undefined {
   return undefined;
 }
 
-function replaceFile(file: string, content: string, mode: number | undefined): void {
+function replaceFile(file: string, content: string | Buffer, mode: number | undefined): void {
   const directory = path.dirname(file);
   mkdirSync(directory, { recursive: true });
   const temporary = path.join(directory, `.od-harness-${randomUUID()}.tmp`);
@@ -66,6 +76,31 @@ function replaceFile(file: string, content: string, mode: number | undefined): v
   } finally {
     rmSync(temporary, { force: true });
   }
+}
+
+function bundledSkillFiles(): Map<string, Buffer> {
+  const skills = path.resolve(
+    import.meta.dirname,
+    import.meta.filename.endsWith(".ts") ? "../../skills" : "../skills",
+  );
+  const files = new Map<string, Buffer>();
+  for (const name of readdirSync(skills).toSorted()) {
+    if (!name.startsWith("od-")) continue;
+    const source = path.join(skills, name);
+    const skill = readFileSync(path.join(source, "SKILL.md"));
+    files.set(`.agents/skills/${name}/SKILL.md`, skill);
+    files.set(`.claude/skills/${name}/SKILL.md`, skill);
+    for (const reference of globSync("references/**/*", { cwd: source }).toSorted()) {
+      const file = path.join(source, reference);
+      if (lstatSync(file).isFile()) {
+        files.set(
+          `.agents/skills/${name}/${reference.split(path.sep).join("/")}`,
+          readFileSync(file),
+        );
+      }
+    }
+  }
+  return files;
 }
 
 export function runInit(
@@ -92,15 +127,27 @@ export function runInit(
   const files = Object.entries(templates).map(([file, template]) => {
     const mode = ensureProjectPath(root, file);
     const existing = readProjectFile(root, file);
-    return { file, mode, existing, expected: template(existing) };
+    const expected = template(existing);
+    return {
+      file,
+      mode,
+      expected,
+      matches: existing?.replaceAll("\r\n", "\n") === expected.replaceAll("\r\n", "\n"),
+    };
   });
+  const skillFiles = Array.from(bundledSkillFiles(), ([file, expected]) => {
+    const mode = ensureProjectPath(root, file);
+    const matches = mode !== undefined && expected.equals(readFileSync(path.join(root, file)));
+    return { file, mode, expected, matches };
+  });
+  const generatedFiles = [...files, ...skillFiles];
   const errors: string[] = [];
   const notes: string[] = [];
-  for (const { file, mode, existing, expected } of files) {
-    if (existing?.replaceAll("\r\n", "\n") === expected.replaceAll("\r\n", "\n")) continue;
+  for (const { file, mode, expected, matches } of generatedFiles) {
+    if (matches) continue;
     if (check) {
       errors.push(
-        `${file} ${existing === undefined ? "is missing" : "differs from generated configuration"}. Run od-harness init.`,
+        `${file} ${mode === undefined ? "is missing" : "differs from generated configuration"}. Run od-harness init.`,
       );
     } else {
       replaceFile(path.join(root, file), expected, mode);
@@ -112,7 +159,8 @@ export function runInit(
     errors.push(`Remove disableAllHooks from ${CLAUDE_SETTINGS} to enable Claude Code hooks.`);
   }
   if (check) {
-    errors.push(...checkCodeowners(root, Object.keys(templates)), ...checkHarnessSource(root));
+    const generated = generatedFiles.map(({ file }) => file);
+    errors.push(...checkCodeowners(root, generated), ...checkHarnessSource(root));
   }
   return { ok: errors.length === 0, errors, notes };
 }

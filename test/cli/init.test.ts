@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { childEnv } from "../../src/cli/child-env.ts";
@@ -76,7 +76,7 @@ it("generates byte-identical Codex hooks in two clones and gives each a clean re
     const clones = [path.join(holder.dir, "first clone"), path.join(holder.dir, "second clone")];
     for (const dir of clones) {
       holder.git("clone", "-q", repo.dir, dir);
-      expect(runInit(dir, false).notes).toHaveLength(6);
+      expect(runInit(dir, false).notes).toHaveLength(11);
       holder.git("-C", dir, "add", "-A");
       expect(runInit(dir, false).notes).toEqual([]);
       expect(holder.git("-C", dir, "diff", "--exit-code")).toBe("");
@@ -100,6 +100,41 @@ it("checks via the CLI without writing and restores a hand-edited hook", () => {
   expect(main(["init"], repo.dir)).toBe(0);
   expect(read(CODEX)).toBe(original);
   expect(main(["init", "--bogus"], repo.dir)).toBe(2);
+});
+
+it("installs skill references and checks for edits or omissions without writing", () => {
+  const source = path.resolve(import.meta.dirname, "../../skills");
+  const skill = "od-pre-pr-review/SKILL.md";
+  const reference = "od-pre-pr-review/references/rule-intents.md";
+  const installedReference = `.agents/skills/${reference}`;
+  const original = read(reference, source);
+  vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+  expect(main(["init"], repo.dir)).toBe(0);
+  expect(read(installedReference)).toBe(original);
+  expect(read(`.agents/skills/${skill}`)).toBe(read(skill, source));
+  expect(read(`.claude/skills/${skill}`)).toBe(read(skill, source));
+  expect(read(skill, source)).toContain(`](${installedReference})`);
+  expect(existsSync(path.join(repo.dir, `.claude/skills/${reference}`))).toBe(false);
+  repo.commit();
+  repo.git("config", "core.autocrlf", "true");
+  repo.remove(installedReference);
+  repo.git("checkout", "--", installedReference);
+  expect(read(installedReference)).toBe(original);
+  expect(main(["init", "--check"], repo.dir)).toBe(0);
+
+  repo.write(installedReference, "Hand-edited reference\n");
+  expect(main(["init", "--check"], repo.dir)).toBe(1);
+  expect(error).toHaveBeenCalledWith(expect.stringContaining(`${installedReference} differs`));
+  expect(read(installedReference)).toBe("Hand-edited reference\n");
+  expect(main(["init"], repo.dir)).toBe(0);
+  expect(read(installedReference)).toBe(original);
+
+  repo.remove(installedReference);
+  expect(main(["init", "--check"], repo.dir)).toBe(1);
+  expect(error).toHaveBeenCalledWith(expect.stringContaining(`${installedReference} is missing`));
+  expect(existsSync(path.join(repo.dir, installedReference))).toBe(false);
 });
 
 it("reports disabled Claude Code hooks both when generating and when checking", () => {

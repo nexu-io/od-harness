@@ -31,6 +31,12 @@ Rerun the full local review checks once the findings are resolved. Record checks
 - Trace user-visible values to their source. Keep fixtures in tests and show appropriate loading, empty, and error states for real data.
 - Check that callers handle or surface failures. Check that changed user-facing copy uses i18n keys present in every supported locale.
 
+### Rule intent
+
+After the full `verify` run (or the equivalent local gates), read the [rule intent reference](.agents/skills/od-pre-pr-review/references/rule-intents.md). Check each intent against added lines in the diff from the PR base, including local edits. Use surrounding code to confirm the file's responsibility, the behavior, and any legitimate exception.
+
+For each finding, record the rule, added `path:line`, and one sentence explaining the behavior and why it violates the intent. Omit findings without enough evidence. List the findings as advisory under **Unresolved findings** in the local review summary and PR body. Continue the PR workflow with advisories open. Leave decisions on the findings and any gate configuration changes to human reviewers.
+
 ### Comments
 
 Default: no comment. Before you finish, read every comment your change adds; keep one only if it says why and the code cannot.
