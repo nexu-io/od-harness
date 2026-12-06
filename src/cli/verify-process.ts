@@ -10,6 +10,8 @@ export interface ProcessOutput {
   problem: string | null;
 }
 
+export type VerifyInvoke = (bin: string, args: string[]) => Promise<ProcessOutput>;
+
 export function vitestBin(cwd: string, config: string | undefined): string | undefined {
   const project = config ? path.dirname(path.resolve(cwd, config)) : cwd;
   for (const directory of new Set([project, cwd])) {
@@ -31,8 +33,9 @@ export function invoke(
   base: string,
   bin: string,
   args: string[],
+  extraEnv?: Record<string, string>,
 ): Promise<ProcessOutput> {
-  const env = childEnv({ HARNESS_BASE_REF: base });
+  const env = childEnv({ ...extraEnv, HARNESS_BASE_REF: base });
   env.PATH = [path.join(cwd, "node_modules", ".bin"), env.PATH]
     .filter(Boolean)
     .join(path.delimiter);
