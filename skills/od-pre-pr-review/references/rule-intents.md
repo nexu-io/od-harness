@@ -42,7 +42,7 @@ Use the repository's configured boundaries, actual file responsibilities, and ow
 
 - **Intent.** Build API URLs in the client layer and keep server route definitions at the routing boundary.
 - **Look for.** A feature reconstructing an API path by joining prefix fragments, filling in a template from constants, or pulling endpoint strings from a feature-local table.
-- **Allow.** Client URL helpers, route registration and dispatch, independent contract test expectations, and gateway or proxy configuration that owns routing. At a protocol boundary, recognize existing URLs as needed for normalization.
+- **Allow.** Client URL helpers, route registration and dispatch, and owner-reviewed exemptions such as independent contract test expectations or gateway and proxy configuration that owns routing.
 
 ## [`od/no-window-bus`](https://github.com/nexu-io/od-harness/blob/main/docs/rules/no-window-bus.md)
 
