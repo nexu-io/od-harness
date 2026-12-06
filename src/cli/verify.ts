@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { snapshotForVerifyReceipt, writeVerifyReceipt } from "../hook/runtime/receipt.ts";
 import { hasUnverifiedStop } from "../hook/runtime/state.ts";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
 import { agentDiagnostics, instructionPathsChanged, runAgentsDocs } from "./agents/docs.ts";
@@ -18,6 +19,7 @@ import {
   type VerifyConfig,
 } from "./verify-config.ts";
 import { lintChanged } from "./verify-lint.ts";
+import type { VerifyOptions } from "./verify-options.ts";
 import {
   commandOutput,
   invoke,
@@ -32,13 +34,7 @@ import { selectTests, testCandidates } from "./verify-tests.ts";
 const DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/verify.md";
 const NO_TESTS = /^(?:\s*(?:ℹ|#) tests 0\s*$|\s*No (?:test files|tests) found\b)/im;
 
-type Options = {
-  cwd: string;
-  cli: string;
-  format: Format;
-  skipLintScope: boolean;
-  noSlot: boolean;
-} & ({ mode: "ci"; base: string } | { mode: "quick" | "default"; base: string | undefined });
+type Options = VerifyOptions & { cwd: string; cli: string };
 
 type Status = VerifyCheck["status"];
 
@@ -356,8 +352,14 @@ export async function runVerify(options: Options): Promise<number> {
     options.mode === "ci"
       ? resolveCiBase(cwd, options.base)
       : verifyBase(cwd, options.base, config.base);
-  const slot = await acquireVerifySlot(options);
+  const snapshot =
+    options.mode === "ci"
+      ? undefined
+      : snapshotForVerifyReceipt(cwd, base, options.mode, options.skipLintScope);
+  let slot: Awaited<ReturnType<typeof acquireVerifySlot>>;
+  let exitCode = 2;
   try {
+    slot = await acquireVerifySlot(options);
     const runProcess: VerifyInvoke = (bin, args) =>
       invoke(
         cwd,
@@ -366,9 +368,11 @@ export async function runVerify(options: Options): Promise<number> {
         args,
         slot && { ...verifyThrottleEnv(slot.activeSlots), OD_HARNESS_NO_SLOT: "1" },
       );
-    return await verifyChecks(options, config, base, start, runProcess);
+    exitCode = await verifyChecks(options, config, base, start, runProcess);
+    return exitCode;
   } finally {
     slot?.release();
+    if (snapshot) writeVerifyReceipt(snapshot, exitCode);
   }
 }
 

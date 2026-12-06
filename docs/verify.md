@@ -28,6 +28,10 @@ The `lint-scope` check guards alternate lint configs and ignored tracked files i
 
 The local base ref comes from `--base <ref>`, then a nonblank `OD_HARNESS_BASE`, then `verify.base`, then `origin/main`. For example, the pilot branch can commit `"verify": {"base": "origin/pilot/mfe"}` in `.harness/config.json`. Verify resolves this base before running any checks, including ratchet. An unavailable ref or history without a merge base exits 2 with a fetch hint. For a remote-free task sandbox, set `OD_HARNESS_BASE` to the initial snapshot SHA before starting the agent. The fixed SHA also covers changes the agent later commits. CI requires `--base <ref>` and compares directly with that commit, which must be available in the checkout.
 
+## Local verification receipts
+
+Quick and default runs from the worktree root save a receipt in the private [hook state directory](hooks.md#runtime-and-configuration) when the before and after change fingerprints agree. The receipt records the resolved base SHA, fingerprint, harness version, mode, skipped checks, exit code and completion time. A successful receipt can save a matching [Stop check](hooks.md#reusing-a-local-verification) for the same worktree. `verify` always runs its selected checks, and `verify --ci` neither reads nor writes receipts.
+
 ## Local concurrency
 
 Default and `--ci` runs on a developer machine share host-level slots across repositories and worktrees. The slot count defaults to the number of available logical CPUs divided by four, rounded down with a minimum of two. Set `OD_HARNESS_VERIFY_SLOTS` to a positive integer to override it. Runs wait for a slot when all slots are occupied. The default slot directory in the OS temporary directory is `od-harness-verify-slots-<uid>` on POSIX and `od-harness-verify-slots` elsewhere. Set `OD_HARNESS_SLOT_DIR` to a nonblank path to override it.

@@ -21,6 +21,7 @@ import { runRatchet } from "./ratchet.ts";
 import { runSize } from "./size.ts";
 import { runUnused } from "./unused.ts";
 import { runVerify } from "./verify.ts";
+import { parseVerifyArgs, verifyOptions } from "./verify-options.ts";
 
 function help(includeVerify: boolean): string {
   return `Usage: od-harness <command> [options]
@@ -272,41 +273,13 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
 }
 
 function verify(rest: string[], cwd: string, cli: string): number | Promise<number> {
-  const { values } = parseArgs({
-    args: rest,
-    options: {
-      quick: { type: "boolean" },
-      ci: { type: "boolean" },
-      base: { type: "string" },
-      skip: { type: "string" },
-      "no-slot": { type: "boolean" },
-      json: { type: "boolean" },
-      format: formatOption,
-      help: { type: "boolean" },
-    },
-  });
+  const values = parseVerifyArgs(rest);
   if (values.help) {
     console.log(VERIFY_USAGE);
     return 0;
   }
   requireWorkTree(cwd);
-  if (values.quick && values.ci) throw new UsageError("use either --quick or --ci");
-  if (values.skip !== undefined && values.skip !== "lint-scope") {
-    throw new UsageError("--skip accepts lint-scope");
-  }
-  const skipLintScope = values.skip === "lint-scope";
-  const base = values.base === undefined ? undefined : nonEmpty("--base", values.base);
-  const requested = outputFormat(values.format);
-  if (values.json && values.format !== undefined && requested !== "json") {
-    throw new UsageError(`--json conflicts with --format ${requested}`);
-  }
-  const format = values.json ? "json" : requested;
-  const options = { cwd, cli, format, skipLintScope, noSlot: values["no-slot"] ?? false };
-  if (values.ci) {
-    if (base === undefined) throw new UsageError("verify --ci requires --base <ref>");
-    return runVerify({ ...options, mode: "ci", base });
-  }
-  return runVerify({ ...options, mode: values.quick ? "quick" : "default", base });
+  return runVerify({ cwd, cli, ...verifyOptions(values) });
 }
 
 export function main(
