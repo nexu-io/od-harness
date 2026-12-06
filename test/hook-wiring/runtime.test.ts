@@ -15,10 +15,15 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { childEnv } from "../../src/cli/child-env.ts";
+import { readHarnessHooks } from "../../src/cli/config.ts";
+import { normalizeHookPayload } from "../../src/hook/adapters/normalize.ts";
 import { hookDeadlineMs } from "../../src/hook/define.ts";
+import { HookIO } from "../../src/hook/runtime/io.ts";
 import { hookCommand } from "../../src/hook/runtime/launcher.ts";
+import { stop as runStop } from "../../src/hook/runtime/session.ts";
+import { hasUnverifiedStop } from "../../src/hook/runtime/state.ts";
 import type { AgentKind, HookEventKind } from "../../src/hook/types.ts";
 import { VERSION } from "../../src/plugin/version.ts";
 
@@ -799,6 +804,78 @@ describe("post-tool feedback and Stop gate", () => {
       expect(decision(findings)).toBe("allow");
       expect(findings.stderr).toContain("check failed");
       expect(findings.stderr).not.toContain("NOT VERIFIED:");
+    }
+  });
+
+  it.each(["cc", "codex", "agy"] as const)(
+    "reruns active %s Stop after edits, caps findings blocks, and allows a repair",
+    (agent) => {
+      dirtyForStop(
+        [
+          "const fs = require('node:fs');",
+          "fs.appendFileSync('node_modules/checks', 'checked\\n');",
+          "process.exit(fs.readFileSync('src/example.ts', 'utf8').includes('version = 5;') ? 0 : 1);",
+        ].join("\n"),
+        agent,
+      );
+      const block = agent === "agy" ? "continue" : "block";
+      const files = path.join(root, "node_modules/checks");
+      expect(decision(invoke(agent, "stop", stop(agent)))).toBe(block);
+
+      write("src/example.ts", "export const version = 3;\n");
+      invoke(agent, "post-tool", edit(agent));
+      expect(decision(invoke(agent, "stop", stop(agent, true)))).toBe(block);
+
+      write("src/example.ts", "export const version = 4;\n");
+      invoke(agent, "post-tool", edit(agent));
+      const allowed = invoke(agent, "stop", stop(agent, true));
+      expect(decision(allowed)).toBe("allow");
+      const notice = agent === "agy" ? allowed.stderr : allowed.output["systemMessage"];
+      expect(notice).toContain("The od-harness Stop check failed");
+      expect(readFileSync(files, "utf8")).toBe("checked\n".repeat(3));
+
+      write("src/example.ts", "export const version = 5;\n");
+      invoke(agent, "post-tool", edit(agent));
+      expect(invoke(agent, "stop", stop(agent, true))).toEqual({
+        status: 0,
+        stderr: "",
+        output: {},
+      });
+      expect(readFileSync(files, "utf8")).toBe("checked\n".repeat(4));
+    },
+  );
+
+  it("marks a timed-out Stop unverified after spending its two-block budget", async () => {
+    dirtyForStop("process.exit(0)");
+    const worktree = realpathSync.native(root);
+    const repo = { root: worktree, projectRoot: worktree, config: readHarnessHooks(root) };
+    const run = (active: boolean) =>
+      runStop(
+        // Stop reserves one second for persisting the outcome after the check deadline.
+        new HookIO(1_000),
+        normalizeHookPayload("cc", "stop", stop("cc", active)),
+        repo,
+        [repo],
+        process.platform === "darwin" || process.platform === "win32" ? process.platform : "linux",
+      );
+    vi.stubEnv("TMPDIR", tmp);
+    vi.stubEnv("TEMP", tmp);
+    vi.stubEnv("TMP", tmp);
+    try {
+      for (const active of [false, true]) {
+        await expect(run(active)).resolves.toMatchObject({
+          decision: "block",
+          reason: expect.stringContaining("hook exceeded its internal deadline"),
+        });
+        expect(hasUnverifiedStop(root)).toBe(false);
+      }
+      await expect(run(true)).resolves.toMatchObject({
+        decision: "allow-with-notice",
+        notice: expect.stringMatching(/^NOT VERIFIED:[\s\S]*hook exceeded its internal deadline/),
+      });
+      expect(hasUnverifiedStop(root)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
