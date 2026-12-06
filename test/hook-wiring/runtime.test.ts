@@ -12,6 +12,7 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { childEnv } from "../../src/cli/child-env.ts";
 import { hookDeadlineMs } from "../../src/hook/define.ts";
@@ -89,7 +90,13 @@ function invocation(agent: AgentKind, event: HookEventKind, cwd?: string) {
     options: {
       shell: !("args" in config),
       cwd: cwd ?? (agent === "agy" ? path.join(root, ".agents") : root),
-      env: childEnv({ CLAUDE_PROJECT_DIR: root, TMPDIR: tmp, TEMP: tmp, TMP: tmp }),
+      env: childEnv({
+        CLAUDE_PROJECT_DIR: root,
+        OD_HARNESS_BASE: "",
+        TMPDIR: tmp,
+        TEMP: tmp,
+        TMP: tmp,
+      }),
     },
   };
 }
@@ -438,6 +445,65 @@ describe("post-tool feedback and Stop gate", () => {
     expect(decision(invoke("agy", "stop", stop("agy", true)))).toBe("allow");
   });
 
+  it.each(["cc", "codex", "agy"] as const)(
+    "allows %s Stop with a warning after two blocks for a missing base",
+    (agent) => {
+      dirtyForStop("require('node:fs').writeFileSync('node_modules/checked', '')", agent);
+      git("update-ref", "-d", "refs/remotes/origin/main");
+      for (const active of [false, true]) {
+        expect(invoke(agent, "stop", stop(agent, active)).output).toMatchObject({
+          decision: agent === "agy" ? "continue" : "block",
+          reason: expect.stringContaining("git fetch origin main"),
+        });
+      }
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const allowed = invoke(agent, "stop", stop(agent, true));
+        expect(allowed.status).toBe(0);
+        expect(decision(allowed)).toBe("allow");
+        const notice = agent === "agy" ? allowed.stderr : allowed.output["systemMessage"];
+        expect(notice).toContain("NOT VERIFIED:");
+        expect(notice).toContain("git fetch origin main");
+      }
+      expect(existsSync(path.join(root, "node_modules/checked"))).toBe(false);
+
+      git("update-ref", "refs/remotes/origin/main", "HEAD");
+      expect(invoke(agent, "stop", stop(agent, true))).toEqual({
+        status: 0,
+        stderr: "",
+        output: {},
+      });
+      expect(existsSync(path.join(root, "node_modules/checked"))).toBe(true);
+    },
+  );
+
+  it("reports the unverified Stop state in a later standalone verify", () => {
+    dirtyForStop("process.exit(0)");
+    git("update-ref", "-d", "refs/remotes/origin/main");
+    for (const active of [false, true, true]) invoke("cc", "stop", stop("cc", active));
+
+    const cli = fileURLToPath(new URL("../../src/cli/index.ts", import.meta.url));
+    const verify = (...args: string[]) =>
+      spawnSync(process.execPath, [cli, "verify", "--quick", "--no-slot", "--json", ...args], {
+        cwd: root,
+        encoding: "utf8",
+        env: invocation("cc", "stop").options.env,
+      });
+    const unavailable = verify();
+    expect(unavailable.status).toBe(2);
+    expect(unavailable.stderr).toContain("NOT VERIFIED:");
+    expect(unavailable.stderr).toContain("git fetch origin main");
+
+    const repaired = verify("--base", "HEAD");
+    expect(repaired.status, repaired.stderr).toBe(0);
+    expect(repaired.stderr).toContain("NOT VERIFIED:");
+    expect(JSON.parse(repaired.stdout)).toMatchObject({ ok: true, exitCode: 0 });
+
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    expect(invoke("cc", "stop", stop("cc", true)).output).toEqual({});
+    expect(verify().stderr).toBe("");
+  });
+
   it("keeps an idle Stop blocked until the selected base shares history", () => {
     dirtyForStop("require('node:fs').writeFileSync('node_modules/checked', '')", "agy");
     git("update-ref", "-d", "refs/remotes/origin/main");
@@ -462,7 +528,7 @@ describe("post-tool feedback and Stop gate", () => {
     expect(existsSync(path.join(root, "node_modules/checked"))).toBe(true);
   });
 
-  it("retries a Stop command that could not verify the change on continuation", () => {
+  it("shares the Stop block limit between environment errors and findings", () => {
     dirtyForStop(
       "process.exit(require('node:fs').existsSync('node_modules/ready') ? 1 : 2)",
       "agy",
@@ -473,13 +539,19 @@ describe("post-tool feedback and Stop gate", () => {
         reason: expect.stringContaining("exit 2"),
       });
     }
+    const unverified = invoke("agy", "stop", stop("agy", true));
+    expect(decision(unverified)).toBe("allow");
+    expect(unverified.stderr).toContain("NOT VERIFIED:");
+    expect(unverified.stderr).toContain("exit 2");
+
     // Repair the check environment without changing the worktree fingerprint.
     write("node_modules/ready", "");
-    expect(invoke("agy", "stop", stop("agy", true)).output).toMatchObject({
-      decision: "continue",
-      reason: expect.stringContaining("check failed"),
-    });
-    expect(decision(invoke("agy", "stop", stop("agy", true)))).toBe("allow");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const findings = invoke("agy", "stop", stop("agy", true));
+      expect(decision(findings)).toBe("allow");
+      expect(findings.stderr).toContain("check failed");
+      expect(findings.stderr).not.toContain("NOT VERIFIED:");
+    }
   });
 
   it("checks a committed change and caches a failing fingerprint before enforcing the retry cap", () => {

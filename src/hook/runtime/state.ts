@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   openSync,
   realpathSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
   type Stats,
@@ -13,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { repositoryRoot } from "../../cli/git.ts";
 import type { AgentKind } from "../types.ts";
 import type { FileStamp } from "./fingerprints.ts";
 import { missing, readOptional, type HookIO } from "./io.ts";
@@ -30,7 +33,7 @@ export interface RepositoryState {
   notifiedDirectories: string[];
   protectedChanges: Record<string, FileStamp | null>;
   protectionBlocked: boolean;
-  checked?: { fingerprint: string; status: number; notice: string };
+  checked?: { fingerprint: string | null; status: 0 | 1 | 2; notice: string };
 }
 
 export interface SessionState {
@@ -91,6 +94,29 @@ export function stateDirectory(create = true): string {
 function stateFile(agent: AgentKind, session: string): string {
   const key = createHash("sha256").update(session).digest("hex");
   return path.join(stateDirectory(), `${agent}-${key}.json`);
+}
+
+function stopMarker(dir: string, root: string): string {
+  // A standalone verify has a worktree but no agent session identifier.
+  const key = createHash("sha256").update(root).digest("hex");
+  return path.join(dir, `stop-${key}.unverified`);
+}
+
+export function setStopUnverified(root: string, unverified: boolean): void {
+  const file = stopMarker(stateDirectory(false), root);
+  if (unverified) closeSync(openSync(file, "a", 0o600));
+  else rmSync(file, { force: true });
+}
+
+export function hasUnverifiedStop(cwd: string): boolean {
+  try {
+    const dir = stateDirectory(false);
+    const root = realpathSync.native(repositoryRoot(cwd));
+    return existsSync(stopMarker(dir, root));
+  } catch {
+    // fail-open: Optional hook state cannot affect the verify result.
+    return false;
+  }
 }
 
 function load(file: string): SessionState {

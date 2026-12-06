@@ -7,11 +7,17 @@ import { hookEnv } from "../../cli/child-env.ts";
 import type { HookOutcome, NormalizedHookInput, PlatformKind } from "../types.ts";
 import { analyzeShellCommand } from "../shell/expand.ts";
 import { changesFingerprint, worktreeFingerprint } from "./fingerprints.ts";
-import { type HookIO, readOptional } from "./io.ts";
+import { HookIO, readOptional } from "./io.ts";
 import { lintEditedFile } from "./lint.ts";
 import { changedProtected, protectedSnapshot } from "./protected.ts";
 import { canonicalFile, inside, knownWorktree, type Repository } from "./repository.ts";
-import { repoState, UnsafeTempDirectoryError, updateState, type RepositoryState } from "./state.ts";
+import {
+  repoState,
+  setStopUnverified,
+  UnsafeTempDirectoryError,
+  updateState,
+  type RepositoryState,
+} from "./state.ts";
 
 const ALLOW: HookOutcome = { decision: "allow" };
 
@@ -226,13 +232,27 @@ async function checkChangesForStop(
   command: readonly [string, ...string[]],
   cached: RepositoryState["checked"],
 ) {
-  const base = (hookEnv().stopBase?.trim() || undefined) ?? repo.config.base ?? "origin/main";
-  const fingerprint = changesFingerprint(io, repo.root, base);
-  const needsCheck =
-    fingerprint !== null && (cached?.fingerprint !== fingerprint || cached.status === 2);
-  const checked = needsCheck ? await runStopCheck(io, repo.root, command, fingerprint) : undefined;
-  const stillCurrent = !checked || changesFingerprint(io, repo.root, base) === fingerprint;
-  return { fingerprint, checked, stillCurrent };
+  try {
+    // Keep time to record the outcome even when Git or the command runs out of time.
+    const checkIO = new HookIO(io.remaining() - 1000);
+    const base = (hookEnv().stopBase?.trim() || undefined) ?? repo.config.base ?? "origin/main";
+    const fingerprint = changesFingerprint(checkIO, repo.root, base);
+    const needsCheck =
+      fingerprint !== null && (cached?.fingerprint !== fingerprint || cached.status === 2);
+    const checked = needsCheck
+      ? await runStopCheck(checkIO, repo.root, command, fingerprint)
+      : undefined;
+    const stillCurrent = !checked || changesFingerprint(checkIO, repo.root, base) === fingerprint;
+    return { fingerprint, checked, stillCurrent };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const checked = {
+      fingerprint: null,
+      status: 2 as const,
+      notice: `The od-harness Stop check could not complete.\n${detail}`,
+    };
+    return { fingerprint: null, checked, stillCurrent: true };
+  }
 }
 
 export async function stop(
@@ -318,23 +338,24 @@ export async function stop(
     const command = repo.config.stopCommand;
     if (!original.dirty || !command) continue;
 
-    let comparison;
-    try {
-      comparison = await checkChangesForStop(io, repo, command, original.checked);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      return {
-        decision: "block",
-        reason: `The od-harness Stop check could not complete.\n${detail}`,
-      };
-    }
-    const { fingerprint, checked, stillCurrent } = comparison;
+    const { fingerprint, checked, stillCurrent } = await checkChangesForStop(
+      io,
+      repo,
+      command,
+      original.checked,
+    );
     const result = await updateState(io, input.agent, session, (state): HookOutcome => {
       const entry = state.repositories[repo.root];
       const progress = state.stopProgress[project.root];
-      if (!entry || entry.revision !== original.revision || progress?.round !== snapshot.round)
+      if (
+        !entry?.dirty ||
+        entry.revision !== original.revision ||
+        progress?.round !== snapshot.round
+      ) {
         return ALLOW;
-      if (fingerprint === null) {
+      }
+      if (fingerprint === null && !checked) {
+        setStopUnverified(repo.root, false);
         entry.dirty = false;
         delete entry.checked;
         return ALLOW;
@@ -345,15 +366,21 @@ export async function stop(
         return prior.status === 0 ? ALLOW : advisory(prior.notice);
       }
       if (!checked) return ALLOW;
-      if (stillCurrent) entry.checked = checked;
+      if (stillCurrent) {
+        entry.checked = checked;
+        if (checked.status !== 2) setStopUnverified(repo.root, false);
+      }
       if (checked.status === 0) {
         if (stillCurrent) entry.dirty = false;
         return ALLOW;
       }
-      if (checked.status === 2) return { decision: "block", reason: checked.notice };
       if (progress && progress.blocks < 2) {
         progress.blocks++;
         return { decision: "block", reason: checked.notice };
+      }
+      if (checked.status === 2) {
+        setStopUnverified(repo.root, true);
+        return advisory(`NOT VERIFIED: ${checked.notice}`);
       }
       return advisory(checked.notice);
     });

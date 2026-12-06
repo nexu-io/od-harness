@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { hasUnverifiedStop } from "../hook/runtime/state.ts";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
 import { agentDiagnostics, instructionPathsChanged, runAgentsDocs } from "./agents/docs.ts";
 import { isGitHubActions, verifyThrottleEnv } from "./child-env.ts";
@@ -344,6 +345,11 @@ function checkRegistry(
 export async function runVerify(options: Options): Promise<number> {
   const { cwd } = options;
   const start = performance.now();
+  if (options.mode !== "ci" && hasUnverifiedStop(cwd)) {
+    console.error(
+      "NOT VERIFIED: the previous Stop check could not verify changes in this worktree.",
+    );
+  }
   const config = readVerifyConfig(cwd);
   const base =
     options.mode === "ci"

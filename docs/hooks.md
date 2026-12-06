@@ -48,10 +48,15 @@ including changes the session committed. It compares with the merge base of
 `OD_HARNESS_BASE`, `verify.base`, or `origin/main`, in that order. Hook continuation
 flags and a saved fingerprint prevent repeated blocks for the same findings.
 For a dirty session with a configured Stop check, an unresolved base, missing common
-ancestor, or a command that cannot complete verification blocks Stop. Antigravity
-receives `continue` with the reason. Stop retries on continuation after the base
-or command is repaired. In a remote-free sandbox, set `OD_HARNESS_BASE` to the
-initial snapshot SHA before starting the agent.
+ancestor, or a command that cannot complete verification shares the limit of two
+Stop blocks per round with check findings. Antigravity receives `continue` with
+the reason on each block. Once the limit is reached, Stop allows completion with
+a `NOT VERIFIED:` warning and records the status for the worktree. Later Stop
+calls retry the check until it can reach a result. Local `od-harness verify`
+reports the saved warning on stderr and runs its own checks with the usual exit
+codes. The warning clears when Stop reaches a result or finds no changes.
+In a remote-free sandbox, set `OD_HARNESS_BASE` to the initial snapshot SHA
+before starting the agent.
 Stop keeps a combined 64 KiB tail of the check's stdout and stderr for feedback.
 
 Claude Code resolves policy from `CLAUDE_PROJECT_DIR` and uses both sets of policy
@@ -293,7 +298,7 @@ Backstop: the CI gates (baseline ratchet, code owner review of protected files),
 All handlers are registered through `defineHook()` in `src/hook/define.ts`:
 
 - **PreToolUse (`pre-bash`, `pre-edit`) fails closed:** any error — synchronous throw, async rejection, empty/invalid/non-object/oversize (> 1 MiB) stdin, unreadable config, missing dependency (e.g. `git` not in PATH), or internal deadline expiration (`4s` for cc, `8s` for codex/agy) — emits an explicit `deny` response (`permissionDecision: "deny"` for cc/codex; `{"decision":"deny","reason":"…"}` for agy). Unknown agent/event routes also fail closed.
-- **Non-PreToolUse (`stop`, `post-tool`, `session-start`, `pre-invocation`) fails open with notice:** hook infrastructure errors emit an allow response plus a visible warning (`systemMessage` on cc/codex, `injectSteps` or stderr warning on agy). A configured Stop check that cannot verify a changed repository blocks as described above.
+- **Non-PreToolUse (`stop`, `post-tool`, `session-start`, `pre-invocation`) fails open with notice:** hook infrastructure errors emit an allow response plus a visible warning (`systemMessage` on cc/codex, `injectSteps` or stderr warning on agy). A configured Stop check that cannot verify changes shares the two-block limit with findings, then allows completion and records the `NOT VERIFIED:` status.
 - **Single emission & EPIPE safety:** fallback failure outputs are pre-built at registration time; `emit()` runs at most once even if both deadline and rejection occur, and catches stdout `EPIPE` errors cleanly.
 - **Routing by tool:** `pre-bash` and `pre-edit` both evaluate a call by its tool, not by the event it arrived on: a shell tool (`Bash`, `run_command`) is checked as a command and an edit tool (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`, `write_file`, `edit_file`) by its targets, so an agent configuration that routes `Write` to `pre-bash` still denies a D-class target. A missing command or target on a known tool fails closed on either event; other tools are allowed (explicitly on Antigravity).
 - **Missing-package exception (A4-1b):** the launcher distinguishes "harness package not yet installed" from runtime errors and allows with a visible notice so a fresh clone is not deadlocked before `npm ci` / `pnpm install --frozen-lockfile`.
