@@ -26,11 +26,14 @@ Build URLs with a helper in the API client (add one if missing) and call the hel
 
 String literals and templates without substitutions are allowed in these routing forms:
 
-- Registration with `get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `connect`, `trace`, `all` or `use` takes the path first. A later argument must be an inline function, or a handler reference, factory call, array or spread on a receiver named `app`, `router`, `routes`, `server`, `hono` or `fastify`. The same receiver names allow `route(path, subApp)` and `route(path).get(handler)`.
-- Registration with `on` takes the path second after a literal HTTP method or an array of literal HTTP methods. The same handler check applies.
+- Registration with `get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `connect`, `trace`, `all` or `use` takes the path first. A later argument must be an inline function. Recognized routers also accept a handler reference, factory call, array or spread.
+- On a recognized router, `route` takes the path first and needs a second argument (`route(path, subApp)`) or a chained route method call (`route(path).get(handler)`).
+- Registration with `on` takes a path or an array of paths second, after a literal HTTP method or an array of literal HTTP methods. The same handler check applies.
 - Path dispatch covers equality and inequality in either operand order, the first argument to `startsWith`, and a `switch` case when the value being checked is named `pathname` or is a property with that name.
 
-The rule uses syntax and spelling to recognize routers. For a member receiver such as `service.router`, it uses the final property name. Receivers named `axios`, `ky` and `client` are always checked. A differently named HTTP client with an inline callback can match the registration pattern. A custom router with only a named handler, a route configured through an object and dispatch on a different property such as `req.path` can still report. Calls such as `fetch("/api/x")` and `axios.get("/api/x")`, URL construction and exported path constants continue to report.
+The rule follows chained route method calls to the original receiver. It recognizes receivers named `app`, `router`, `routes`, `server`, `hono` and `fastify`, constructors named `Hono`, `Router` and `KoaRouter`, and factories named `express`, `Router` and `fastify`. For member expressions such as `service.router` and `express.Router`, it uses the final property name. Receivers named `axios`, `ky` and `client` are always checked, including through route method chains.
+
+A differently named HTTP client with an inline callback can match the registration pattern. A custom router with only a named handler, a route configured through an object and dispatch on a different property such as `req.path` can still report. Calls such as `fetch("/api/x")` and `axios.get("/api/x")`, URL construction and exported path constants continue to report.
 
 Use an owner-reviewed `overrides` entry in the lint config for the API client layer and routing forms outside these patterns. Inline disable comments are rejected. Existing debt stays in `oxlint-suppressions.json` and may only shrink.
 

@@ -30,6 +30,8 @@ const ROUTE_METHODS = new Set([
   "on",
 ]);
 const ROUTER_NAMES = new Set(["app", "router", "routes", "server", "hono", "fastify"]);
+const ROUTER_CONSTRUCTORS = new Set(["Hono", "Router", "KoaRouter"]);
+const ROUTER_FACTORIES = new Set(["express", "Router", "fastify"]);
 const CLIENT_NAMES = new Set(["axios", "ky", "client"]);
 const HANDLER_REFERENCES = new Set([
   "Identifier",
@@ -46,16 +48,41 @@ function isHttpMethod(node: Node | null): boolean {
   return method !== null && HTTP_METHOD.test(method);
 }
 
+function routeMethod(callee: Node | null): string | null {
+  const method = callee && propertyName(callee);
+  return method !== null && ROUTE_METHODS.has(method) ? method : null;
+}
+
+function routeRoot(node: Node): Node {
+  let root = unwrap(node) ?? node;
+  while (root.type === "CallExpression") {
+    const callee = unwrap(root.callee);
+    if (callee?.type !== "MemberExpression" || routeMethod(callee) === null) break;
+    root = unwrap(callee.object) ?? callee.object;
+  }
+  return root;
+}
+
+function followedByRouteCall(call: TSESTree.CallExpression): boolean {
+  const member = call.parent;
+  if (member?.type !== "MemberExpression" || member.object !== call) return false;
+  const next = member.parent;
+  return next?.type === "CallExpression" && next.callee === member && routeMethod(member) !== null;
+}
+
 function isRouteRegistration(
   node: Node,
   call: TSESTree.CallExpression,
   callee: TSESTree.MemberExpression,
 ): boolean {
-  const method = propertyName(callee);
-  if (method === null || !ROUTE_METHODS.has(method)) return false;
+  const method = routeMethod(callee);
+  if (method === null) return false;
 
   const pathIndex = method === "on" ? 1 : 0;
-  if (call.arguments[pathIndex] !== node) return false;
+  const path = call.arguments[pathIndex];
+  const isOnPathElement =
+    method === "on" && path?.type === "ArrayExpression" && node.parent === path;
+  if (path !== node && !isOnPathElement) return false;
   if (method === "on") {
     const verbs = unwrap(call.arguments[0]);
     const hasHttpMethod =
@@ -65,10 +92,18 @@ function isRouteRegistration(
     if (!hasHttpMethod) return false;
   }
 
-  const receiver = calleeName(callee.object);
+  const root = routeRoot(callee.object);
+  const receiver = calleeName(
+    root.type === "CallExpression" || root.type === "NewExpression" ? root.callee : root,
+  );
   if (receiver !== null && CLIENT_NAMES.has(receiver)) return false;
-  const namedRouter = receiver !== null && ROUTER_NAMES.has(receiver);
-  if (method === "route") return namedRouter;
+  let routerNames = ROUTER_NAMES;
+  if (root.type === "CallExpression") routerNames = ROUTER_FACTORIES;
+  if (root.type === "NewExpression") routerNames = ROUTER_CONSTRUCTORS;
+  const namedRouter = receiver !== null && routerNames.has(receiver);
+  if (method === "route") {
+    return namedRouter && (call.arguments.length >= 2 || followedByRouteCall(call));
+  }
 
   return call.arguments.slice(pathIndex + 1).some((argument) => {
     const handler = unwrap(argument);
@@ -101,13 +136,14 @@ function isRouteDefinition(node: Node): boolean {
   if (parent.type === "SwitchCase" && parent.test === node) {
     return parent.parent?.type === "SwitchStatement" && isPathname(parent.parent.discriminant);
   }
-  if (parent.type !== "CallExpression") return false;
-  const callee = unwrap(parent.callee);
+  const call = parent.type === "ArrayExpression" ? parent.parent : parent;
+  if (call?.type !== "CallExpression") return false;
+  const callee = unwrap(call.callee);
   if (callee?.type !== "MemberExpression") return false;
   if (propertyName(callee) === "startsWith") {
-    return parent.arguments[0] === node && isPathname(callee.object);
+    return call.arguments[0] === node && isPathname(callee.object);
   }
-  return isRouteRegistration(node, parent, callee);
+  return isRouteRegistration(node, call, callee);
 }
 
 export const noApiPathLiteral: RuleModule = {
