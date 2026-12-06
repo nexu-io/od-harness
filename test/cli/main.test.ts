@@ -22,18 +22,40 @@ describe("od-harness exit codes", () => {
     expect(main(["size", "--base", "HEAD"], repo.dir)).toBe(1);
   });
 
-  it("2 for usage errors", () => {
-    repo.commit();
-    expect(main(["ratchet"], repo.dir)).toBe(2);
-    expect(main(["size", "--update", "--init"], repo.dir)).toBe(2);
-    expect(main(["size", "--bogus"], repo.dir)).toBe(2);
-    expect(main(["nope"], repo.dir)).toBe(2);
-    expect(main(["help"], repo.dir)).toBe(0);
-    expect(main(["clones"], repo.dir)).toBe(2);
-    expect(main(["unused", "--bogus"], repo.dir)).toBe(2);
-    expect(main(["baseline"], repo.dir)).toBe(2);
-    expect(main(["baseline", "move", "a"], repo.dir)).toBe(2);
-    expect(main(["baseline", "move", "a", "b", "c"], repo.dir)).toBe(2);
+  it.each([
+    { args: ["ratchet"] },
+    { args: ["size", "--update", "--init"] },
+    { args: ["size", "--bogus"] },
+    { args: ["nope\nnext"] },
+    { args: ["clones"] },
+    { args: ["unused", "--bogus"] },
+    { args: ["baseline"] },
+    { args: ["baseline", "move", "a"] },
+    { args: ["baseline", "move", "a", "b", "c"] },
+    { args: ["verify", "--quick", "--ci"] },
+    { args: ["comments"] },
+  ])("2 with a diagnostic and a help hint for $args", ({ args }) => {
+    expect(main(args, repo.dir)).toBe(2);
+    expect(console.log).not.toHaveBeenCalled();
+    expect(vi.mocked(console.error).mock.calls).toEqual([
+      [expect.stringMatching(/^od-harness: [^\r\n]+\nRun `od-harness --help` for usage\.$/)],
+    ]);
+  });
+
+  it.each([
+    { args: ["--help"], code: 0 },
+    { args: ["help"], code: 0 },
+    { args: [], code: 2 },
+  ])("prints full help for $args", ({ args, code }) => {
+    expect(main(args, repo.dir)).toBe(code);
+    expect(console.error).not.toHaveBeenCalled();
+    expect(vi.mocked(console.log).mock.calls).toEqual([
+      [
+        expect.stringMatching(
+          /^Usage: od-harness <command> \[options\][\s\S]*Commands:[\s\S]*verify \[--quick \| --ci\][\s\S]*baseline move <from> <to>[\s\S]*Options:[\s\S]*Run from the repository root\.$/,
+        ),
+      ],
+    ]);
   });
 
   it("2 with a readable message, not a stack, when a check cannot run", () => {

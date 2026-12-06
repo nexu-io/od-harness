@@ -1,6 +1,7 @@
 // Move lint suppression entries only when Git recognizes the rename against the base.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { errorCode } from "./fs-errors.ts";
 import { MOVE_SIMILARITY, UsageError, movesSince, resolveRef } from "./git.ts";
 import { type Move, existsExactly, movedPath, normalizeRepoPath } from "./moves.ts";
 import {
@@ -29,6 +30,7 @@ export interface BaselineMoveResult {
   ok: boolean;
   errors: string[];
   notes: string[];
+  summary?: string;
 }
 
 function sameTotals(a: Map<string, number>, b: Map<string, number>): boolean {
@@ -51,11 +53,19 @@ export function runBaselineMove(options: BaselineMoveOptions): BaselineMoveResul
   }
   const suppressions = options.suppressions ?? SUPPRESSIONS;
   const abs = path.join(cwd, suppressions);
-  if (!existsSync(abs))
-    throw new UsageError(
-      `no baseline here: ${suppressions} is absent. Size follows Git renames automatically.`,
-    );
-  const data = parseSuppressions(readFileSync(abs, "utf8"), suppressions);
+  let content: string;
+  try {
+    content = readFileSync(abs, "utf8");
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+    return {
+      ok: true,
+      errors: [],
+      notes: [],
+      summary: `${JSON.stringify(suppressions)} is absent. Nothing to move. Size follows Git renames automatically.`,
+    };
+  }
+  const data = parseSuppressions(content, suppressions);
   const renamed = new Map<string, string>();
   for (const key of Object.keys(data)) {
     const to = movedPath(move, key);
@@ -63,11 +73,10 @@ export function runBaselineMove(options: BaselineMoveOptions): BaselineMoveResul
   }
   if (renamed.size === 0) {
     return {
-      ok: false,
+      ok: true,
+      errors: [],
       notes: [],
-      errors: [
-        `${suppressions} has no entry under ${move.from}, so there is nothing to move. Check <from>: it is the old path, relative to the repository root, exactly as the baseline keys spell it. See ${MOVE_DOCS}`,
-      ],
+      summary: `No entries in ${JSON.stringify(suppressions)} under ${JSON.stringify(move.from)}. Check the spelling of <from> against the baseline keys.`,
     };
   }
 

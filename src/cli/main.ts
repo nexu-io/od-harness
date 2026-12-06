@@ -14,7 +14,7 @@ import { systemErrorLine } from "./fs-errors.ts";
 import { VERSION } from "../plugin/version.ts";
 import { formatOption, outputFormat, print, printGate } from "./gate-output.ts";
 import { EnvironmentError, MOVE_SIMILARITY, UsageError, requireWorkTree } from "./git.ts";
-import { HOOKS_REPORT_USAGE, runHooksReport } from "./hooks-report.ts";
+import { runHooksReport } from "./hooks-report.ts";
 import { runInit } from "./init.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
 import { runRatchet } from "./ratchet.ts";
@@ -23,7 +23,7 @@ import { runUnused } from "./unused.ts";
 import { runVerify } from "./verify.ts";
 import { parseVerifyArgs, verifyOptions } from "./verify-options.ts";
 
-function help(includeVerify: boolean): string {
+function help(): string {
   return `Usage: od-harness <command> [options]
 
 Commands:
@@ -49,7 +49,9 @@ Commands:
                              --check  report drift without writing files
   agents docs [--json]       Check references in agent instruction files.
   agents size [--json]       Check expanded agent instruction sizes and AGENTS.md chains.
-${includeVerify ? "  verify [--quick | --ci]    Run the repository checks together. CI requires --base <ref>.\n                             --no-slot  bypass host verification slots\n" : ""}  baseline move <from> <to>  After moving files (git mv, staged), move their lint suppression
+  verify [--quick | --ci]    Run the repository checks together. CI requires --base <ref>.
+                             --no-slot  bypass host verification slots
+  baseline move <from> <to>  After moving files (git mv, staged), move their lint suppression
                              entries to the new paths. Each new file must be a rename git
                              sees (git diff -M${MOVE_SIMILARITY}% -l0), as ratchet requires.
                              --suppressions <path>  default: oxlint-suppressions.json
@@ -61,7 +63,7 @@ ${includeVerify ? "  verify [--quick | --ci]    Run the repository checks togeth
 
 Options:
   --format text|json|github   Diagnostic output for lint-scope, size, ratchet, clones, unused, comments,
-                             ${includeVerify ? "agents docs, agents size and verify" : "agents docs and agents size"} (default: text).
+                             agents docs, agents size and verify (default: text).
   --json                     Print the legacy findings array for agents docs or agents size.
                              Use either --json or --format.
   --version                  Print the version of od-harness.
@@ -263,10 +265,11 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
     const options: Parameters<typeof runBaselineMove>[0] = { cwd, from, to };
     if (values.suppressions) options.suppressions = values.suppressions;
     if (values.base) options.base = values.base;
-    return print("baseline move", runBaselineMove(options), "");
+    const result = runBaselineMove(options);
+    return print("baseline move", result, result.summary ?? "");
   }
   if (command === undefined || command === "help" || command === "--help" || command === "-h") {
-    console.log(help(true));
+    console.log(help());
     return command === undefined ? 2 : 0;
   }
   throw new UsageError(`unknown command "${command}"`);
@@ -299,9 +302,8 @@ export function main(
       error instanceof UsageError ||
       (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")
     ) {
-      console.error(
-        `od-harness: ${(error as Error).message}\n\n${command === "verify" ? VERIFY_USAGE : command === "hooks" ? HOOKS_REPORT_USAGE : help(false)}`,
-      );
+      const message = (error as Error).message.replaceAll("\r", "\\r").replaceAll("\n", "\\n");
+      console.error(`od-harness: ${message}\nRun \`od-harness --help\` for usage.`);
       return 2;
     }
     const name =

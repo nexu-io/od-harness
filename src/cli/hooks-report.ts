@@ -14,7 +14,7 @@ import type { DiagnosticReport } from "./diagnostic.ts";
 import { formatOption, outputFormat, print, printReport } from "./gate-output.ts";
 import { EnvironmentError, UsageError } from "./git.ts";
 
-export const HOOKS_REPORT_USAGE = "Usage: od-harness hooks report [--days N] [--format text|json]";
+const HOOKS_REPORT_USAGE = "Usage: od-harness hooks report [--days N] [--format text|json]";
 
 interface DecisionRow {
   agent: AgentKind;

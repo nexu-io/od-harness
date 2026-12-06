@@ -10,6 +10,8 @@
 
 Exit code 0 means the check passed, was skipped or emitted only advisory notices. Exit code 1 means the check reported blocking findings. Exit code 2 reports a usage or environment error on stderr and produces no JSON report.
 
+In all formats, usage errors print a one-line diagnostic followed by “Run `od-harness --help` for usage.” on stderr. Run `od-harness --help` or invoke `od-harness` with no arguments to see the full help.
+
 ## JSON report
 
 `ok` and `diagnostics` are always present. A passing or skipped check has `ok: true`. Its `diagnostics` array is empty or contains advisory diagnostics with `severity: "notice"`. A report can also include a `summary` string and a `notes` array of strings.

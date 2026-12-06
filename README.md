@@ -96,9 +96,12 @@ od-harness doctor                     check the installed harness version and Co
 od-harness hooks report [--days N] [--format text|json]  summarize local hook decisions
 od-harness verify [--quick | --ci --base <ref>] [--skip lint-scope] [--format text|json|github]
 od-harness --version                  print the version
+od-harness --help                     print the full command reference
 ```
 
 See the [lint scope policy](docs/adopting.md#lint-scope) and the command guides for [size](docs/size.md), [ratchet](docs/ratchet.md), [clones](docs/clones.md), [unused](docs/unused.md), [baseline move](docs/baseline-move.md) and [verify](docs/verify.md).
+
+Size follows Git renames automatically. If the suppressions file is absent or has no entries for the old path, `baseline move` exits successfully with a one-line explanation.
 
 Manage and check agent instructions with [the `agents` commands](docs/agents.md).
 

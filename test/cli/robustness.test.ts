@@ -277,12 +277,14 @@ describe("errors in the repository, not in the command line", () => {
     );
   });
 
-  it("prints the usage text after a usage error", () => {
+  it.each(["text", "json", "github"])("prints a short usage error in %s format", (format) => {
     repo.commit();
-    expect(main(["ratchet", "--base", "HEAD", "--merge-base", "HEAD"], repo.dir)).toBe(2);
-    expect(printed().join("\n")).toMatch(
-      /^od-harness: use --base or --merge-base, not both\n\nUsage: /,
+    const args = ["ratchet", "--base", "HEAD", "--merge-base", "HEAD", "--format", format];
+    expect(main(args, repo.dir)).toBe(2);
+    expect(printed().join("\n")).toBe(
+      "od-harness: use --base or --merge-base, not both\nRun `od-harness --help` for usage.",
     );
+    expect(console.log).not.toHaveBeenCalled();
   });
 });
 
