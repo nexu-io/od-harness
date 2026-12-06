@@ -445,6 +445,21 @@ describe("post-tool feedback and Stop gate", () => {
     expect(decision(invoke("agy", "stop", stop("agy", true)))).toBe("allow");
   });
 
+  it.each([
+    "od-harness size --init",
+    "od-harness size --update",
+    "od-harness baseline move old.ts new.ts",
+  ])("keeps the legacy size file protected after %s", (command) => {
+    const legacy = ".harness/size-baseline.json";
+    write(legacy, '{"files":{"old.ts":900}}');
+    const payload = bash("cc", command);
+    expect(decision(invoke("cc", "pre-bash", payload))).toBe("allow");
+    write(legacy, '{"files":{"old.ts":901}}');
+    const after = invoke("cc", "post-tool", { ...payload, result: "Original output" });
+    expect(after.output["systemMessage"]).toContain(`changed protected files:\n- ${legacy}`);
+    expect(decision(invoke("cc", "stop", stop("cc")))).toBe("block");
+  });
+
   it.each(["cc", "codex", "agy"] as const)(
     "allows %s Stop with a warning after two blocks for a missing base",
     (agent) => {

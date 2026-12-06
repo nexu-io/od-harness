@@ -27,11 +27,11 @@ function help(includeVerify: boolean): string {
 
 Commands:
   lint-scope                 Reject alternate lint configs, .eslintignore and ignored tracked files.
-  size [--update | --init]   File size budget: 800 lines for source, 1,500 for tests and CSS.
-                             Files frozen in .harness/size-baseline.json may only shrink.
-                             --update  tighten the baseline after files shrank (never loosens)
-                             --init    create the first baseline (adoption only)
-  ratchet --base <ref>       Fail if oxlint-suppressions.json or the size baseline grew
+  size [--base <ref>]        File size budget: 800 lines for source, 1,500 for tests and CSS.
+                             Over-budget files may only shrink relative to the comparison commit.
+                             --merge-base <ref>     compare from the branch point (local default)
+                             --update, --init       deprecated aliases for a read-only check
+  ratchet --base <ref>       Fail if oxlint-suppressions.json grew
                              relative to <ref>, lists files <ref> does not have (unless they
                              moved there), still lists deleted files, or appears outside the
                              adoption change.
@@ -48,8 +48,8 @@ Commands:
                              --check  report drift without writing files
   agents docs [--json]       Check references in agent instruction files.
   agents size [--json]       Check expanded agent instruction sizes and AGENTS.md chains.
-${includeVerify ? "  verify [--quick | --ci]    Run the repository checks together. CI requires --base <ref>.\n                             --no-slot  bypass host verification slots\n" : ""}  baseline move <from> <to>  After moving files (git mv, staged), move their entries in both
-                             baselines to the new paths. Each new file must be a rename git
+${includeVerify ? "  verify [--quick | --ci]    Run the repository checks together. CI requires --base <ref>.\n                             --no-slot  bypass host verification slots\n" : ""}  baseline move <from> <to>  After moving files (git mv, staged), move their lint suppression
+                             entries to the new paths. Each new file must be a rename git
                              sees (git diff -M${MOVE_SIMILARITY}% -l0), as ratchet requires.
                              --suppressions <path>  default: oxlint-suppressions.json
                              --base <ref>           check the move against <ref>; default HEAD
@@ -174,12 +174,29 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
   if (command === "size") {
     const { values } = parseArgs({
       args: rest,
-      options: { update: { type: "boolean" }, init: { type: "boolean" }, format: formatOption },
+      options: {
+        base: { type: "string" },
+        "merge-base": { type: "string" },
+        update: { type: "boolean" },
+        init: { type: "boolean" },
+        format: formatOption,
+      },
       strict: true,
     });
     if (values.update && values.init) throw new UsageError("use either --update or --init");
     const format = outputFormat(values.format);
-    const result = runSize({ cwd, update: values.update ?? false, init: values.init ?? false });
+    const result = runSize({
+      cwd,
+      base: values.base === undefined ? undefined : nonEmpty("--base", values.base),
+      mergeBase:
+        values["merge-base"] === undefined
+          ? undefined
+          : nonEmpty("--merge-base", values["merge-base"]),
+    });
+    if (values.update || values.init)
+      result.notes.push(
+        "Size budgets now come from Git. Remove the deprecated --init or --update flag.",
+      );
     return printGate("size", result, `${result.checked} files checked`, format, cwd);
   }
   if (command === "ratchet") {

@@ -24,11 +24,12 @@ import {
   matchBranchPattern,
   selectHighestVerdict,
   type AgentKind,
-  type EditTarget,
   type HookConfig,
   type PreToolDecision,
   type PushTargetInfo,
 } from "../../src/hook/index.ts";
+
+import { ALLOW_ALL, ASK_NOTICE, DENY_ALL, MATRIX_EDIT_FIXTURES } from "./rules-matrix-edits.ts";
 
 interface ShellFixture {
   readonly id: string;
@@ -40,29 +41,6 @@ interface ShellFixture {
   readonly resolvedPushTargets?: readonly PushTargetInfo[];
 }
 
-interface EditFixture {
-  readonly id: string;
-  readonly row: string;
-  readonly targets: readonly EditTarget[];
-  readonly expected: Readonly<Record<AgentKind, PreToolDecision>>;
-  readonly config?: HookConfig;
-}
-
-const ALLOW_ALL: Readonly<Record<AgentKind, PreToolDecision>> = {
-  cc: "allow",
-  codex: "allow",
-  agy: "allow",
-};
-const DENY_ALL: Readonly<Record<AgentKind, PreToolDecision>> = {
-  cc: "deny",
-  codex: "deny",
-  agy: "deny",
-};
-const ASK_NOTICE: Readonly<Record<AgentKind, PreToolDecision>> = {
-  cc: "ask",
-  codex: "allow-with-notice",
-  agy: "allow-with-notice",
-};
 const ASK_NOTICE_DENY: Readonly<Record<AgentKind, PreToolDecision>> = {
   cc: "ask",
   codex: "allow-with-notice",
@@ -504,10 +482,16 @@ const MATRIX_SHELL_FIXTURES: readonly ShellFixture[] = [
     expected: DENY_ALL,
   },
   {
-    id: "r14-hit-size-init",
+    id: "r14-miss-size-init",
     row: "14",
     command: "pnpm exec od-harness size --init",
-    expected: DENY_ALL,
+    expected: ALLOW_ALL,
+  },
+  {
+    id: "r14-miss-forwarded-size-init",
+    row: "14",
+    command: "npm run check -- size --init",
+    expected: ALLOW_ALL,
   },
   { id: "r14-miss-prune", row: "14", command: "oxlint --prune-suppressions", expected: ALLOW_ALL },
   {
@@ -682,80 +666,6 @@ const MATRIX_SHELL_FIXTURES: readonly ShellFixture[] = [
   },
 ];
 
-const MATRIX_EDIT_FIXTURES: readonly EditFixture[] = [
-  // Row 17: Edit tool targeting D-class files (3+ hits, 2+ misses)
-  {
-    id: "r17-hit-supp",
-    row: "17",
-    targets: [{ path: "oxlint-suppressions.json" }],
-    expected: DENY_ALL,
-  },
-  {
-    id: "r17-hit-size-base",
-    row: "17",
-    targets: [{ path: ".harness/size-baseline.json" }],
-    expected: DENY_ALL,
-  },
-  {
-    id: "r17-hit-codex-hooks",
-    row: "17",
-    targets: [{ path: ".codex/hooks.json" }],
-    expected: DENY_ALL,
-  },
-  {
-    id: "r17-hit-harness-nm",
-    row: "17",
-    targets: [{ path: "node_modules/@opendesignai/harness/dist/hook.mjs" }],
-    expected: DENY_ALL,
-  },
-  { id: "r17-miss-src", row: "17", targets: [{ path: "src/app.ts" }], expected: ALLOW_ALL },
-  { id: "r17-miss-readme", row: "17", targets: [{ path: "README.md" }], expected: ALLOW_ALL },
-
-  // Row 18: Edit tool targeting G-class files (3+ hits, 2+ misses)
-  {
-    id: "r18-hit-oxlintrc",
-    row: "18",
-    targets: [{ path: ".oxlintrc.json" }],
-    expected: ASK_NOTICE,
-  },
-  {
-    id: "r18-hit-workflow",
-    row: "18",
-    targets: [{ path: ".github/workflows/ci.yml" }],
-    expected: ASK_NOTICE,
-  },
-  {
-    id: "r18-hit-settings-local",
-    row: "18",
-    targets: [{ path: ".claude/settings.local.json" }],
-    expected: ASK_NOTICE,
-  },
-  {
-    id: "r18-hit-agents-managed",
-    row: "18",
-    targets: [{ path: "AGENTS.md", contentHint: "<!-- od-harness:begin v0.3 -->" }],
-    expected: ASK_NOTICE,
-  },
-  {
-    id: "r18-miss-agents-normal",
-    row: "18",
-    targets: [
-      {
-        path: "AGENTS.md",
-        contentHint: "## Team conventions\nKeep PRs small.",
-        fullOverwrite: false,
-      },
-    ],
-    expected: ALLOW_ALL,
-  },
-  {
-    id: "r18-miss-test-file",
-    row: "18",
-    targets: [{ path: "test/hook/example.test.ts" }],
-    expected: ALLOW_ALL,
-  },
-];
-
 describe("Plan 2.1.2 complete 24-row rule matrix", () => {
   it("exposes all rule data tables and branch helpers cleanly", () => {
     expect(Object.keys(RULE_TABLE).length).toBeGreaterThanOrEqual(24);
@@ -766,7 +676,9 @@ describe("Plan 2.1.2 complete 24-row rule matrix", () => {
     expect(GIT_REDIRECT_ENV_VARS.has("GIT_DIR")).toBe(true);
     expect(SENSITIVE_GRAPHQL_MUTATIONS.length).toBeGreaterThan(5);
     expect(SENSITIVE_REST_ENDPOINTS.length).toBeGreaterThan(5);
-    expect(DENY_KEYWORDS.length).toBeGreaterThanOrEqual(20);
+    expect(DENY_KEYWORDS.length).toBeGreaterThanOrEqual(19);
+    expect(DENY_KEYWORDS).toContain("--suppress");
+    expect(DENY_KEYWORDS).not.toContain("size --init");
     expect(ASK_KEYWORDS.length).toBeGreaterThanOrEqual(8);
 
     expect(getIntegrationBranchPatterns()).toContain("pilot/mfe");

@@ -41,25 +41,15 @@ const SUPPRESSIONS = "oxlint-suppressions.json";
 const json = (value: unknown): string => JSON.stringify(value, null, 2);
 
 describe("od-harness size", () => {
-  it("exits 2 with one line when the size baseline is null", () => {
-    repo.write("src/a.ts", lines(3));
-    repo.write(".harness/size-baseline.json", "null\n");
-    expectOneLine(
-      ["size"],
-      repo.dir,
-      /^od-harness size: \.harness\/size-baseline\.json must look like \{"files": \{"path": lines\}\}/,
-    );
-  });
-
   it("does not count a symbolic link to a directory", () => {
     repo.write("lib/real.ts", lines(3));
     symlinkSync("lib", path.join(repo.dir, "src.js"));
     repo.commit();
     expect(repo.git("ls-files", "src.js")).toBe("src.js");
-    const result = runSize({ cwd: repo.dir });
+    const result = runSize({ cwd: repo.dir, base: "HEAD" });
     expect(result.errors).toEqual([]);
     expect(result.checked).toBe(1);
-    expect(main(["size"], repo.dir)).toBe(0);
+    expect(main(["size", "--base", "HEAD"], repo.dir)).toBe(0);
   });
 
   it("does not count a submodule", () => {
@@ -73,10 +63,10 @@ describe("od-harness size", () => {
     git(...identity, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "nested");
     repo.commit();
     expect(repo.git("ls-files", "-s", "vendor/three.js")).toMatch(/^160000 /);
-    const result = runSize({ cwd: repo.dir });
+    const result = runSize({ cwd: repo.dir, base: "HEAD" });
     expect(result.errors).toEqual([]);
     expect(result.checked).toBe(1);
-    expect(main(["size"], repo.dir)).toBe(0);
+    expect(main(["size", "--base", "HEAD"], repo.dir)).toBe(0);
   });
 
   it("skips a tracked file whose directory was replaced by a file in the working tree", () => {
@@ -86,29 +76,7 @@ describe("od-harness size", () => {
     rmSync(path.join(repo.dir, "x"), { recursive: true });
     repo.write("x", "not a directory\n");
     expect(repo.git("ls-files", "x/y.ts")).toBe("x/y.ts");
-    expect(runSize({ cwd: repo.dir })).toMatchObject({ ok: true, checked: 1 });
-  });
-
-  it("names a baseline entry that is a symbolic link instead of calling it excluded", () => {
-    repo.write("lib/real.ts", lines(900));
-    symlinkSync("lib/real.ts", path.join(repo.dir, "link.ts"));
-    repo.write(
-      ".harness/size-baseline.json",
-      json({ files: { "link.ts": 900, "lib/real.ts": 900 } }),
-    );
-    const result = runSize({ cwd: repo.dir });
-    expect(result.errors.join("\n")).toMatch(
-      /link\.ts: listed in .* but the file is not a regular file/,
-    );
-  });
-
-  it("identifies a dangling symbolic link in the baseline as a non-regular file", () => {
-    symlinkSync("missing.ts", path.join(repo.dir, "link.ts"));
-    repo.write(".harness/size-baseline.json", json({ files: { "link.ts": 900 } }));
-    repo.commit();
-    expect(runSize({ cwd: repo.dir }).errors.join("\n")).toMatch(
-      /link\.ts: listed in .* but the file is not a regular file/,
-    );
+    expect(runSize({ cwd: repo.dir, base: "HEAD" })).toMatchObject({ ok: true, checked: 1 });
   });
 });
 
@@ -121,18 +89,13 @@ describe("a symbolic link that points to itself", () => {
     loop("loop.ts");
     repo.commit();
     expect(repo.git("ls-files", "loop.ts")).toBe("loop.ts");
-    expect(runSize({ cwd: repo.dir })).toMatchObject({ ok: true, checked: 1, errors: [] });
-    expect(main(["size"], repo.dir)).toBe(0);
+    expect(runSize({ cwd: repo.dir, base: "HEAD" })).toMatchObject({
+      ok: true,
+      checked: 1,
+      errors: [],
+    });
+    expect(main(["size", "--base", "HEAD"], repo.dir)).toBe(0);
     expect(printed()).toEqual([]);
-  });
-
-  it("is named as not a regular file when the size baseline lists it", () => {
-    repo.write("src/a.ts", lines(3));
-    loop("loop.ts");
-    repo.write(".harness/size-baseline.json", json({ files: { "loop.ts": 900 } }));
-    expect(runSize({ cwd: repo.dir }).errors.join("\n")).toMatch(
-      /loop\.ts: listed in .* but the file is not a regular file/,
-    );
   });
 
   it.each([["clones"], ["unused"]])(
@@ -174,12 +137,16 @@ describe("a file or directory that cannot be read", () => {
     repo.write("src/secret.ts", lines(3));
     repo.commit();
     lock("src/secret.ts");
-    expectOneLine(["size"], repo.dir, /^od-harness size: EACCES: .*src\/secret\.ts/);
+    expectOneLine(
+      ["size", "--base", "HEAD"],
+      repo.dir,
+      /^od-harness size: EACCES: .*src\/secret\.ts/,
+    );
   });
 
   it.skipIf(asRoot)("fails baseline move with one line when a directory cannot be listed", () => {
     repo.write("d/a.ts", lines(3));
-    repo.write(".harness/size-baseline.json", json({ files: { "d/a.ts": 900 } }));
+    repo.write(SUPPRESSIONS, json({ "d/a.ts": { "no-console": { count: 1 } } }));
     repo.commit();
     lock("d");
     expectOneLine(
@@ -206,12 +173,6 @@ describe("a file or directory that cannot be read", () => {
       expect(() => existsExactly(repo.dir, "d/a.ts")).toThrow(/EACCES/);
     },
   );
-
-  it("fails size with one line when the size baseline is a directory", () => {
-    repo.write("src/a.ts", lines(3));
-    repo.write(".harness/size-baseline.json/x", "");
-    expectOneLine(["size"], repo.dir, /^od-harness size: EISDIR: /);
-  });
 });
 
 describe("od-harness ratchet", () => {
@@ -280,7 +241,7 @@ describe("errors in the repository, not in the command line", () => {
     [["baseline", "move", "a.ts", "b.ts", "--base", "no-such-ref"]],
   ])("od-harness %j names an unknown base ref in one line", (argv) => {
     repo.write("a.ts", "export const a = 1;\n");
-    repo.write(".harness/size-baseline.json", json({ files: { "a.ts": 900 } }));
+    repo.write(SUPPRESSIONS, json({ "a.ts": { "no-console": { count: 1 } } }));
     repo.commit();
     const command = argv[0] === "baseline" ? "baseline move" : argv[0];
     expectOneLine(

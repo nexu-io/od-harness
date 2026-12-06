@@ -79,6 +79,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Check
+        env:
+          HARNESS_BASE_REF: HEAD^ # Compare the tagged release commit with its parent.
         run: pnpm check
 
       - name: Smoke test the packed tarball

@@ -198,7 +198,7 @@ const FIX_FIXTURES: readonly FixFixture[] = [
   { id: "b5-25", issue: "B5", command: "npm x -- git push origin pilot/mfe", expected: DENY_ALL },
   { id: "b5-26", issue: "B5", command: "npm x -c 'git push origin main'", expected: DENY_ALL },
   { id: "b5-27", issue: "B5", command: "pnpm oxlint --suppress-all", expected: DENY_ALL },
-  { id: "b5-28", issue: "B5", command: "pnpm od-harness size --init", expected: DENY_ALL },
+  { id: "b5-28", issue: "B5", command: "pnpm od-harness size --init", expected: ALLOW_ALL },
   { id: "b5-29", issue: "B5", command: "yarn oxlint --suppress-all", expected: DENY_ALL },
   {
     id: "b5-30",

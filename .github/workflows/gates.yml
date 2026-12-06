@@ -11,7 +11,7 @@
 # (pnpm-lock.yaml → pnpm, package-lock.json → npm ci), sets up Node from .node-version, checks
 # that harness comes from an exact registry pin with lockfile integrity, installs, checks the bin,
 # then runs the gates: by default `od-harness lint-scope`, `oxlint --deny-warnings --format github`,
-# `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"`. `od-harness clones` (new duplicated
+# `od-harness size` (newer CLI versions read HARNESS_BASE_REF) and `od-harness ratchet --base "$HARNESS_BASE_REF"`. `od-harness clones` (new duplicated
 # code) and `od-harness unused` (new unused files, exports and dependencies) run, with the same
 # `--base`, only when the caller sets `clones: true` and `unused: true`: they are off by default
 # in v1, and a caller turns them on in the change that upgrades the harness to a version that has
@@ -72,7 +72,7 @@ on:
         type: string
         default: ".node-version"
       fetch-depth:
-        description: Commits to fetch; 0 (all) lets ratchet, clones and unused read the base commit.
+        description: Commits to fetch; 0 (all) lets size, ratchet, clones and unused read the base commit.
         type: number
         default: 0
       timeout-minutes:
@@ -223,7 +223,7 @@ jobs:
             base="$PUSH_BEFORE"
           fi
           echo "HARNESS_BASE_REF=${base:-HEAD}" >> "$GITHUB_ENV"
-          echo "Base ref for ratchet, clones and unused: ${base:-HEAD}"
+          echo "Base ref for size, ratchet, clones and unused: ${base:-HEAD}"
 
       - name: Run gates
         env:

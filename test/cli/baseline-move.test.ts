@@ -40,7 +40,7 @@ function setup(): string {
 }
 
 describe("od-harness baseline move", () => {
-  it("moves a directory's entries in both baselines and keeps the totals", () => {
+  it("moves a directory's entries in lint suppressions and keeps the totals", () => {
     const base = setup();
     repo.move("src/game", "packages/game/src");
     const result = runBaselineMove({ cwd: repo.dir, from: "src/game/", to: "./packages/game/src" });
@@ -60,18 +60,15 @@ describe("od-harness baseline move", () => {
     expect(read("oxlint-suppressions.json")).toMatch(/^\{\n {2}"packages\/game\/src\/a\.ts"/);
     expect(read("oxlint-suppressions.json").endsWith("}")).toBe(true);
     expect(json(".harness/size-baseline.json")).toEqual({
-      files: { "packages/game/src/a.ts": 900 },
+      files: { "src/game/a.ts": 900 },
     });
     expect(untracked()).toBe("");
-    expect(runSize({ cwd: repo.dir }).ok).toBe(true);
+    expect(runSize({ cwd: repo.dir, base }).ok).toBe(true);
     repo.commit("move");
     const ratchet = runRatchet({ cwd: repo.dir, base });
     expect(ratchet).toMatchObject({ ok: true, errors: [] });
     expect(ratchet.notes.join("\n")).toMatch(
       /packages\/game\/src\/a\.ts: baseline entry moved from src\/game\/a\.ts \(git sees the rename\)/,
-    );
-    expect(ratchet.notes.join("\n")).toMatch(
-      /packages\/game\/src\/a\.ts: frozen size moved from src\/game\/a\.ts/,
     );
   });
 
@@ -103,7 +100,7 @@ describe("od-harness baseline move", () => {
     const a = runBaselineMove({ cwd: repo.dir, from: "src/game/a.ts", to: "src/core/alpha.ts" });
     expect(a).toMatchObject({ ok: true, errors: [] });
     expect(Object.keys(json("oxlint-suppressions.json") as object)).toContain("src/core/alpha.ts");
-    expect(json(".harness/size-baseline.json")).toEqual({ files: { "src/core/alpha.ts": 900 } });
+    expect(json(".harness/size-baseline.json")).toEqual({ files: { "src/game/a.ts": 900 } });
   });
 
   it("refuses while the old files still exist, and writes nothing", () => {
@@ -198,7 +195,7 @@ describe("od-harness baseline move", () => {
     const result = runBaselineMove({ cwd: repo.dir, from: "src/nothing", to: "src/else" });
     expect(result.ok).toBe(false);
     expect(result.errors[0]).toMatch(
-      /have no entry under src\/nothing, so there is nothing to move/,
+      /has no entry under src\/nothing, so there is nothing to move/,
     );
   });
 

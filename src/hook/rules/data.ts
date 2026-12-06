@@ -97,7 +97,6 @@ export const DENY_KEYWORDS: readonly string[] = [
   "GIT_CONFIG",
   "--config-env",
   "--suppress",
-  "size --init",
   "publish",
   "dist-tag",
   "--admin",
@@ -250,7 +249,7 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
   "write-baseline": {
     id: "write-baseline",
     row: "14",
-    category: "Write lint suppression or file-size baseline",
+    category: "Write lint suppressions",
     decisions: DENY_ALL,
   },
   "local-destructive": {

@@ -26,8 +26,8 @@ For example, `od-harness size --format json` can produce this report:
       "file": "src/editor.ts",
       "line": 801,
       "kind": "size-limit",
-      "message": "805 lines, over the 800-line budget for source files.",
-      "fix": "split it into smaller modules by responsibility (keep each under 800 lines). New files cannot be added to the baseline; only files that were over budget when the repository adopted od-harness are frozen there.",
+      "message": "805 lines, over the 800-line budget.",
+      "fix": "Move code into smaller modules. Keep this file at or below 800 lines.",
       "docs": "https://github.com/nexu-io/od-harness/blob/main/docs/size.md"
     }
   ],

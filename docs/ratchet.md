@@ -2,18 +2,19 @@
 
 `od-harness ratchet --base <ref>` compares the working tree with the base commit (in CI: `"$HARNESS_BASE_REF"`, the PR base). For a local run, `od-harness ratchet --merge-base origin/main` compares with the commit the branch left `origin/main` at (below).
 
-It fails when:
+File size is checked independently against the source at the base commit. The legacy size JSON is ignored. [Size](size.md)
+
+Ratchet fails when:
 
 | Check                                         | Fails when                                                                                                                                                                                                                             |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `oxlint-suppressions.json`, existing rule IDs | a rule's total count across all files grows from a positive count at the base, unless the same change upgrades `@opendesignai/harness` ([below](#why-a-config-or-version-change-admits-new-rule-ids)).                                 |
 | `oxlint-suppressions.json`, new rule IDs      | a rule appears that the base did not have, unless the harness version declaration changes or `.oxlintrc.json` turns that rule on ([below](#why-a-config-or-version-change-admits-new-rule-ids), both owner-reviewed).                  |
 | `oxlint-suppressions.json`, new files         | an entry names a file that the base commit does not have. New files do not get a baseline, also not in the adoption change or together with a new rule ID. A moved file keeps the entry of its old path ([moved files](#moved-files)). |
-| both baselines, stale entries                 | an entry names a file that no longer exists.                                                                                                                                                                                           |
-| `.harness/size-baseline.json`                 | an entry was raised, or a file was added (except a [moved file](#moved-files)).                                                                                                                                                        |
-| both baselines, new baseline file             | the base commit has no such file, unless the same change adds `@opendesignai/harness` to `package.json` (the adoption change). Upgrading the harness or changing `.oxlintrc.json` does not count.                                      |
+| lint suppressions, stale entries              | an entry names a file that no longer exists.                                                                                                                                                                                           |
+| lint suppressions, new baseline file          | the base commit has no such file, unless the same change adds `@opendesignai/harness` to `package.json` (the adoption change). Upgrading the harness or changing `.oxlintrc.json` does not count.                                      |
 
-A baseline file may only appear in the adoption change: the change that adds `@opendesignai/harness` to `package.json`, where the base lists it in neither `dependencies` nor `devDependencies`. Then the comparison with the base is skipped and reported. Any later change that creates `oxlint-suppressions.json` or `.harness/size-baseline.json` fails, also one that upgrades the harness or changes `.oxlintrc.json`: a repository that was adopted without a baseline (no existing debt) keeps it that way, and the violations an upgrade or a config change brings are fixed in that change instead of frozen. This does not depend on review, so it holds even when a change is merged without the owner's approval, as long as the caller's workflow keeps `ratchet` on (turning a gate off is a reviewed workflow change).
+A baseline file may only appear in the adoption change: the change that adds `@opendesignai/harness` to `package.json`, where the base lists it in neither `dependencies` nor `devDependencies`. Then the comparison with the base is skipped and reported. Any later change that creates `oxlint-suppressions.json` fails, also one that upgrades the harness or changes `.oxlintrc.json`: a repository that was adopted without a baseline (no existing debt) keeps it that way, and the violations an upgrade or a config change brings are fixed in that change instead of frozen. This does not depend on review, so it holds even when a change is merged without the owner's approval, as long as the caller's workflow keeps `ratchet` on (turning a gate off is a reviewed workflow change).
 
 Paths are read relative to the directory `ratchet` runs in, both in the working tree and at the base commit, so it works from a `working-directory` inside a larger repository. `package.json` is read there too, so the adoption change adds `@opendesignai/harness` to the `package.json` of that directory (the `working-directory` of `gates.yml`, which also holds the lockfile).
 
@@ -23,9 +24,9 @@ Entries may follow a file to a new path; [`od-harness baseline move`](baseline-m
 
 - git sees the rename between the base and the working tree: `git diff -M30% -l0 <base>`, over the whole change, at 30% similarity or more (below git's default of 50%, so a file that was also edited still counts) and without git's limit on the number of files it compares (`diff.renameLimit`). Nothing else makes a file a move: an unrelated new file never takes over the debt of a deleted one;
 - the old path had an entry in the same baseline at the base and no longer exists (spelled exactly so, also on file systems that ignore case);
-- the moved entry holds no more than the old one did (per rule, or in lines), and each old entry moves to one file only.
+- the moved entry holds no more than the old one did per rule, and each old entry moves to one file only.
 
-The same rule total checks apply to moves. Accepted moves are listed in the output (`baseline entry moved from …`, `frozen size moved from …`); rejected ones say which condition failed.
+The same rule total checks apply to moves. Accepted moves are listed in the output (`baseline entry moved from …`); rejected ones say which condition failed.
 
 ## Why a config or version change admits new rule IDs
 
@@ -61,7 +62,6 @@ Exit code 0 means the check passed. Exit code 1 means the check failed. Exit cod
 ## How to fix a failure
 
 - **A rule's total grew**: restore `oxlint-suppressions.json` from the base, fix the violations Oxlint reports, then run `oxlint --prune-suppressions` (it can only shrink the file). Never run `oxlint --suppress-all` to get a change through.
-- **Stale entry**: run `oxlint --prune-suppressions` or `od-harness size --update`.
+- **Stale entry**: run `oxlint --prune-suppressions`.
 - **New file in the baseline**: restore the entries from the base, fix the violations in the new file, then run `oxlint --prune-suppressions`. For a moved file, run `od-harness baseline move <old path> <new path>` instead; if the move is not accepted, the message names the condition that failed.
-- **New baseline file**: delete it and fix what `oxlint` or `od-harness size` reports. `oxlint --suppress-all` and `od-harness size --init` are for the adoption change only.
-- **Size baseline loosened**: restore the entry and move code out of the file.
+- **New baseline file**: delete it and fix what `oxlint` reports. `oxlint --suppress-all` is for the adoption change only.
