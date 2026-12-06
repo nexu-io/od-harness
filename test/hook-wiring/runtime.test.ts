@@ -549,7 +549,7 @@ describe("post-tool feedback and Stop gate", () => {
     },
   );
 
-  it.runIf(posixShim).each([
+  it.each([
     { mode: "quick", args: ["--quick", "--skip", "lint-scope"], skipped: ["lint-scope"] },
     { mode: "default", args: ["--no-slot"], skipped: [] },
   ])("writes $mode receipts for the resolved worktree base", ({ mode, args, skipped }) => {
@@ -584,7 +584,7 @@ describe("post-tool feedback and Stop gate", () => {
     },
   );
 
-  it.each([
+  it.runIf(posixShim).each([
     { reason: "a different fingerprint", fields: { fingerprint: "0".repeat(64) } },
     { reason: "a different base", fields: { base: "0".repeat(40) } },
     { reason: "a different harness version", fields: { version: "old" } },
