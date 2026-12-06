@@ -1,8 +1,78 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { childEnv } from "../../src/cli/child-env.ts";
 import { HookIO } from "../../src/hook/runtime/io.ts";
+import { windowsStopCommand } from "../../src/hook/runtime/windows-command.ts";
+
+vi.mock("node:fs", { spy: true });
+vi.mock("../../src/cli/child-env.ts", { spy: true });
+
+describe("Windows Stop command resolution", () => {
+  const cwd = "C:\\work";
+  const env = { PATH: ";C:\\unusable;;C:\\bin;", PATHEXT: ".CMD;.EXE", SystemRoot: "C:\\Windows" };
+  const file = statSync(import.meta.filename);
+
+  beforeEach(() => {
+    vi.mocked(statSync).mockClear().mockReturnValue(file);
+    vi.mocked(childEnv).mockReturnValue(env);
+  });
+
+  afterEach(() => {
+    vi.mocked(statSync).mockReset();
+    vi.mocked(childEnv).mockReset();
+  });
+
+  it.each(["EACCES", "EPERM", "EINVAL", "ENOTDIR"])(
+    "skips a PATH entry when stat fails with %s",
+    (code) => {
+      vi.mocked(statSync).mockImplementationOnce(() => {
+        throw Object.assign(new Error("stat failed"), { code });
+      });
+      const command = windowsStopCommand(cwd, "capture", []);
+      expect(command.args.at(-1)).toBe('""C:\\bin\\capture.cmd""');
+      expect(statSync).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("searches PATH without an implicit current directory for bare commands", () => {
+    const command = windowsStopCommand(cwd, "capture", []);
+    expect(command.args.at(-1)).toBe('""C:\\unusable\\capture.cmd""');
+    expect(statSync).toHaveBeenCalledExactlyOnceWith("C:\\unusable\\capture.cmd", {
+      throwIfNoEntry: false,
+    });
+  });
+
+  it.each([undefined, "Windows", "C:Windows", "\\Windows", "\\\\server\\share"])(
+    "rejects SystemRoot %j without a drive-letter absolute path",
+    (systemRoot) => {
+      vi.mocked(childEnv).mockReturnValue({ ...env, SystemRoot: systemRoot });
+      expect(() => windowsStopCommand(cwd, "capture", [])).toThrow(
+        "require a drive-letter absolute SystemRoot",
+      );
+    },
+  );
+
+  it.each(["%", "!"])("rejects %s in the batch path", (character) => {
+    expect(() => windowsStopCommand(cwd, ".\\tool" + character + ".cmd", [])).toThrow(
+      "Windows Stop batch path contains",
+    );
+  });
+
+  it("rejects batch command lines longer than 8191 characters", () => {
+    const prefixLength = ["cmd.exe", ...windowsStopCommand(cwd, "capture", [""]).args].join(
+      " ",
+    ).length;
+    const argument = "a".repeat(8191 - prefixLength);
+    expect(
+      ["cmd.exe", ...windowsStopCommand(cwd, "capture", [argument]).args].join(" "),
+    ).toHaveLength(8191);
+    expect(() => windowsStopCommand(cwd, "capture", [argument + "a"])).toThrow(
+      "exceeds the cmd.exe command-line length limit",
+    );
+  });
+});
 
 describe.runIf(process.platform === "win32")("Windows Stop command", () => {
   let root: string;
@@ -13,7 +83,10 @@ describe.runIf(process.platform === "win32")("Windows Stop command", () => {
     bin = path.join(root, "bin & tools");
     mkdirSync(bin);
     const shim = `@"${process.execPath}" "%~dp0capture.mjs" %*\r\n`;
-    writeFileSync(path.join(bin, "capture.cmd"), shim);
+    writeFileSync(
+      path.join(bin, "capture.cmd"),
+      '@if exist "%~dp0capture.mjs" (\r\n' + shim + ")\r\n",
+    );
     writeFileSync(path.join(bin, "capture.bat"), shim);
     writeFileSync(
       path.join(bin, "capture.mjs"),
@@ -36,7 +109,19 @@ describe.runIf(process.platform === "win32")("Windows Stop command", () => {
   it.each(["capture", "capture.bat", ".\\bin & tools\\capture.cmd"])(
     "passes argv literally through %s",
     async (command) => {
-      const args = ["plain", "two words", "", "left & right", "left | right", "a^b", "trailing \\"];
+      const args = [
+        "plain",
+        "two words",
+        "",
+        "left & right",
+        "left | right",
+        "a < b > c",
+        "(left) & (right)",
+        "a^b",
+        "HEAD^",
+        "café 日本語",
+        "trailing \\",
+      ];
       const result = await new HookIO(5_000).commandTail(root, command, args);
       expect(result).toEqual({ status: 0, output: JSON.stringify(args) });
     },
