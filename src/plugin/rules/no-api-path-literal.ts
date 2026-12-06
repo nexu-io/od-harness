@@ -3,10 +3,112 @@ import type { TSESTree } from "@typescript-eslint/types";
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
 import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
-import { isInTypePosition, isModuleSource } from "../utils/ast.ts";
+import {
+  calleeName,
+  isInTypePosition,
+  isModuleSource,
+  propertyName,
+  staticString,
+  unwrap,
+} from "../utils/ast.ts";
 
 const RULE = "no-api-path-literal";
 const DEFAULT_PREFIXES = ["/api/", "/motion-api/"];
+const ROUTE_METHODS = new Set([
+  "get",
+  "post",
+  "put",
+  "patch",
+  "delete",
+  "head",
+  "options",
+  "connect",
+  "trace",
+  "all",
+  "use",
+  "route",
+  "on",
+]);
+const ROUTER_NAMES = new Set(["app", "router", "routes", "server", "hono", "fastify"]);
+const CLIENT_NAMES = new Set(["axios", "ky", "client"]);
+const HANDLER_REFERENCES = new Set([
+  "Identifier",
+  "MemberExpression",
+  "CallExpression",
+  "ArrayExpression",
+  "SpreadElement",
+]);
+const HTTP_METHOD = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|CONNECT|TRACE)$/i;
+const EQUALITY_OPERATORS = new Set(["==", "===", "!=", "!=="]);
+
+function isHttpMethod(node: Node | null): boolean {
+  const method = staticString(node);
+  return method !== null && HTTP_METHOD.test(method);
+}
+
+function isRouteRegistration(
+  node: Node,
+  call: TSESTree.CallExpression,
+  callee: TSESTree.MemberExpression,
+): boolean {
+  const method = propertyName(callee);
+  if (method === null || !ROUTE_METHODS.has(method)) return false;
+
+  const pathIndex = method === "on" ? 1 : 0;
+  if (call.arguments[pathIndex] !== node) return false;
+  if (method === "on") {
+    const verbs = unwrap(call.arguments[0]);
+    const hasHttpMethod =
+      verbs?.type === "ArrayExpression"
+        ? verbs.elements.length > 0 && verbs.elements.every(isHttpMethod)
+        : isHttpMethod(verbs);
+    if (!hasHttpMethod) return false;
+  }
+
+  const receiver = calleeName(callee.object);
+  if (receiver !== null && CLIENT_NAMES.has(receiver)) return false;
+  const namedRouter = receiver !== null && ROUTER_NAMES.has(receiver);
+  if (method === "route") return namedRouter;
+
+  return call.arguments.slice(pathIndex + 1).some((argument) => {
+    const handler = unwrap(argument);
+    return (
+      handler !== null &&
+      (handler.type === "ArrowFunctionExpression" ||
+        handler.type === "FunctionExpression" ||
+        (namedRouter && HANDLER_REFERENCES.has(handler.type)))
+    );
+  });
+}
+
+function isPathname(node: Node): boolean {
+  const value = unwrap(node);
+  if (!value) return false;
+  return value.type === "Identifier"
+    ? value.name === "pathname"
+    : propertyName(value) === "pathname";
+}
+
+function isRouteDefinition(node: Node): boolean {
+  const parent = node.parent;
+  if (!parent) return false;
+  if (parent.type === "BinaryExpression" && EQUALITY_OPERATORS.has(parent.operator)) {
+    return (
+      (parent.left === node && isPathname(parent.right)) ||
+      (parent.right === node && isPathname(parent.left))
+    );
+  }
+  if (parent.type === "SwitchCase" && parent.test === node) {
+    return parent.parent?.type === "SwitchStatement" && isPathname(parent.parent.discriminant);
+  }
+  if (parent.type !== "CallExpression") return false;
+  const callee = unwrap(parent.callee);
+  if (callee?.type !== "MemberExpression") return false;
+  if (propertyName(callee) === "startsWith") {
+    return parent.arguments[0] === node && isPathname(callee.object);
+  }
+  return isRouteRegistration(node, parent, callee);
+}
 
 export const noApiPathLiteral: RuleModule = {
   meta: {
@@ -50,9 +152,9 @@ export const noApiPathLiteral: RuleModule = {
     function check(node: Node, text: string): void {
       if (isModuleSource(node) || isInTypePosition(node)) return;
       const prefix = matchPrefix(text);
-      if (prefix !== null) {
-        context.report({ node, messageId: "apiPath", data: { prefix: `"${prefix}"`, client } });
-      }
+      if (prefix === null) return;
+      if (staticString(node) !== null && isRouteDefinition(node)) return;
+      context.report({ node, messageId: "apiPath", data: { prefix: `"${prefix}"`, client } });
     }
 
     return {

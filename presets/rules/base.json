@@ -16,6 +16,7 @@
     "od/no-cjk-literal": "error",
     "od/no-constant-flag": "error",
     "od/no-commented-out-code": "error",
+    "eslint/no-control-regex": "off",
     "typescript/ban-ts-comment": "error",
     "react/rules-of-hooks": "error",
     "react/exhaustive-deps": "error",
