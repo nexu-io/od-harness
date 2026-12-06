@@ -5,6 +5,7 @@ import {
   fstatSync,
   openSync,
   readdirSync,
+  realpathSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -80,6 +81,16 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+function repositoryDigest(root: string): string {
+  let resolved = path.resolve(root);
+  try {
+    resolved = realpathSync.native(resolved);
+  } catch {
+    // fail-open: Hash the resolved path when the root cannot be canonicalized.
+  }
+  return sha256(resolved);
+}
+
 function decisionDetails(outcome: HookOutcome | undefined): {
   decision: PreToolDecision;
   ruleId: string;
@@ -133,7 +144,7 @@ export function recordDecision(
         agent,
         event,
         ...decisionDetails(outcome),
-        repoHash: repoRoot === undefined ? null : sha256(repoRoot),
+        repoHash: repoRoot === undefined ? null : repositoryDigest(repoRoot),
         targetHash: target === undefined ? null : sha256(target),
         ...(full && command !== null
           ? {

@@ -153,7 +153,7 @@ describe("pre-tool decision logs", () => {
         decision,
         ruleId: "gh-pr-merge",
         reason: "Merge or approve pull request",
-        repoHash: sha256(root),
+        repoHash: sha256(realpathSync.native(root)),
         targetHash: sha256(command),
       },
       {
@@ -163,7 +163,7 @@ describe("pre-tool decision logs", () => {
         decision: "deny",
         ruleId: "edit-deny-file",
         reason: "Edit tool targeting D-class file",
-        repoHash: sha256(root),
+        repoHash: sha256(realpathSync.native(root)),
         targetHash: sha256(protectedFile),
       },
     ]);
