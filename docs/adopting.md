@@ -104,6 +104,26 @@ After type-checking, run `node lint-config.mts > .oxlintrc.json` from the reposi
 
 If you also commit `lint-config.mts` and run `od-harness unused`, register the file as a knip entry point. Add `"lint:config": "node lint-config.mts > .oxlintrc.json"` under `scripts` in `package.json`, or add `lint-config.mts` to `entry` in `knip.json`. Without an entry point, `unused` reports the script as a new unused file.
 
+### Testing and strict types
+
+Add either or both optional presets after `base` in the root `.oxlintrc.json`:
+
+```json
+{
+  "extends": [
+    "./node_modules/@opendesignai/harness/presets/base.json",
+    "./node_modules/@opendesignai/harness/presets/testing.json",
+    "./node_modules/@opendesignai/harness/presets/strict-types.json"
+  ]
+}
+```
+
+- `base` already checks TypeScript directives. It reports `@ts-ignore`, `@ts-nocheck`, and `@ts-expect-error` without a description. Use a described `@ts-expect-error` for a deliberate negative type test. `@ts-check` is allowed.
+- `testing` reports skipped and focused Vitest tests. It explicitly turns off the other Vitest rules inherited from `correctness`, including `vitest/expect-expect`. Keep any Vitest rules your repository explicitly enables in its root `rules` or in a preset listed after `testing`. Oxlint uses the last `extends` entry for conflicting settings, then applies root `rules`. Additional categories selected by the repository can enable Vitest rules in those categories.
+- `strict-types` reports any explicit TypeScript `any`. It runs with the ordinary Oxlint binary and can be adopted independently of `type-aware`.
+
+On the three pilot snapshots, the new `base` check and `testing` each added zero diagnostics. `strict-types` added 1,691 diagnostics in opengame, 203 in openmotion, and zero in od-platform. Measure the final configuration in your repository to size the adoption change. Fix the findings, or record the newly enabled rules in an existing baseline as part of the reviewed configuration change. Repositories that adopted without a baseline fix the findings in that change. [ADR 0005](decisions/0005-test-weakening-rules.md) · [Ratchet rules](ratchet.md#why-a-config-or-version-change-admits-new-rule-ids)
+
 ### Type-aware linting
 
 Install the exact backend version as a direct dev dependency when opting in. The harness declares it as an optional peer. Oxlint exits with status 1 if it cannot find the backend executable. Oxlint 1.95 and 1.96 require tsgolint 7.0.2008 or later. Every harness PR that upgrades Oxlint must upgrade the tsgolint pin in the same PR.
