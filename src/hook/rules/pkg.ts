@@ -136,11 +136,17 @@ function hasNpmGlobalShorthand(args: readonly ResolvedArg[]): boolean {
     i = option?.nextIndex ?? i + 1;
     if (option?.flag === "-g") {
       global = value === "-g" && option.enabled;
-    } else if (/^--(?:no-)?glob(?:a|al)?$|^--location$/.test(option?.flag ?? "")) {
+    } else if (option?.flag === "-L" || overridesNpmGlobal(option?.flag)) {
       global = false;
     }
   }
   return global;
+}
+
+function overridesNpmGlobal(flag: string | undefined): boolean {
+  if (!flag?.startsWith("--")) return false;
+  const name = flag.slice(2).replace(/^(?:no-)+/, "");
+  return name !== "" && ["global", "local", "location"].some((key) => key.startsWith(name));
 }
 
 function positionalsAfter(manager: string, args: readonly ResolvedArg[]): string[] {

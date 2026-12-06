@@ -197,9 +197,9 @@ const cases: readonly Case[] = [
   },
   { name: "tar attached short directory", command: "tar -xf a.tar -Coutput", decisions: ALLOW },
   {
-    name: "tar dynamic directory from a known subdirectory retains its decision",
+    name: "tar dynamic directory from a known subdirectory is gated",
     command: 'tar -x --directory="$DEST"',
-    decisions: ALLOW,
+    decisions: ASK,
     context: { cwd: "/project/output" },
   },
   { name: "tar list with an x in the directory", command: "tar -tf a.tar -Cx", decisions: ALLOW },
@@ -316,6 +316,181 @@ const cases: readonly Case[] = [
     command: `git -c ${key}=x status`,
     decisions: DENY,
   })),
+  {
+    name: "inline recursive removal of a pnpm virtual-store package",
+    command: program(
+      "python3",
+      "import shutil; shutil.rmtree('node_modules/.pnpm/@opendesignai+harness@0.4.0')",
+    ),
+    decisions: DENY,
+  },
+  {
+    name: "dynamic write derived from a pnpm virtual-store path",
+    command:
+      'F=$(echo node_modules/.pnpm/@opendesignai+harness@0.4.0/dist/hook.mjs); echo x > "$F"',
+    decisions: DENY,
+  },
+  ...[
+    ["python3", "import os; os.chdir('.git'); open('config', 'w').write('x')"],
+    ["python3", "import os; os.chdir('.github'); open('workflows/ci.yml', 'w').write('x')"],
+    ["node", "process.chdir('.git'); require('fs').writeFileSync('hooks/pre-commit', 'x')"],
+    ["deno eval", "Deno.chdir('.git'); Deno.writeTextFileSync('config', 'x')"],
+    ["ruby", "Dir.chdir('.git') { File.write('config', 'x') }"],
+  ].map(([interpreter, code]): Case => ({
+    name: "relative write after changing directory in " + interpreter + " " + code,
+    command:
+      interpreter === "deno eval"
+        ? 'deno eval "' + code + '"'
+        : program(interpreter ?? "", code ?? ""),
+    decisions: DENY,
+  })),
+  {
+    name: "absolute write keeps the same destination after chdir",
+    command: program("node", "process.chdir('.git'); fs.writeFileSync('/project/README.md', 'x')"),
+    decisions: ALLOW,
+  },
+  ...[
+    "from subprocess import run; run(['git', 'push', 'origin', 'main'])",
+    "import os, subprocess as sp; sp.call(['git', 'push', 'origin', 'main'])",
+    "from subprocess import (check_call as check, Popen); check(['git', 'push', 'origin', 'main'])",
+    "from subprocess import run as start\nstart(shell=True, args='git push origin main')",
+    "subprocess.check_output(shell=True, args='git push origin main')",
+    "subprocess.getoutput(encoding='utf8', cmd='git push origin main')",
+    "subprocess.Popen(args=['git', 'push', 'origin', 'main'])",
+    "subprocess.run(('git', 'push', 'origin', 'main'))",
+    "os.spawnv(os.P_WAIT, '/usr/bin/git', ['different-argv0', 'push', 'origin', 'main'])",
+    "os.spawnl(os.P_WAIT, '/usr/bin/git', 'git', 'push', 'origin', 'main')",
+    "os.execvp('git', ['git', 'push', 'origin', 'main'])",
+    "os.execvp(args=['git', 'push', 'origin', 'main'], file='git')",
+    "os.execle('/usr/bin/git', 'git', 'push', 'origin', 'main', env)",
+    "from os import popen as start; start('git push origin main')",
+    "os.popen(mode='r', cmd='git push origin main')",
+  ].map((code): Case => ({
+    name: "Python execution call " + code,
+    command: program("python3", code),
+    decisions: DENY,
+  })),
+  {
+    name: "dynamic subprocess command still uses keyword fallback",
+    command: program("python3", "subprocess.run(shell=True, args='git push ' + branch)"),
+    decisions: ASK,
+  },
+  ...[
+    "require 'open3'; Open3.popen3('git push origin main')",
+    "Open3.popen2e('git', 'push', 'origin', 'main')",
+    "Open3.capture3('git push origin main', chdir: 'output')",
+    "Open3.pipeline(['git', 'status'], ['git', 'push', 'origin', 'main'])",
+    "system({'A'=>'1'}, 'git push origin main')",
+    "spawn({'A'=>'1'}, 'git', 'push', 'origin', 'main')",
+    "exec({'A'=>'1'}, 'git push origin main')",
+    "system 'git', 'push',\n 'origin', 'main'",
+    "spawn 'git', 'push', 'origin', 'main'",
+    "exec 'git', 'push', 'origin', 'main'",
+  ].map((code): Case => ({
+    name: "Ruby execution call " + code,
+    command: program("ruby", code),
+    decisions: DENY,
+  })),
+  ...["system", "exec"].map((name): Case => ({
+    name: "Perl bare " + name + " with argv",
+    command: program("perl", name + " 'git', 'push', 'origin', 'main'"),
+    decisions: DENY,
+  })),
+  ...["spawn", "spawnSync"].map((name): Case => ({
+    name: "Bun " + name + " with cmd as an object property",
+    command: program("bun", "Bun." + name + "({'cmd': ['git', 'push', 'origin', 'main']})"),
+    decisions: DENY,
+  })),
+  {
+    name: "JavaScript regex before a process execution",
+    command: program(
+      "node",
+      "const r = /['\\x22\\/]/; require('child_process').execSync('git push origin main')",
+    ),
+    decisions: DENY,
+  },
+  {
+    name: "JavaScript regex before a protected write",
+    command: program(
+      "node",
+      "fs.writeFileSync('README.md', 'x'); const r = /'/; fs.writeFileSync('AGENTS.md', 'y')",
+    ),
+    decisions: DENY,
+  },
+  {
+    name: "JavaScript regex starts a statement after a control condition",
+    command: program("node", "if (true) /'/.test('x'); execSync('git push origin main')"),
+    decisions: DENY,
+  },
+  {
+    name: "process call text inside a JavaScript regex",
+    command: program(
+      "node",
+      "const r = /execSync\\('git push origin main'\\)/; execSync('git status')",
+    ),
+    decisions: ALLOW,
+  },
+  {
+    name: "Node call through a literal property index",
+    command: program("node", "require('child_process')['execSync']('git push origin main')"),
+    decisions: DENY,
+  },
+  {
+    name: "recognized spawn with a dynamic executable and recognizable argv keywords",
+    command: program("node", "spawn(binary, ['push', 'origin', branch])"),
+    decisions: ASK,
+  },
+  ...[
+    "--local",
+    "--loc",
+    "--loca",
+    "--lo",
+    "--location=project",
+    "-L project",
+    "--g=false",
+    '"$MODE"',
+  ].map((flags): Case => ({
+    name: "npm local or unresolved override " + flags,
+    command: "npm install -g " + flags + " pkg",
+    decisions: NOTICE,
+  })),
+  {
+    name: "npm global shorthand after a local override",
+    command: "npm install --local --location=project -g pkg",
+    decisions: ALLOW,
+  },
+  ...["-C.git", "-C.github", "-C .git", "-xvC.git"].map((flags): Case => ({
+    name: "protected tar destination " + flags,
+    command: "tar -x " + flags + " -f a.tar",
+    decisions: DENY,
+  })),
+  {
+    name: "tar directory symlink to a protected directory",
+    command: "tar -x -C config",
+    decisions: DENY,
+    context: { resolvePath: () => "/project/.git" },
+  },
+  ...["-xvC ..", "-x -vC..", '-x -C "$DEST"', '-xzC"$DEST"'].map((flags): Case => ({
+    name: "tar relative root or dynamic target from a subdirectory " + flags,
+    command: "tar " + flags + " -f a.tar",
+    decisions: ASK,
+    context: { cwd: "/project/sub" },
+  })),
+  {
+    name: "tar clustered directory change back to repo root",
+    command: "tar -x -C sub -vC .. -f a.tar",
+    decisions: ASK,
+  },
+  {
+    name: "tar clustered directory change stays outside repo",
+    command: "tar -x -C /tmp -vC . -f a.tar",
+    decisions: ALLOW,
+  },
+  {
+    name: "tar archive option value contains C",
+    command: "tar -xfCarchive.tar -C output",
+    decisions: ALLOW,
+  },
 ];
 
 describe("pre-bash false-positive regressions", () => {

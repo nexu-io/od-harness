@@ -89,7 +89,7 @@ export const PROTECTED_LITERAL_FRAGMENTS: readonly string[] = [
   ".claude/skills/od-",
   ".git/",
   ".gitattributes",
-  ".github/",
+  ".github",
   "knip.json",
   "knip.jsonc",
   "knip.ts",
@@ -108,7 +108,7 @@ export const PROTECTED_LITERAL_FRAGMENTS: readonly string[] = [
   "pnpm-workspace.yaml",
   "AGENTS.md",
   "node_modules/@opendesignai/harness",
-  "@opendesignai+harness",
+  "@opendesignai+harness@",
 ];
 
 export const MANAGED_BLOCK_BEGIN_MARKER = "od-harness:begin";
@@ -387,8 +387,7 @@ function hasPathFragment(text: string, fragment: string, prefix = false): boolea
 export function findProtectedLiteralMention(text: string, config?: HookConfig): string | null {
   const lower = text.toLowerCase().replaceAll("\\", "/");
   for (const frag of PROTECTED_LITERAL_FRAGMENTS) {
-    if (hasPathFragment(lower, frag.toLowerCase(), frag.endsWith("-") || frag.endsWith(".")))
-      return frag;
+    if (hasPathFragment(lower, frag.toLowerCase(), /[-.@]$/.test(frag))) return frag;
   }
   if (STANDALONE_DOT_GIT_RE.test(lower)) return ".git";
   for (const pattern of [...(config?.denyFiles ?? []), ...(config?.gateFiles ?? [])]) {

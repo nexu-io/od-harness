@@ -1,3 +1,4 @@
+import { isAbsolutePath } from "../paths.ts";
 import { inlineGroup, tokenizeInlineCode, type InlineToken } from "./inline-tokens.ts";
 
 // Inline interpreter code (`node -e`, `python -c`, here-docs fed to interpreters): does it write
@@ -193,14 +194,17 @@ export function literalInlineWriteTargets(
   if (!python && interpreter !== "node" && interpreter !== "bun" && interpreter !== "deno")
     return null;
   const tokens = tokenizeInlineCode(code, interpreter);
+  if (tokens === null) return null;
   const modeled = new Set<number>();
   const pathReceivers = new Map<number, string>();
   const targets: string[] = [];
+  let cwdMayChange = false;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     if (!token || tokens[i + 1]?.text !== "(") continue;
     const { text } = token;
     if (/^(?:eval|exec)$/.test(text)) return null;
+    if (/^(?:f?chdir)$/.test(text)) cwdMayChange = true;
     if (python && text === "Path") {
       const group = inlineGroup(tokens, i + 1);
       const path = group?.args.length === 1 ? literalPath(group.args[0]) : undefined;
@@ -245,7 +249,8 @@ export function literalInlineWriteTargets(
     }
   }
 
-  if (targets.length === 0) return null;
+  if (targets.length === 0 || (cwdMayChange && targets.some((path) => !isAbsolutePath(path))))
+    return null;
   // Keep the existing fallback when any other file-writing idiom remains in the script.
   const remaining = tokens.map((token, i) => (modeled.has(i) ? "_" : token.text)).join(" ");
   const syntax = tokens

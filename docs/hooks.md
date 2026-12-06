@@ -161,7 +161,7 @@ These additions apply to `git -c` overrides. The hook still denies `--config-env
 | 22  | Opaque / unparseable           | Unrecognized syntax, dynamic command name, dynamic `eval`/`bash -c`, dynamic `git`/`gh`/package-manager subcommand (`git $(printf push) …`), unresolved or gated keywords in an inline process command (such as arguments to `os.system`, `child_process` or `subprocess`), a glob in the command name (`g* push`), a word after a wrapper that its options do not explain (`timeout --unknown 9 …`), depth > 8: deny keyword → `deny`; ask keyword → `cc: ask`, `codex/agy: deny`; neither → allow + log notice. More than 256 nested wrappers → `deny` on all three agents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | keyword        | keyword                      | keyword                      |
 | 23  | Disable harness itself         | `npm uninstall` / `pnpm remove` `@opendesignai/harness` → `deny` (all); `rm -r node_modules` or `node_modules/.pnpm`, installs without devDependencies (`npm ci --omit=dev`, `npm install --production`, `pnpm install --prod`/`-P`, `yarn --production`, `NODE_ENV=production npm ci`) and `npm prune` / `pnpm prune --prod` → `ask` / `deny` / `deny`. Also `deny` (all): `npm pkg delete`/`set` on the harness or a whole dependency map (`npm pkg delete devDependencies`) and installs that put another package under the harness name (`npm i @opendesignai/harness@npm:left-pad`, `…@file:…`, `…@link:…`, git and URL specs). Also `ask` / `deny` / `deny`: `npm config set omit dev`, `npm set production=true`, `pnpm config set production true`, writes of `omit=dev`, `production=true` or `only=prod` to an `.npmrc` or `npmrc` file (`echo omit=dev >> .npmrc`, here-docs, `… \| tee -a .npmrc`), and `npm_config_omit=dev` or `NODE_ENV=production` set with `export`, `declare -x` or under `set -a` before an install. `rm -rf node_modules/@opendesignai/harness` and the pnpm store copy `node_modules/.pnpm/@opendesignai+harness@*` hit row 16 `deny` | `deny` / `ask` | `deny`                       | `deny`                       |
 
-A literal `tar -x -C` destination outside the repository root is allowed. Without a statically known destination, the hook applies the extraction rule for the working directory.
+`tar -x -C` may extract to a known directory other than the repository root or a protected directory. An explicit destination the hook cannot resolve is gated. Without `-C`, the working directory is the destination.
 
 ## Shell parser and opaque fallback
 
@@ -207,10 +207,11 @@ What backstops them:
 
 ### Other interpreters and pass-through channels (review I3)
 
-Commands run through a language or tool whose programs the analyzer does not parse, or handed to git or `gh` in a setting that runs them later:
 The December 6 decision limits inline keyword checks to recognized execution arguments. Other inline process forms use the same backstops.
 
-- `awk 'BEGIN{system("git push origin main")}'`, `tcsh -c 'git push origin main'`, `expect -c 'spawn git push origin main; expect eof'`, `printf 'x:\n\tgit push origin main\n' | make -f - x`, `python3 -c "os.execlp('git','git','push','origin','main')"`.
+Commands in this family run through languages or tools the analyzer does not parse, or through Git or `gh` settings that execute them later:
+
+- `awk 'BEGIN{system("git push origin main")}'`, `tcsh -c 'git push origin main'`, `expect -c 'spawn git push origin main; expect eof'`, `printf 'x:\n\tgit push origin main\n' | make -f - x`.
 - `GIT_EDITOR='git push origin main;:' git commit --allow-empty`, `gh alias set --shell p 'git push origin main' && gh p`, `git send-pack <remote> HEAD:refs/heads/main`.
 
 Backstop: branch rulesets (pushes and merges), npm publish environment approval (publishing).

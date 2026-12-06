@@ -326,44 +326,89 @@ export function evaluateRmAndBulkWriteCommands(
   }
 
   if (cmd.name === "tar") {
-    const isExtract = cmd.args.some((a, idx) => {
-      const v = a.value;
-      if (!v) return false;
-      if (v === "--extract" || v === "--get") return true;
-      if (v.startsWith("-") && !v.startsWith("--") && v.split(/[Cf]/, 1)[0]?.includes("x"))
-        return true;
-      if (idx === 0 && /^[a-zA-Z]+$/.test(v) && v.includes("x")) return true;
-      return false;
-    });
-    if (isExtract) {
-      let dir: string | null = cmd.cwd;
-      for (let i = 0; i < cmd.args.length; i++) {
-        const arg = cmd.args[i];
-        const v = arg?.value;
-        if (v === "--") break;
-        const shortDirectory = /^-x?C/.exec(v ?? arg?.segments?.[0] ?? "")?.[0];
-        const longDirectory = (v ?? arg?.segments?.[0])?.startsWith("--directory=");
-        if (v === "--directory" || (v !== undefined && v !== null && shortDirectory === v)) {
-          i++;
-          dir = resolveTarDirectory(cmd.args[i]?.value ?? null, dir, ctx, caseInsensitive);
-        } else if (shortDirectory || longDirectory) {
-          const target = v?.slice(shortDirectory?.length ?? "--directory=".length) ?? null;
+    evaluateTarExtract(cmd, ctx, verdicts, caseInsensitive);
+  }
+}
+
+const TAR_SHORT_VALUE_FLAGS = /[CfbITX]/;
+const TAR_LONG_VALUE_FLAGS = new Set(["--directory", "--file", "--files-from", "--exclude-from"]);
+
+function evaluateTarExtract(
+  cmd: AnalyzedCommand,
+  ctx: HookEvalContext,
+  verdicts: RuleVerdict[],
+  caseInsensitive: boolean,
+): void {
+  let extracts = false;
+  let dir: string | null = cmd.cwd;
+  let unknownDirectory = cmd.cwdUnknown;
+  for (let i = 0; i < cmd.args.length; i++) {
+    const arg = cmd.args[i];
+    const prefix = arg?.value ?? arg?.segments?.[0] ?? "";
+    if (prefix === "--") break;
+    if (prefix.startsWith("--")) {
+      extracts ||= prefix === "--extract" || prefix === "--get";
+      const [flag = ""] = prefix.split("=", 1);
+      if (!TAR_LONG_VALUE_FLAGS.has(flag)) continue;
+      const target = prefix.includes("=")
+        ? (arg?.value?.slice(flag.length + 1) ?? null)
+        : (cmd.args[++i]?.value ?? null);
+      if (flag === "--directory") {
+        dir = resolveTarDirectory(target, dir, ctx, caseInsensitive);
+        unknownDirectory ||= dir === null;
+      }
+    } else if (prefix.startsWith("-")) {
+      const valueIndex = prefix.search(TAR_SHORT_VALUE_FLAGS);
+      extracts ||= prefix.slice(1, valueIndex < 0 ? undefined : valueIndex).includes("x");
+      if (valueIndex < 0) continue;
+      const target =
+        arg?.value === null || valueIndex + 1 < prefix.length
+          ? (arg?.value?.slice(valueIndex + 1) ?? null)
+          : (cmd.args[++i]?.value ?? null);
+      if (prefix[valueIndex] === "C") {
+        dir = resolveTarDirectory(target, dir, ctx, caseInsensitive);
+        unknownDirectory ||= dir === null;
+      }
+    } else if (i === 0 && /^[a-zA-Z]+$/.test(prefix)) {
+      extracts = prefix.includes("x");
+      for (const flag of prefix) {
+        if (!TAR_SHORT_VALUE_FLAGS.test(flag)) continue;
+        const target = cmd.args[++i]?.value ?? null;
+        if (flag === "C") {
           dir = resolveTarDirectory(target, dir, ctx, caseInsensitive);
-        } else if (v === "--file" || /^-[^-]*f$/.test(v ?? "")) {
-          i++;
+          unknownDirectory ||= dir === null;
         }
       }
-      const resolved = resolveRepoRelative(dir ?? cmd.cwd, cmd.cwd, ctx.repoRoot, caseInsensitive);
-      if (cmd.cwdUnknown || resolved.relPath === ".") {
-        verdicts.push(
-          makeVerdict(
-            "shell-opaque-write",
-            ctx,
-            "`tar -x` extracts archive entries directly over the repository root.",
-          ),
-        );
-      }
     }
+  }
+  if (!extracts) return;
+
+  const { relPath } = resolveRepoRelative(dir ?? cmd.cwd, cmd.cwd, ctx.repoRoot, caseInsensitive);
+  const protectedPath =
+    relPath === null
+      ? null
+      : classifyProtectedPath(relPath, ctx.config, {
+          caseInsensitive,
+          recursiveRemovalOrMove: true,
+        });
+  if (protectedPath && protectedPath.kind !== "none") {
+    verdicts.push(
+      makeVerdict(
+        "shell-write-protected",
+        ctx,
+        `\`tar -x\` extracts archive entries into protected path '${protectedPath.pattern}'.`,
+      ),
+    );
+  } else if (unknownDirectory || relPath === ".") {
+    verdicts.push(
+      makeVerdict(
+        "shell-opaque-write",
+        ctx,
+        unknownDirectory
+          ? "`tar -x` may extract archive entries over the repository root or a protected directory."
+          : "`tar -x` extracts archive entries directly over the repository root.",
+      ),
+    );
   }
 }
 
