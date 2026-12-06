@@ -62,8 +62,18 @@ tracking metadata pass without a warning. After an edit, the hook runs the
 local Oxlint with the repository root `.oxlintrc.json` when present and uses the
 bulk baseline and changed lines to identify excess diagnostics. Antigravity
 appends diagnostics and a reminder for each applicable ancestor `AGENTS.md`
-below the repository root, once per directory, to the original tool result. Session state is stored in the user's private
-temporary directory.
+below the repository root, once per directory, to the original tool result.
+Session state and decision logs share the private `os.tmpdir()/od-harness-<uid>`
+directory on Unix. The temporary parent must be owned by the current user or
+have the sticky bit set. If the parent is unsafe, pre-tool policy still runs and
+skips saving the session snapshot and decision log. Set `TMPDIR` to a private
+directory you own to restore writes.
+
+Windows continues to use `os.tmpdir()/od-harness` with the permissions of the
+user's temporary directory. After upgrading on Unix, sessions start with fresh
+state and reports read from the new directory. You can leave the old
+`os.tmpdir()/od-harness` directory in place or delete it if it belongs to you
+and you no longer need its state or logs.
 
 ## Local decision log
 
@@ -82,21 +92,23 @@ first 2,000 characters of each shell command. Shell text may contain credentials
 or inline file contents. Edit payloads and patches are excluded in both modes.
 Set `OD_HARNESS_HOOK_LOG=0` to stop writing and pruning logs.
 
-Logs are stored locally in `decisions-YYYY-MM-DD.jsonl` under
-`os.tmpdir()/od-harness`. The state directory is private and new files are
-created with mode `0600`. Before appending, the hook checks that the daily
-file would stay within 5 MiB and deletes logs older than the latest 14 UTC
-days, including today. Concurrent appends near the limit can exceed it by a
-few records. Logging is best effort and leaves the hook decision unchanged
-if a record cannot be saved.
+Logs are stored locally as `decisions-YYYY-MM-DD.jsonl` in the state directory.
+New files are created with mode `0600`. Before appending, the hook checks that
+the daily file would stay within 5 MiB. When creating the daily file, it also
+tries to delete logs older than the latest 14 UTC days, including today.
+Concurrent appends near the limit can exceed it by a few records. Logging is
+best effort and leaves the hook decision unchanged if a record cannot be saved.
 
 Run `od-harness hooks report [--days N] [--format text|json]` to summarize
-the latest 1 to 14 UTC days, including today. The default is 14 days and text
-output. The report groups records by agent, decision, and rule. The ratios use
-all recorded decisions and the agent's recorded decisions as denominators.
+the latest 1 to 14 UTC days, including today. `N` is a decimal integer. The
+default is 14 days and text output. The report groups records by agent,
+decision, and rule. The ratios use all recorded decisions and the agent's
+recorded decisions as denominators.
 The rule ranking counts denials, requests for approval, and allows with a
 notice. Run the report with `OD_HARNESS_HOOK_LOG=full` to display up to five
-stored shell command samples. Decision counts measure recorded interventions.
+stored shell command samples from denials, approval requests, and allows with a
+notice. Unsafe or unreadable state paths produce one line of guidance on
+stderr and exit code 2. Decision counts measure recorded interventions.
 Estimating a false-positive rate also requires identifying which interventions
 were incorrect.
 

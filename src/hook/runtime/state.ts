@@ -4,9 +4,11 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  realpathSync,
   renameSync,
   unlinkSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -50,13 +52,36 @@ export function repoState(state: SessionState, root: string, projectRoot: string
   });
 }
 
+export class UnsafeTempDirectoryError extends Error {
+  constructor(options?: ErrorOptions) {
+    super("Set TMPDIR to a directory you own or one protected by the sticky bit.", options);
+  }
+}
+
+function checkedTempDirectory(dir: string, uid: number): string {
+  let parent: string;
+  let stat: Stats;
+  try {
+    parent = realpathSync.native(dir);
+    stat = lstatSync(parent);
+  } catch (cause) {
+    throw new UnsafeTempDirectoryError({ cause });
+  }
+  if (!stat.isDirectory() || (stat.uid !== uid && (stat.mode & 0o1000) === 0)) {
+    throw new UnsafeTempDirectoryError();
+  }
+  return parent;
+}
+
 export function stateDirectory(create = true): string {
-  const dir = path.join(tmpdir(), "od-harness");
+  const uid = process.getuid?.();
+  const parent = uid === undefined ? tmpdir() : checkedTempDirectory(tmpdir(), uid);
+  const dir = path.join(parent, uid === undefined ? "od-harness" : `od-harness-${uid}`);
   if (create) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = lstatSync(dir);
   if (
     !stat.isDirectory() ||
-    (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))
+    (uid !== undefined && (stat.uid !== uid || (stat.mode & 0o077) !== 0))
   ) {
     throw new Error("Hook state directory must be owned by the current user and private");
   }

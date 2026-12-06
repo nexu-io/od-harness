@@ -565,9 +565,12 @@ describe("wiring review regressions", () => {
     const owner = spawnSync(process.execPath, ["-e", ""]);
     expect(owner.status).toBe(0);
     const key = createHash("sha256").update("fixture-session").digest("hex");
-    mkdirSync(path.join(tmp, "od-harness"), { mode: 0o700 });
-    writeFileSync(path.join(tmp, "od-harness", `cc-${key}.json.lock`), String(owner.pid));
+    const state = path.join(tmp, process.getuid ? `od-harness-${process.getuid()}` : "od-harness");
+    mkdirSync(state, { mode: 0o700 });
+    const lock = path.join(state, `cc-${key}.json.lock`);
+    writeFileSync(lock, String(owner.pid));
     expect(decision(invoke("cc", "pre-bash", bash("cc", "ls")))).toBe("allow");
+    expect(existsSync(lock)).toBe(false);
   }, 10_000);
 
   it("E15 blocks on large stdout and stderr and keeps the tail", () => {

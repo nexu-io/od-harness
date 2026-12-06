@@ -11,6 +11,7 @@ import {
 import path from "node:path";
 import { RULE_TABLE } from "../rules/data.ts";
 import type { AgentKind, HookOutcome, NormalizedHookInput, PreToolDecision } from "../types.ts";
+import { missing } from "./io.ts";
 import { stateDirectory } from "./state.ts";
 
 export const DECISION_LOG_DAYS = 14;
@@ -22,10 +23,7 @@ export function decisionLogName(now: number, daysAgo = 0): string {
   return `decisions-${day}.jsonl`;
 }
 
-export function openDecisionLog(file: string, append = false): { fd: number; size: number } {
-  const access = append
-    ? constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND
-    : constants.O_RDONLY;
+function openLogFile(file: string, access: number): { fd: number; size: number } {
   const fd = openSync(file, access | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
   try {
     const stat = fstatSync(fd);
@@ -43,6 +41,28 @@ export function openDecisionLog(file: string, append = false): { fd: number; siz
   }
 }
 
+export function openDecisionLog(
+  file: string,
+  append = false,
+): { fd: number; size: number; created: boolean } {
+  if (!append) return { ...openLogFile(file, constants.O_RDONLY), created: false };
+  const access = constants.O_WRONLY | constants.O_APPEND;
+  try {
+    return { ...openLogFile(file, access), created: false };
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
+  try {
+    return {
+      ...openLogFile(file, access | constants.O_CREAT | constants.O_EXCL),
+      created: true,
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return { ...openLogFile(file, access), created: false };
+  }
+}
+
 function pruneLogs(dir: string, now: number): void {
   const oldest = decisionLogName(now, DECISION_LOG_DAYS - 1);
   for (const name of readdirSync(dir)) {
@@ -50,7 +70,7 @@ function pruneLogs(dir: string, now: number): void {
       try {
         unlinkSync(path.join(dir, name));
       } catch {
-        // A failed removal can be retried on the next decision.
+        // fail-open: Try the remaining expired logs.
       }
     }
   }
@@ -95,9 +115,15 @@ export function recordDecision(
   try {
     const now = Date.now();
     const dir = stateDirectory();
-    pruneLogs(dir, now);
-    const { fd, size } = openDecisionLog(path.join(dir, decisionLogName(now)), true);
+    const { fd, size, created } = openDecisionLog(path.join(dir, decisionLogName(now)), true);
     try {
+      if (created) {
+        try {
+          pruneLogs(dir, now);
+        } catch {
+          // fail-open: Log cleanup must not prevent the append.
+        }
+      }
       if (size >= MAX_LOG_BYTES) return;
       const command = input?.command ?? null;
       const paths = input?.editTargets.map((target) => target.path) ?? [];

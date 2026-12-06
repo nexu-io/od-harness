@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,6 +10,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   truncateSync,
   writeFileSync,
 } from "node:fs";
@@ -27,12 +29,14 @@ let root: string;
 let tmp: string;
 let state: string;
 let sandbox: string;
+let nodeArgs: string[];
 
 beforeEach(() => {
   sandbox = realpathSync(mkdtempSync(path.join(tmpdir(), "od-harness-log-")));
   root = path.join(sandbox, "repo");
   tmp = path.join(sandbox, "tmp");
-  state = path.join(tmp, "od-harness");
+  state = path.join(tmp, process.getuid ? `od-harness-${process.getuid()}` : "od-harness");
+  nodeArgs = [];
   mkdirSync(root);
   mkdirSync(tmp);
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
@@ -52,12 +56,16 @@ function env(mode = ""): NodeJS.ProcessEnv {
 
 function invoke(agent: AgentKind, event: "pre-bash" | "pre-edit", payload: unknown, mode = "") {
   const source = `import { runHook } from ${JSON.stringify(entry.href)}; await runHook(...process.argv.slice(1))`;
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", source, agent, event], {
-    cwd: root,
-    env: env(mode),
-    input: typeof payload === "string" ? payload : JSON.stringify(payload),
-    encoding: "utf8",
-  });
+  const result = spawnSync(
+    process.execPath,
+    [...nodeArgs, "--input-type=module", "-e", source, agent, event],
+    {
+      cwd: root,
+      env: env(mode),
+      input: typeof payload === "string" ? payload : JSON.stringify(payload),
+      encoding: "utf8",
+    },
+  );
   expect(result.error).toBeUndefined();
   expect(result.status).toBe(0);
   expect(result.stderr).toBe("");
@@ -89,11 +97,20 @@ function edit(agent: AgentKind) {
 }
 
 function report(args: string[], mode = "") {
-  return spawnSync(process.execPath, [cli, "hooks", "report", ...args], {
+  return spawnSync(process.execPath, [...nodeArgs, cli, "hooks", "report", ...args], {
     cwd: tmp,
     env: env(mode),
     encoding: "utf8",
   });
+}
+
+function expectReportAccessError(): void {
+  const result = report(["--format", "json"]);
+  expect(result.status).toBe(2);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toMatch(
+    /^od-harness hooks report: Cannot read hook decision logs\. Set TMPDIR[^\r\n]+\r?\n$/,
+  );
 }
 
 function sha256(text: string): string {
@@ -209,28 +226,91 @@ describe("pre-tool decision logs", () => {
     ]);
   });
 
-  it("prunes expired log files and stops appending at the daily size limit", () => {
+  it("prunes expired logs only when creating today's file and keeps the daily size limit", () => {
     const payload = bash("codex", "git status");
-    invoke("codex", "pre-bash", payload);
-    const { file, text } = todaysLog();
+    const file = path.join(state, `decisions-${day()}.jsonl`);
     const kept = path.join(state, `decisions-${day(13)}.jsonl`);
     const expired = path.join(state, `decisions-${day(14)}.jsonl`);
     const session = path.join(state, "cc-session.json");
-    for (const item of [kept, expired, session]) writeFileSync(item, text, { mode: 0o600 });
-    truncateSync(file, 5 * 1024 * 1024 - 1);
+    mkdirSync(state, { mode: 0o700 });
+    for (const item of [kept, expired, session]) writeFileSync(item, "{}\n", { mode: 0o600 });
     invoke("codex", "pre-bash", payload);
     expect(existsSync(kept)).toBe(true);
     expect(existsSync(expired)).toBe(false);
     expect(existsSync(session)).toBe(true);
+    expect(rows(readFileSync(file, "utf8"))).toHaveLength(1);
+
+    writeFileSync(expired, "{}\n", { mode: 0o600 });
+    truncateSync(file, 0);
+    invoke("codex", "pre-bash", payload);
+    expect(existsSync(expired)).toBe(true);
+    expect(rows(readFileSync(file, "utf8"))).toHaveLength(1);
+
+    truncateSync(file, 5 * 1024 * 1024 - 1);
+    invoke("codex", "pre-bash", payload);
     expect(statSync(file).size).toBe(5 * 1024 * 1024 - 1);
     truncateSync(file, 5 * 1024 * 1024);
     invoke("codex", "pre-bash", payload);
     expect(statSync(file).size).toBe(5 * 1024 * 1024);
   });
+
+  it.runIf(process.getuid !== undefined && process.getuid() !== 0)(
+    "appends the first record even if the state directory cannot be listed for pruning",
+    () => {
+      mkdirSync(state, { mode: 0o300 });
+      try {
+        expect(() => readdirSync(state)).toThrow(expect.objectContaining({ code: "EACCES" }));
+        invoke("cc", "pre-bash", bash("cc", "git status"));
+      } finally {
+        chmodSync(state, 0o700);
+      }
+      expect(rows(todaysLog().text)).toHaveLength(1);
+    },
+  );
+
+  it.runIf(process.getuid !== undefined)(
+    "keeps pre-tool decisions and skips state writes under a foreign non-sticky TMPDIR",
+    () => {
+      const legacy = path.join(tmp, "od-harness");
+      mkdirSync(legacy, { mode: 0o700 });
+      const payload = { ...bash("cc", "gh pr merge 123"), session_id: "fixture-session" };
+      const expected = invoke("cc", "pre-bash", payload, "0");
+      expect(expected).toContain('"ask"');
+      rmSync(state, { recursive: true });
+
+      const foreignParent = `
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        const lstat = fs.lstatSync;
+        fs.lstatSync = (file, ...args) => {
+          const stat = lstat(file, ...args);
+          if (file === ${JSON.stringify(tmp)}) stat.uid = process.getuid() + 1;
+          return stat;
+        };
+        syncBuiltinESMExports();
+      `;
+      nodeArgs = ["--import", `data:text/javascript,${encodeURIComponent(foreignParent)}`];
+      chmodSync(tmp, 0o777);
+      expect(invoke("cc", "pre-bash", payload)).toBe(expected);
+      expect(existsSync(state)).toBe(false);
+      expectReportAccessError();
+
+      chmodSync(tmp, 0o1777);
+      expect(invoke("cc", "pre-bash", payload)).toBe(expected);
+      expect(readdirSync(state).toSorted()).toEqual([
+        `cc-${sha256(payload.session_id)}.json`,
+        `decisions-${day()}.jsonl`,
+      ]);
+      expect(readdirSync(legacy)).toEqual([]);
+      const result = report(["--format", "json"]);
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ total: 1 });
+    },
+  );
 });
 
 describe("hooks report", () => {
-  it("reports group counts, ratios, ranked reasons and up to five opted-in samples", () => {
+  it("reports group counts, ratios, ranked reasons and samples of interventions in full mode", () => {
     invoke("cc", "pre-bash", bash("cc", "git status"), "full");
     const { file, text } = todaysLog();
     writeFileSync(file, text.repeat(6) + "{\n");
@@ -293,24 +373,81 @@ describe("hooks report", () => {
       ],
       notes: ["Skipped 1 invalid decision log rows."],
     });
-    expect(output.commandSamples).toHaveLength(5);
-    expect(output.commandSamples[0]).toMatchObject({ agent: "cc", command: "git status" });
+    expect(output.commandSamples).toEqual([
+      {
+        agent: "codex",
+        decision: "allow-with-notice",
+        ruleId: "gh-pr-merge",
+        command: "gh pr merge 123",
+      },
+      { agent: "agy", decision: "deny", ruleId: "gh-pr-merge", command: "gh pr merge 123" },
+    ]);
 
     const recent = report(["--days", "1", "--format", "json"]);
     expect(recent.status).toBe(0);
-    expect(JSON.parse(recent.stdout)).toMatchObject({ total: 8, days: 1 });
+    expect(JSON.parse(recent.stdout)).toMatchObject({
+      total: 8,
+      days: 1,
+      summary: "8 recorded decisions over 1 UTC day",
+    });
     expect(JSON.parse(recent.stdout)).not.toHaveProperty("commandSamples");
     const summary = report(["--days", "1"]);
     expect(summary.status).toBe(0);
+    expect(summary.stdout).toMatch(/over 1 UTC day\b/);
     expect(summary.stdout).toContain("6 (75.00% overall, 100.00% of cc)");
     expect(summary.stdout).toContain('gh-pr-merge: 2 ("Merge or approve pull request")');
     expect(summary.stdout).not.toContain("git status");
+  });
+
+  it("limits full-mode command samples to the first five interventions with shell text", () => {
+    mkdirSync(state, { mode: 0o700 });
+    const commands = Array.from({ length: 6 }, (_, index) => `gh pr merge ${index + 1}`);
+    writeFileSync(
+      path.join(state, `decisions-${day()}.jsonl`),
+      commands.map((command) => fileRow("cc", "ask", "gh-pr-merge", command)).join(""),
+      { mode: 0o600 },
+    );
+    const result = report(["--format", "json"], "full");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      total: 6,
+      commandSamples: commands.slice(0, 5).map((command) => ({ command })),
+    });
+  });
+
+  it.runIf(process.getuid !== undefined).each(["directory", "log"])(
+    "prints one actionable error for a linked %s",
+    (kind) => {
+      const target = path.join(sandbox, "target");
+      if (kind === "directory") {
+        mkdirSync(target, { mode: 0o700 });
+        symlinkSync(target, state);
+      } else {
+        mkdirSync(state, { mode: 0o700 });
+        writeFileSync(target, "{}\n", { mode: 0o600 });
+        symlinkSync(target, path.join(state, `decisions-${day()}.jsonl`));
+      }
+      expectReportAccessError();
+    },
+  );
+
+  it.runIf(process.getuid !== undefined)("prints one actionable error for a public log", () => {
+    mkdirSync(state, { mode: 0o700 });
+    const log = path.join(state, `decisions-${day()}.jsonl`);
+    writeFileSync(log, "{}\n");
+    chmodSync(log, 0o644);
+    expectReportAccessError();
   });
 
   it.each([
     ["--days", "0"],
     ["--days", "1.5"],
     ["--days", "15"],
+    ["--days", ""],
+    ["--days", "0x7"],
+    ["--days", "1e1"],
+    ["--days", "+1"],
+    ["--days", "1\n"],
     ["--format", "github"],
   ])("rejects %s %s as a usage error", (flag, value) => {
     const result = report([flag!, value!]);
@@ -320,6 +457,6 @@ describe("hooks report", () => {
   });
 });
 
-function fileRow(agent: AgentKind, decision: string, ruleId: string): string {
-  return `${JSON.stringify({ agent, decision, ruleId, reason: "Bypass git hooks" })}\n`;
+function fileRow(agent: AgentKind, decision: string, ruleId: string, command?: string): string {
+  return `${JSON.stringify({ agent, decision, ruleId, reason: "Bypass git hooks", command })}\n`;
 }

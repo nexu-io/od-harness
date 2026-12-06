@@ -11,7 +11,7 @@ import { type HookIO, readOptional } from "./io.ts";
 import { lintEditedFile } from "./lint.ts";
 import { changedProtected, protectedSnapshot } from "./protected.ts";
 import { canonicalFile, inside, knownWorktree, type Repository } from "./repository.ts";
-import { repoState, updateState, type RepositoryState } from "./state.ts";
+import { repoState, UnsafeTempDirectoryError, updateState, type RepositoryState } from "./state.ts";
 
 const ALLOW: HookOutcome = { decision: "allow" };
 
@@ -32,13 +32,17 @@ export async function beforeShell(
   platform: PlatformKind,
 ): Promise<void> {
   if (!input.sessionId) return;
-  await updateState(io, input.agent, input.sessionId, (state) => {
-    state.pending[pendingKey(input)] = repos.map((repo) => ({
-      root: repo.root,
-      worktree: worktreeFingerprint(io, repo.root),
-      files: protectedSnapshot(io, repo, platform),
-    }));
-  });
+  try {
+    await updateState(io, input.agent, input.sessionId, (state) => {
+      state.pending[pendingKey(input)] = repos.map((repo) => ({
+        root: repo.root,
+        worktree: worktreeFingerprint(io, repo.root),
+        files: protectedSnapshot(io, repo, platform),
+      }));
+    });
+  } catch (error) {
+    if (!(error instanceof UnsafeTempDirectoryError)) throw error;
+  }
 }
 
 function managedBaselineChanges(input: NormalizedHookInput): ReadonlySet<string> {

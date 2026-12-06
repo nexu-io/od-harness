@@ -12,7 +12,7 @@ import { isAgentKind, type AgentKind, type PreToolDecision } from "../hook/types
 import { hookLogMode } from "./child-env.ts";
 import type { DiagnosticReport } from "./diagnostic.ts";
 import { formatOption, outputFormat, print, printReport } from "./gate-output.ts";
-import { UsageError } from "./git.ts";
+import { EnvironmentError, UsageError } from "./git.ts";
 
 export const HOOKS_REPORT_USAGE = "Usage: od-harness hooks report [--days N] [--format text|json]";
 
@@ -71,18 +71,20 @@ function readDay(dir: string, name: string): string {
 }
 
 function* decisionLines(days: number): Generator<string> {
-  let dir: string;
   try {
-    dir = stateDirectory(false);
+    const dir = stateDirectory(false);
+    const now = Date.now();
+    for (let i = 0; i < days; i++) {
+      for (const line of readDay(dir, decisionLogName(now, i)).split("\n")) {
+        if (line !== "") yield line;
+      }
+    }
   } catch (error) {
     if (missing(error)) return;
-    throw error;
-  }
-  const now = Date.now();
-  for (let i = 0; i < days; i++) {
-    for (const line of readDay(dir, decisionLogName(now, i)).split("\n")) {
-      if (line !== "") yield line;
-    }
+    throw new EnvironmentError(
+      "Cannot read hook decision logs. Set TMPDIR (TEMP on Windows) to a directory you own, or ensure the hook state directory and log files are private, owned by you, and free of links.",
+      { cause: error },
+    );
   }
 }
 
@@ -112,9 +114,9 @@ function summarize(days: number, full: boolean) {
       const rule = interventions.get(ruleId) ?? { ruleId, count: 0, exampleReason: reason };
       rule.count++;
       interventions.set(ruleId, rule);
-    }
-    if (full && command !== undefined && commandSamples.length < 5) {
-      commandSamples.push({ agent, decision, ruleId, command });
+      if (full && command !== undefined && commandSamples.length < 5) {
+        commandSamples.push({ agent, decision, ruleId, command });
+      }
     }
   }
   const groups = [...grouped.values()]
@@ -153,12 +155,13 @@ export function runHooksReport(args: string[]): number {
     throw new UsageError("--format accepts text or json");
   }
   const format = outputFormat(values.format);
-  const days = Number(values.days ?? DECISION_LOG_DAYS);
-  if (!Number.isInteger(days) || days < 1 || days > DECISION_LOG_DAYS) {
-    throw new UsageError(`--days must be an integer from 1 to ${DECISION_LOG_DAYS}`);
+  const rawDays = values.days ?? String(DECISION_LOG_DAYS);
+  const days = Number(rawDays);
+  if (!/^[0-9]+$/.test(rawDays) || days < 1 || days > DECISION_LOG_DAYS) {
+    throw new UsageError(`--days must be a decimal integer from 1 to ${DECISION_LOG_DAYS}`);
   }
   const stats = summarize(days, hookLogMode() === "full");
-  const summary = `${stats.total} recorded decisions over ${days} UTC days`;
+  const summary = `${stats.total} recorded decisions over ${days} UTC ${days === 1 ? "day" : "days"}`;
   if (format === "json") {
     const report = { ok: true, diagnostics: [], summary, ...stats } satisfies DiagnosticReport &
       typeof stats;
