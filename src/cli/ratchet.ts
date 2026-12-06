@@ -1,4 +1,4 @@
-// od-harness ratchet --base <ref>: the baselines may only shrink. Compares oxlint-suppressions.json
+// od-harness ratchet --base <ref> compares the baselines oxlint-suppressions.json
 // and .harness/size-baseline.json in the working tree with the same files at the base ref. A
 // baseline that the base does not have may only appear in the adoption change, which adds the
 // harness to package.json. Entries may follow a moved file (`od-harness baseline move`) only when
@@ -7,6 +7,9 @@
 // there is none.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import semver from "semver";
+import { parse as parseYaml } from "yaml";
+import { HARNESS_PACKAGE, record } from "./agent-project.ts";
 import { baselineLines } from "./baseline-lines.ts";
 import type { Diagnostic, GateOutcome } from "./diagnostic.ts";
 import {
@@ -19,13 +22,13 @@ import {
   resolveRef,
   showFile,
 } from "./git.ts";
+import { resolveSpecifier } from "./harness-source.ts";
 import { type RuleChanges, ruleChanges } from "./lint-config.ts";
 import { existsExactly } from "./moves.ts";
 import { SIZE_BASELINE, readSizeBaseline } from "./size.ts";
 import { SUPPRESSIONS, parseSuppressions, totals } from "./suppressions.ts";
 
 const RATCHET_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/ratchet.md";
-const HARNESS_PACKAGE = "@opendesignai/harness";
 /** How an accepted move was recognised, in notes and messages. */
 const RENAMED = "git sees the rename";
 
@@ -89,10 +92,11 @@ function harnessVersion(packageJson: string | null, origin: string): string | nu
 }
 
 /** The nearest pnpm-workspace.yaml from `cwd` up to the repository root, relative to `cwd`. */
-function workspaceFile(cwd: string): string | null {
+function workspaceFile(cwd: string, commit?: string): string | null {
   for (let dir = cwd; ; dir = path.dirname(dir)) {
     const file = path.join(dir, "pnpm-workspace.yaml");
-    if (existsSync(file)) return path.relative(cwd, file).split(path.sep).join("/");
+    const relative = path.relative(cwd, file).split(path.sep).join("/");
+    if (commit ? showFile(cwd, commit, relative) !== null : existsSync(file)) return relative;
     if (existsSync(path.join(dir, ".git")) || path.dirname(dir) === dir) return null;
   }
 }
@@ -112,6 +116,27 @@ function release(spec: string | null, workspace: string | null): string | null {
   const entry = new RegExp(`^\\s*["']?${name}["']?\\s*:\\s*["']?([^"'\\s#]+)`, "gm");
   const versions = [...workspace.matchAll(entry)].map((match) => match[1]);
   return `${spec} (pnpm-workspace.yaml: ${versions.join(", ") || "no entry"})`;
+}
+
+function parsedVersion(spec: string | null, workspace: string | null): semver.SemVer | null {
+  if (!spec?.startsWith("catalog:")) return semver.parse(spec);
+  if (workspace === null) return null;
+  try {
+    const config = record(parseYaml(workspace, { logLevel: "silent" }));
+    const catalog = config?.["catalog"];
+    const catalogs = record(config?.["catalogs"]);
+    const defaultCatalog = catalogs?.["default"];
+    if (catalog !== undefined && defaultCatalog !== undefined) return null;
+    const version = resolveSpecifier(
+      { catalog: catalog ?? defaultCatalog, catalogs },
+      HARNESS_PACKAGE,
+      spec,
+    );
+    return typeof version === "string" ? semver.parse(version) : null;
+  } catch {
+    // fail-open: an unreadable catalog supplies no comparable version.
+    return null;
+  }
 }
 
 export function runRatchet(options: RatchetOptions): GateOutcome & { skipped?: string } {
@@ -140,20 +165,29 @@ export function runRatchet(options: RatchetOptions): GateOutcome & { skipped?: s
     `package.json@${ref}`,
   );
   const harnessAfter = harnessVersion(readWorking(cwd, "package.json"), "package.json");
-  // A new rule ID may enter an existing baseline only together with an owner-reviewed change that
-  // enabled it: an upgrade of the harness (any new rule ID), or a change to the lint config that
-  // turns that rule on (see lint-config.ts; read only when needed).
+  // A changed harness declaration admits any new rule ID. Otherwise the lint config must turn it on.
   const workspace = workspaceFile(cwd);
+  const workingWorkspace = workspace && readWorking(cwd, workspace);
   const releaseBefore = release(harnessBefore, workspace && showFile(cwd, commit, workspace));
-  const releaseAfter = release(harnessAfter, workspace && readWorking(cwd, workspace));
-  const upgrade =
+  const releaseAfter = release(harnessAfter, workingWorkspace);
+  const versionChange =
     releaseBefore === releaseAfter
       ? null
       : `${HARNESS_PACKAGE} ${releaseBefore ?? "(none)"} → ${releaseAfter ?? "(none)"}`;
+  const baseWorkspace = harnessBefore?.startsWith("catalog:") ? workspaceFile(cwd, commit) : null;
+  const versionBefore = parsedVersion(
+    harnessBefore,
+    baseWorkspace && showFile(cwd, commit, baseWorkspace),
+  );
+  const versionAfter = parsedVersion(harnessAfter, workingWorkspace);
+  const upgrade =
+    versionBefore && versionAfter && versionAfter.compare(versionBefore) > 0
+      ? `${HARNESS_PACKAGE} ${versionBefore.raw} → ${versionAfter.raw}`
+      : null;
   const configChanged = showFile(cwd, commit, lintConfig) !== readWorking(cwd, lintConfig);
   let changes: RuleChanges | null = null;
   const admits = (rule: string): { ok: boolean; why: string } | null => {
-    if (upgrade !== null) return { ok: true, why: `${upgrade} in this change` };
+    if (versionChange !== null) return { ok: true, why: `${versionChange} in this change` };
     if (!configChanged) return null;
     changes ??= ruleChanges(cwd, commit, lintConfig);
     return changes.turnsOn(rule)
@@ -311,6 +345,12 @@ export function runRatchet(options: RatchetOptions): GateOutcome & { skipped?: s
         const baseTotal = baseTotals.get(rule) ?? 0;
         if (headTotal <= baseTotal) {
           if (headTotal < baseTotal) notes.push(`${rule}: ${baseTotal} → ${headTotal}`);
+          continue;
+        }
+        if (baseTotal > 0 && upgrade !== null) {
+          notes.push(
+            `${rule}: ${baseTotal} → ${headTotal} (allowed: ${upgrade} in this change, which the owner reviews).`,
+          );
           continue;
         }
         const admitted = baseTotal === 0 ? admits(rule) : null;

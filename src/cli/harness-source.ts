@@ -43,7 +43,7 @@ function exactVersion(value: unknown): string | undefined {
   return prerelease?.split(".").some((identifier) => /^0\d+$/.test(identifier)) ? undefined : value;
 }
 
-function resolveSpecifier(
+export function resolveSpecifier(
   workspace: Record<string, unknown> | undefined,
   name: string,
   value: unknown,

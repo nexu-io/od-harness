@@ -200,6 +200,33 @@ describe("od-harness ratchet: moved files", () => {
     );
   });
 
+  it("rejects growth in a renamed file during a harness upgrade", () => {
+    const base = setup();
+    repo.move("src/game/old.ts", "src/product/old.ts");
+    repo.write(
+      "package.json",
+      JSON.stringify({ devDependencies: { "@opendesignai/harness": "0.2.0" } }),
+    );
+    repo.write(
+      "oxlint-suppressions.json",
+      suppressions({
+        "src/product/old.ts": { "od/no-raw-storage": 5 },
+        "src/keep.ts": { "od/no-raw-storage": 2 },
+      }),
+    );
+
+    const result = runRatchet({ cwd: repo.dir, base });
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics).toMatchObject([
+      {
+        kind: "new-file-suppressions",
+        message: expect.stringMatching(
+          /src\/product\/old\.ts .*moved from src\/game\/old\.ts .*holds more than .* \(od\/no-raw-storage 4 → 5\)/,
+        ),
+      },
+    ]);
+  });
+
   it("still fails when a move brings a rule the old file did not have", () => {
     const base = setup();
     repo.move("src/game/old.ts", "src/product/old.ts");

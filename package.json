@@ -1,6 +1,6 @@
 {
   "name": "@opendesignai/harness",
-  "version": "0.3.0-alpha.0",
+  "version": "0.4.0-alpha.0",
   "description": "OpenDesign harness: od/* lint rules for Oxlint (ESLint plugin format), presets, file size budget, baseline ratchet and incremental duplication and unused-code gates",
   "keywords": [
     "eslint-plugin",
@@ -68,6 +68,7 @@
     "jscpd": "catalog:",
     "knip": "catalog:",
     "oxc-parser": "catalog:",
+    "semver": "catalog:",
     "yaml": "catalog:"
   },
   "devDependencies": {
@@ -75,6 +76,7 @@
     "@eslint-community/eslint-plugin-eslint-comments": "catalog:",
     "@od-harness/ts-eslint-parser": "workspace:*",
     "@types/node": "catalog:",
+    "@types/semver": "catalog:",
     "@typescript-eslint/types": "catalog:",
     "eslint": "catalog:",
     "oxfmt": "catalog:",
