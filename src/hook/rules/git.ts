@@ -4,7 +4,12 @@ import { parseGitArgv } from "../shell/git-argv.ts";
 import { isLongOption } from "../shell/options.ts";
 import type { AnalyzedCommand, ResolvedArg } from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
-import { isGitCKeyAllowed, isProtectedTag } from "./data.ts";
+import {
+  GIT_C_ALLOWLIST,
+  isGitCKeyAllowed,
+  isGitConfigWriteKeyAllowed,
+  isProtectedTag,
+} from "./data.ts";
 import { evaluateGitCheckout, evaluateGitRestore, evaluateGitRmMv } from "./git-paths.ts";
 import { evaluateGitPush } from "./git-push.ts";
 import { evaluateOpaqueKeywordFallback } from "./opaque.ts";
@@ -249,7 +254,7 @@ function evaluateGitConfig(
     return;
   }
 
-  if (!isGitCKeyAllowed(key)) {
+  if (!isGitConfigWriteKeyAllowed(key)) {
     verdicts.push(
       makeVerdict(
         "git-c-disallowed",
@@ -318,7 +323,7 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
         makeVerdict(
           "git-c-disallowed",
           ctx,
-          `Git config override '-c ${pair.key}' is not in the allowlist (color.*, core.pager, advice.*, user.name, user.email).`,
+          `Git config override '-c ${pair.key}' is not in the allowlist (${GIT_C_ALLOWLIST.join(", ")}).`,
         ),
       );
     }

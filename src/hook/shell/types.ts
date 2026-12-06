@@ -167,6 +167,7 @@ export interface AnalyzedWriteTarget {
   readonly cwdUnknown: boolean;
   readonly recursiveRemovalOrMove?: boolean;
   readonly sourceCommand: string;
+  readonly interpreter?: string;
   /** Raw assignments of the dynamic variables in a dynamic target, e.g. `F=$(echo .oxlintrc.json)`. */
   readonly provenance?: string;
   /** Glob pattern of a target with an unquoted glob (`.oxlintrc.jso?`); `target` is then `null`. */
