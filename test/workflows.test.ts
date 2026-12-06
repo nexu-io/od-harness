@@ -126,6 +126,100 @@ describe("gates.yml", () => {
   });
 });
 
+describe("gates.yml checker downloads", () => {
+  const steps = job?.steps ?? [];
+  const source = steps.find((step) => step.name === "Check harness source");
+  const bin = steps.find((step) => step.name === "Check harness bin");
+  const commit = "d0da7a9e31faa92af764f3f7b73ea4dd1518e02f";
+  const tag = "07a5dc011b67c0263c339f0e9576de9ab1138c64";
+  const outerTag = "a".repeat(40);
+  const stubs = `curl() {
+    local output url
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --output) output="$2"; shift ;;
+        https://*) url="$1" ;;
+      esac
+      shift
+    done
+    echo "$url" >> "$DOWNLOADS"
+    case "$url" in
+      "$GITHUB_API_URL/repos/$WORKFLOW_REPOSITORY/git/tags/${outerTag}")
+        echo '{"object":{"type":"tag","sha":"${tag}"}}' > "$output"
+        echo 200 ;;
+      "$GITHUB_API_URL/repos/$WORKFLOW_REPOSITORY/git/tags/${tag}")
+        echo '{"object":{"type":"commit","sha":"${commit}"}}' > "$output"
+        echo 200 ;;
+      "$GITHUB_API_URL/repos/$WORKFLOW_REPOSITORY/git/tags/${commit}")
+        echo 404 ;;
+      "https://raw.githubusercontent.com/$WORKFLOW_REPOSITORY/${commit}/scripts/"*|https://registry.npmjs.org/*)
+        touch "$output" ;;
+      *) echo "HTTP 404 for $url" >&2; return 22 ;;
+    esac
+  }
+  node() {
+    case "$*" in
+      *check-harness-source.ts*) echo '["@opendesignai/harness"]' ;;
+      *check-harness-bin.ts*|*createHash*) ;;
+      *) command node "$@" ;;
+    esac
+  }
+  tar() { :; }
+  `;
+
+  it.each([
+    ["a nested annotated tag", outerTag],
+    ["a commit", commit],
+  ])("downloads both checkers by commit SHA when the workflow SHA is %s", (_kind, sha) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "od-harness-downloads-"));
+    const env = {
+      PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+      RUNNER_TEMP: dir,
+      GITHUB_OUTPUT: path.join(dir, "output"),
+      DOWNLOADS: path.join(dir, "downloads"),
+      GITHUB_API_URL: "https://api.github.com",
+      WORKFLOW_REPOSITORY: "nexu-io/od-harness",
+      WORKFLOW_SHA: sha,
+    };
+    try {
+      const sourceResult = spawnSync("bash", ["-eo", "pipefail", "-c", stubs + source?.run], {
+        cwd: dir,
+        env,
+        encoding: "utf8",
+      });
+      expect(sourceResult.status, sourceResult.stderr).toBe(0);
+
+      const output = readFileSync(env.GITHUB_OUTPUT, "utf8");
+      const outputKey = /steps\.harness-source\.outputs\.([\w-]+)/.exec(
+        bin?.env?.WORKFLOW_SHA ?? "",
+      )?.[1];
+      const binSha = outputKey
+        ? output
+            .split("\n")
+            .find((line) => line.startsWith(`${outputKey}=`))
+            ?.slice(outputKey.length + 1)
+        : sha;
+      const binResult = spawnSync("bash", ["-eo", "pipefail", "-c", stubs + bin?.run], {
+        cwd: dir,
+        env: { ...env, WORKFLOW_SHA: binSha },
+        encoding: "utf8",
+      });
+      expect(binResult.status, binResult.stderr).toBe(0);
+      const downloads = readFileSync(env.DOWNLOADS, "utf8").split("\n");
+      expect(
+        downloads.filter((url) => url.startsWith("https://raw.githubusercontent.com/")),
+      ).toEqual(
+        ["check-harness-source.ts", "check-harness-bin.ts"].map(
+          (script) =>
+            `https://raw.githubusercontent.com/${env.WORKFLOW_REPOSITORY}/${commit}/scripts/${script}`,
+        ),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("gates.yml gate script", () => {
   const script = job?.steps.find((s) => s.name === "Run gates")?.run ?? "";
   const dir = mkdtempSync(path.join(tmpdir(), "od-harness-gates-"));
