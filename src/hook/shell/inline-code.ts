@@ -1,3 +1,5 @@
+import { inlineGroup, tokenizeInlineCode, type InlineToken } from "./inline-tokens.ts";
+
 // Inline interpreter code (`node -e`, `python -c`, here-docs fed to interpreters): does it write
 // files, does it start processes, and which command strings does it pass to them (review I1, I5).
 //
@@ -29,21 +31,6 @@ const WRITE_API_PATTERNS: readonly RegExp[] = [
   // Python modules that create or rewrite the file they open.
   /\b(?:shelve|dbm)\.open\s*\(/,
   /\bsqlite3\.connect\s*\(/,
-];
-
-/** APIs that start a process or a shell. */
-const EXEC_API_PATTERNS: readonly RegExp[] = [
-  /\b(?:system|popen|spawn\w*|exec\w*|fork)\s*\(/,
-  /\b(?:system|exec)\s+['"]/,
-  /\b(?:subprocess|child_process|Open3)\b/,
-  /\bpty\.spawn\b/,
-  /\bcommands\.get/,
-  /\bIO\.popen\b/,
-  /\bDeno\.(?:run|Command)\b/,
-  /\bBun\.(?:spawn\w*|\$)/,
-  /%x[({[]/,
-  /\bqx\s*[({[/]/,
-  /`/,
 ];
 
 /** File-opening calls with a string-literal path: callee, path, and the rest of the arguments. */
@@ -131,36 +118,149 @@ export function inlineCodeWrites(code: string, isProtected?: (path: string) => b
   );
 }
 
-export function inlineCodeExecs(code: string): boolean {
-  return EXEC_API_PATTERNS.some((re) => re.test(code));
+const NODE_WRITES = /^(?:writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream)$/;
+const PATH_METHODS = /^(?:read_bytes|read_text|write_bytes|write_text)$/;
+const IDENTIFIER = /^[A-Za-z_]\w*$/;
+
+function literalPath(arg: readonly InlineToken[] | undefined): string | undefined {
+  const token = arg?.length === 1 ? arg[0] : undefined;
+  if (token?.literal === undefined || /^[`]/.test(token.text) || token.literal.includes("\\")) {
+    return undefined;
+  }
+  return token.literal;
 }
 
-const MAX_LITERALS = 32;
+function pathConstructor(tokens: readonly InlineToken[], index: number): string | undefined {
+  const start =
+    tokens[index]?.text === "pathlib" && tokens[index + 1]?.text === "." ? index + 2 : index;
+  if (tokens[start]?.text !== "Path" || tokens[start + 1]?.text !== "(") return undefined;
+  const group = inlineGroup(tokens, start + 1);
+  return group?.args.length === 1 && group.end === tokens.length - 1
+    ? literalPath(group.args[0])
+    : undefined;
+}
 
-/**
- * Command strings inline code may hand to a shell: every quoted string literal, plus each list
- * of string literals joined with spaces (`subprocess.run(['git', 'push', 'origin', 'main'])`).
- */
-export function extractInlineCommandStrings(code: string): string[] {
-  const literals: string[] = [];
-  const re = /(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
-  for (const m of code.matchAll(re)) {
-    const body = (m[2] ?? "").replace(/\\(.)/g, "$1");
-    if (body.trim() !== "") literals.push(body);
-    if (literals.length >= MAX_LITERALS) break;
+function boundPythonPath(
+  code: string,
+  tokens: readonly InlineToken[],
+  name: string,
+  pathObject: boolean,
+): string | undefined {
+  let path: string | undefined;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token?.text !== name) continue;
+    if (
+      tokens[i + 1]?.text === "=" &&
+      (token.start === 0 || /[\n;]/.test(code[token.start - 1] ?? ""))
+    ) {
+      let end = i + 2;
+      while (end < tokens.length && !/^[;\r\n]+$/.test(tokens[end]?.text ?? "")) end++;
+      const value = tokens.slice(i + 2, end);
+      if (path !== undefined) return undefined;
+      path =
+        pathObject && value.at(-1)?.text === ")" ? pathConstructor(value, 0) : literalPath(value);
+      if (path === undefined) return undefined;
+    } else if (pathObject) {
+      if (tokens[i + 1]?.text !== "." || !PATH_METHODS.test(tokens[i + 2]?.text ?? ""))
+        return undefined;
+    } else if (tokens[i - 2]?.text !== "open" || tokens[i - 1]?.text !== "(") {
+      return undefined;
+    }
   }
-  // `['git', 'push', ...]` and `'git', ['push', ...]` (spawn-style: program, then argument list)
-  const lists =
-    /(?:(['"])((?:\\.|(?!\1)[^\\])*)\1\s*,\s*)?\[\s*((?:(['"])(?:\\.|(?!\4)[^\\])*\4\s*,?\s*)+)\]/g;
-  for (const m of code.matchAll(lists)) {
-    const items = [...(m[3] ?? "").matchAll(/(['"])((?:\\.|(?!\1)[^\\])*)\1/g)].map(
-      (x) => x[2] ?? "",
-    );
-    if (m[2] !== undefined) items.unshift(m[2]);
-    if (items.length > 1) literals.push(items.join(" "));
-    if (literals.length >= MAX_LITERALS * 2) break;
+  return path;
+}
+
+function fileArgument(
+  code: string,
+  tokens: readonly InlineToken[],
+  arg: readonly InlineToken[] | undefined,
+): string | undefined {
+  const direct = literalPath(arg);
+  const name = arg?.length === 1 ? arg[0]?.text : undefined;
+  return (
+    direct ??
+    (name && IDENTIFIER.test(name) ? boundPythonPath(code, tokens, name, false) : undefined)
+  );
+}
+
+export function literalInlineWriteTargets(
+  code: string,
+  interpreter: string,
+  isProtected: (path: string) => boolean,
+): string[] | null {
+  const python = interpreter.startsWith("python");
+  if (!python && interpreter !== "node" && interpreter !== "bun" && interpreter !== "deno")
+    return null;
+  const tokens = tokenizeInlineCode(code, interpreter);
+  const modeled = new Set<number>();
+  const pathReceivers = new Map<number, string>();
+  const targets: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (!token || tokens[i + 1]?.text !== "(") continue;
+    const { text } = token;
+    if (/^(?:eval|exec)$/.test(text)) return null;
+    if (python && text === "Path") {
+      const group = inlineGroup(tokens, i + 1);
+      const path = group?.args.length === 1 ? literalPath(group.args[0]) : undefined;
+      if (group && path !== undefined) pathReceivers.set(group.end, path);
+    }
+    if (python && text === "open") {
+      const group = inlineGroup(tokens, i + 1);
+      if (!group || (tokens[i - 1]?.text === "." && tokens[i - 2]?.text !== "io")) continue;
+      if (group.args.length > 7 || group.args.some((arg) => arg[0]?.text === "opener")) return null;
+      const mode = group.args[1];
+      const writes =
+        mode !== undefined &&
+        !isReadOnlyMode(
+          mode
+            .map((part) => part.text)
+            .join("")
+            .replace(/^mode=/, ""),
+        );
+      const chained =
+        tokens[group.end + 1]?.text === "." &&
+        /^(?:write|writelines)$/.test(tokens[group.end + 2]?.text ?? "");
+      if (!writes && !chained) continue;
+      const path = fileArgument(code, tokens, group.args[0]);
+      if (path === undefined) return null;
+      targets.push(path);
+      modeled.add(i);
+      if (chained) modeled.add(group.end + 2);
+    } else if (python && /^(?:write_text|write_bytes)$/.test(text)) {
+      const receiver = tokens[i - 2]?.text ?? "";
+      const path =
+        pathReceivers.get(i - 2) ??
+        (IDENTIFIER.test(receiver) ? boundPythonPath(code, tokens, receiver, true) : undefined);
+      if (path === undefined) return null;
+      targets.push(path);
+      modeled.add(i);
+    } else if (!python && NODE_WRITES.test(text)) {
+      const group = inlineGroup(tokens, i + 1);
+      const path = literalPath(group?.args[0]);
+      if (path === undefined) return null;
+      targets.push(path);
+      modeled.add(i);
+    }
   }
-  return literals;
+
+  if (targets.length === 0) return null;
+  // Keep the existing fallback when any other file-writing idiom remains in the script.
+  const remaining = tokens.map((token, i) => (modeled.has(i) ? "_" : token.text)).join(" ");
+  const syntax = tokens
+    .map((token, i) => {
+      if (modeled.has(i)) return "_";
+      if (token.literal === undefined || /^[rwaxbt+]+$|^\s*(?:\+?>|\+<)/.test(token.literal))
+        return token.text;
+      return "''";
+    })
+    .join(" ");
+  return WRITE_API_PATTERNS.some((re) => re.test(syntax)) ||
+    opensProtectedForWrite(remaining.replace(/\s+\.\s+/g, "."), isProtected) ||
+    writesNamedFile(code, isProtected)
+    ? null
+    : targets;
 }
 
 const PYTHON_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-W", "-X", "--check-hash-based-pycs"]);

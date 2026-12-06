@@ -8,7 +8,7 @@ import {
   normalizePath,
   resolveRepoRelative,
 } from "../paths.ts";
-import { inlineCodeWrites } from "../shell/inline-code.ts";
+import { inlineCodeWrites, literalInlineWriteTargets } from "../shell/inline-code.ts";
 import type { AnalyzedCommand, AnalyzedWriteTarget, ResolvedArg } from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
 import { makeVerdict } from "./verdict.ts";
@@ -385,12 +385,28 @@ export function evaluateWriteTargets(
 
   for (const wt of targets) {
     if (wt.kind === "inline-code") {
-      // Inline code counts as a write only when it calls a file-writing API (review I5).
       const code = wt.target ?? wt.raw;
+      const protectedMention = (path: string): string | null => {
+        const hit = findProtectedLiteralMention(path, ctx.config);
+        if (hit !== null || wt.cwdUnknown) return hit;
+        const target = ctx.resolvePath?.(path, wt.cwd) ?? path;
+        const { relPath } = resolveRepoRelative(target, wt.cwd, ctx.repoRoot, caseInsensitive);
+        if (relPath === null) return null;
+        return classifyProtectedPath(relPath, ctx.config, {
+          caseInsensitive,
+          touchesManagedBlock: true,
+        }).pattern;
+      };
       const isProtected = (path: string): boolean =>
         findProtectedLiteralMention(path, ctx.config) !== null;
       if (!inlineCodeWrites(code, isProtected)) continue;
-      const hit = findProtectedLiteralMention(code, ctx.config);
+      const paths = wt.interpreter
+        ? literalInlineWriteTargets(code, wt.interpreter, isProtected)
+        : null;
+      const hit =
+        paths === null
+          ? findProtectedLiteralMention(code, ctx.config)
+          : (paths.map(protectedMention).find((path) => path !== null) ?? null);
       if (hit !== null) {
         verdicts.push(
           makeVerdict(

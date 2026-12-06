@@ -13,11 +13,8 @@ import {
   staticOutputOfScript,
   type ShellState,
 } from "./expand-helpers.ts";
-import {
-  extractInlineCommandStrings,
-  inlineCodeExecs,
-  interpreterReadsProgramFromStdin,
-} from "./inline-code.ts";
+import { interpreterReadsProgramFromStdin } from "./inline-code.ts";
+import { extractInlineCommands } from "./inline-exec.ts";
 import { MAX_BRACE_WORDS, braceExpandWord } from "./braces.ts";
 import { type BuiltinContext, updateStateForBuiltin } from "./builtins.ts";
 import { createGlobCollector, hasGlobSyntax } from "./globs.ts";
@@ -454,11 +451,11 @@ export function analyzeShellCommand(
     return fed;
   }
 
-  /** Inline code that starts processes: keyword fallback on the code and its command strings parsed. */
   function walkInlineExecCode(code: string, cmdName: string, state: ShellState): void {
-    if (!inlineCodeExecs(code)) return;
-    opaqueSegments.push({ raw: code, reason: `inline ${cmdName} code starts a process` });
-    for (const s of extractInlineCommandStrings(code)) walkNested(s, state, code);
+    for (const { script, hint } of extractInlineCommands(code, cmdName)) {
+      opaqueSegments.push({ raw: hint, reason: `inline ${cmdName} code starts a process` });
+      if (script) walkNested(script, state, hint);
+    }
   }
 
   function analyzeResolvedInvocation(
@@ -632,7 +629,7 @@ export function analyzeShellCommand(
       }
     }
     for (const wt of cmdWrites) {
-      writeTargets.push(wt);
+      writeTargets.push(wt.kind === "inline-code" ? { ...wt, interpreter: cmdName } : wt);
       if (wt.kind === "inline-code") walkInlineExecCode(wt.target ?? wt.raw, cmdName, state);
     }
 

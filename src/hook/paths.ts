@@ -367,24 +367,42 @@ export function classifyProtectedPath(
 }
 
 const STANDALONE_DOT_GIT_RE = /(?:^|['"`\s\\/])\.git(?:['"`\s\\/]|$)/;
+const FILENAME_CHARACTER = /[\p{L}\p{N}\p{M}_.@+%-]/u;
+
+function hasPathFragment(text: string, fragment: string, prefix = false): boolean {
+  for (let at = text.indexOf(fragment); at !== -1; at = text.indexOf(fragment, at + 1)) {
+    if (FILENAME_CHARACTER.test(text[at - 1] ?? "")) continue;
+    if (
+      prefix ||
+      fragment.endsWith("/") ||
+      !FILENAME_CHARACTER.test(text[at + fragment.length] ?? "")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Detect literal protected file or directory names inside dynamic text or inline code. */
 export function findProtectedLiteralMention(text: string, config?: HookConfig): string | null {
   const lower = text.toLowerCase().replaceAll("\\", "/");
   for (const frag of PROTECTED_LITERAL_FRAGMENTS) {
-    if (lower.includes(frag.toLowerCase())) return frag;
+    if (hasPathFragment(lower, frag.toLowerCase(), frag.endsWith("-") || frag.endsWith(".")))
+      return frag;
   }
   if (STANDALONE_DOT_GIT_RE.test(lower)) return ".git";
-  if (config?.denyFiles) {
-    for (const pat of config.denyFiles) {
-      const clean = pat.replace(/[*?]+/g, "").replace(/\/+$/, "");
-      if (clean.length >= 4 && lower.includes(clean.toLowerCase())) return pat;
-    }
-  }
-  if (config?.gateFiles) {
-    for (const pat of config.gateFiles) {
-      const clean = pat.replace(/[*?]+/g, "").replace(/\/+$/, "");
-      if (clean.length >= 4 && lower.includes(clean.toLowerCase())) return pat;
+  for (const pattern of [...(config?.denyFiles ?? []), ...(config?.gateFiles ?? [])]) {
+    const normalized = pattern
+      .toLowerCase()
+      .replaceAll("\\", "/")
+      .replace(/^(?:\*\*\/|\.\/|\/)+/, "");
+    const fragment = normalized.replace(/[*?]+/g, "").replace(/\/+$/, "");
+    if (fragment && hasPathFragment(lower, fragment)) return pattern;
+    if (normalized === fragment) continue;
+    for (const path of lower.matchAll(/[\p{L}\p{N}\p{M}_.@+%*/?-]+/gu)) {
+      for (const suffix of path[0].split("/").map((_, i, parts) => parts.slice(i).join("/"))) {
+        if (suffix && matchGlob(suffix, normalized, false)) return pattern;
+      }
     }
   }
   return null;
