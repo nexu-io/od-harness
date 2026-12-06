@@ -70,6 +70,24 @@ it("uses a minimum of two slots and one per four CPUs above it", () => {
   }
 });
 
+it.each([undefined, " \t "])(
+  "uses the default slot directory with override %j",
+  async (directory) => {
+    vi.stubEnv(process.platform === "win32" ? "TEMP" : "TMPDIR", dir);
+    vi.stubEnv("OD_HARNESS_SLOT_DIR", directory);
+    await runFile(
+      process.execPath,
+      workerArgs(`const slot = await acquireVerifySlot({ mode: "default" }); slot.release();`),
+      { cwd: dir, env: childEnv({}), timeout: 10_000 },
+    );
+    const name =
+      typeof process.getuid === "function"
+        ? `od-harness-verify-slots-${process.getuid()}`
+        : "od-harness-verify-slots";
+    expect(readdirSync(dir)).toEqual([name]);
+  },
+);
+
 it("reports live occupancy and removes its signal listeners after the final release", async () => {
   const intListeners = process.listenerCount("SIGINT");
   const termListeners = process.listenerCount("SIGTERM");
@@ -90,6 +108,16 @@ it("reports live occupancy and removes its signal listeners after the final rele
   expect(readdirSync(slots)).toEqual([]);
   expect(process.listenerCount("SIGINT")).toBe(intListeners);
   expect(process.listenerCount("SIGTERM")).toBe(termListeners);
+});
+
+it("reports one active slot if the slot directory disappears", async () => {
+  const lease = await acquireVerifySlot({ mode: "default" });
+  try {
+    rmSync(slots, { recursive: true });
+    expect(lease?.activeSlots).toBe(1);
+  } finally {
+    lease?.release();
+  }
 });
 
 it("reclaims a dead owner's slot with a one-slot override", async () => {
@@ -196,6 +224,25 @@ it.each([
     const result = runVerify(repo.dir, ...args);
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, exitCode: 0 });
+  } finally {
+    repo.cleanup();
+  }
+});
+
+it("passes the nested verify bypass to child commands while holding the only slot", () => {
+  vi.stubEnv("OD_HARNESS_VERIFY_SLOTS", "1");
+  const repo = createRepo();
+  try {
+    const run = 'test "$OD_HARNESS_NO_SLOT" = 1 && test -d "$OD_HARNESS_SLOT_DIR/slot-0"';
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({
+        verify: { lint: false, size: false, ratchet: false, extra: [{ id: "slot", run }] },
+      }),
+    );
+    repo.commit();
+    const result = runVerify(repo.dir);
+    expect(result.status, result.stderr || result.stdout).toBe(0);
   } finally {
     repo.cleanup();
   }

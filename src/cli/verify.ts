@@ -352,7 +352,13 @@ export async function runVerify(options: Options): Promise<number> {
   const slot = await acquireVerifySlot(options);
   try {
     const runProcess: VerifyInvoke = (bin, args) =>
-      invoke(cwd, base, bin, args, slot && verifyThrottleEnv(slot.activeSlots));
+      invoke(
+        cwd,
+        base,
+        bin,
+        args,
+        slot && { ...verifyThrottleEnv(slot.activeSlots), OD_HARNESS_NO_SLOT: "1" },
+      );
     return await verifyChecks(options, config, base, start, runProcess);
   } finally {
     slot?.release();

@@ -157,7 +157,11 @@ export async function acquireVerifySlot({
   const env = verifySlotEnv();
   if (env.bypass) return undefined;
 
-  const root = path.resolve(env.directory || path.join(tmpdir(), "od-harness-verify-slots"));
+  const defaultDirectory =
+    typeof process.getuid === "function"
+      ? `od-harness-verify-slots-${process.getuid()}`
+      : "od-harness-verify-slots";
+  const root = path.resolve(env.directory?.trim() || path.join(tmpdir(), defaultDirectory));
   const maxSlots = verifySlotCapacity(availableParallelism(), env.capacity);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const owner = `${randomUUID()}.json`;
@@ -169,7 +173,14 @@ export async function acquireVerifySlot({
         slotIndex,
         maxSlots,
         get activeSlots() {
-          const slots = readdirSync(root, { withFileTypes: true }).filter(
+          let entries;
+          try {
+            entries = readdirSync(root, { withFileTypes: true });
+          } catch (error) {
+            if (errorCode(error) === "ENOENT") return 1;
+            throw error;
+          }
+          const slots = entries.filter(
             (entry) => entry.isDirectory() && /^slot-\d+$/.test(entry.name),
           );
           if (slots.length === 1) return 1;
