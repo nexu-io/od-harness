@@ -40,7 +40,7 @@ Upgrade the exact package pin and lockfile in a reviewed change. Compare the old
 
 ## 5. Release and workflow compatibility
 
-Ship in a **minor** release (the second component in 0.x, next after 0.4.x). The public CLI changes what passes, can newly report growth, and needs history. A patch would hide that adoption cost. A workflow major is unnecessary for a caller that deliberately upgrades its package.
+Ship in a **minor** release (the second component in 0.x, the next minor after 0.5.0-alpha.0). The public CLI changes what passes, can newly report growth, and needs history. A patch would hide that adoption cost. A workflow major is unnecessary for a caller that deliberately upgrades its package.
 
 Keep the reusable workflow's unflagged `od-harness size` invocation. The existing `v1` workflow already exports the exact PR, merge-group or previous push SHA in `HARNESS_BASE_REF`. Older pins ignore it and newer pins consume it. Unconditionally adding `--base` to the workflow would break older CLIs. CI scripts outside the workflow can pass `size --base <ref>` directly. Adoption happens through an explicit package upgrade. A new default-on workflow gate would require a new tag under the [versioning policy](../../README.md#versioning).
 
