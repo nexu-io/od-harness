@@ -3,6 +3,7 @@ import { constants, lstatSync, readFileSync, readlinkSync, realpathSync, statSyn
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { childEnv } from "../../cli/child-env.ts";
+import { windowsStopCommand } from "./windows-command.ts";
 
 export function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
@@ -94,12 +95,18 @@ export class HookIO {
     executable: string,
     args: readonly string[],
   ): Promise<{ status: number; output: string }> {
-    const timeout = this.remaining();
     return new Promise((resolve, reject) => {
-      const child = spawn(executable, args, {
+      const command =
+        process.platform === "win32"
+          ? windowsStopCommand(cwd, executable, args)
+          : { executable, args };
+      const { executable: file, args: argv, ...options } = command;
+      const timeout = this.remaining();
+      const child = spawn(file, argv, {
         cwd,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
+        ...options,
       });
       const capacity = 32 * 1024;
       const collect = (tail: Buffer, chunk: Buffer): Buffer<ArrayBuffer> => {
