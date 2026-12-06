@@ -33,7 +33,7 @@ Rerun the full local review checks once the findings are resolved. Record checks
 
 ### Rule intent
 
-After the full `verify` run (or the equivalent local gates), read the [rule intent reference](.agents/skills/od-pre-pr-review/references/rule-intents.md). Check each intent against added lines in the diff from the PR base, including local edits. Use surrounding code to confirm the file's responsibility, the behavior, and any legitimate exception.
+After the full `verify` run (or the equivalent local gates), read the [rule intent reference](/.agents/skills/od-pre-pr-review/references/rule-intents.md) from the repository root. Check each intent against added lines in the diff from the PR base, including local edits. Use surrounding code to confirm the file's responsibility, the behavior, and any legitimate exception.
 
 For each finding, record the rule, added `path:line`, and one sentence explaining the behavior and why it violates the intent. Omit findings without enough evidence. List the findings as advisory under **Unresolved findings** in the local review summary and PR body. Continue the PR workflow with advisories open. Leave decisions on the findings and any gate configuration changes to human reviewers.
 

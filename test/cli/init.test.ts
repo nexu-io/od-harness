@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { runAgentsDocs } from "../../src/cli/agents/docs.ts";
 import { childEnv } from "../../src/cli/child-env.ts";
 import { runInit } from "../../src/cli/init.ts";
 import { main } from "../../src/cli/main.ts";
@@ -115,7 +116,7 @@ it("installs skill references and checks for edits or omissions without writing"
   expect(read(installedReference)).toBe(original);
   expect(read(`.agents/skills/${skill}`)).toBe(read(skill, source));
   expect(read(`.claude/skills/${skill}`)).toBe(read(skill, source));
-  expect(read(skill, source)).toContain(`](${installedReference})`);
+  expect(runAgentsDocs({ cwd: repo.dir }).findings).toEqual([]);
   expect(existsSync(path.join(repo.dir, `.claude/skills/${reference}`))).toBe(false);
   repo.commit();
   repo.git("config", "core.autocrlf", "true");
@@ -135,6 +136,10 @@ it("installs skill references and checks for edits or omissions without writing"
   expect(main(["init", "--check"], repo.dir)).toBe(1);
   expect(error).toHaveBeenCalledWith(expect.stringContaining(`${installedReference} is missing`));
   expect(existsSync(path.join(repo.dir, installedReference))).toBe(false);
+  expect(runAgentsDocs({ cwd: repo.dir }).findings.map(({ file, kind }) => [file, kind])).toEqual([
+    [`.agents/skills/${skill}`, "link"],
+    [`.claude/skills/${skill}`, "link"],
+  ]);
 });
 
 it("reports disabled Claude Code hooks both when generating and when checking", () => {
@@ -157,7 +162,16 @@ it("retains Claude settings and unrelated attributes while repairing managed ent
     hooks: { PreToolUse: [userGroup], UserPromptSubmit: [{ hooks: [] }] },
     permissions: { allow: ["Read"], deny: ["Bash(user-command *)"] },
   });
-  repo.write(".gitattributes", "*.png binary\r\n");
+  repo.write(
+    ".gitattributes",
+    [
+      "*.png binary",
+      "/.agents/skills/od-*/** linguist-generated=true",
+      "/.claude/skills/od-*/** linguist-generated=true",
+      "*.txt text",
+      "",
+    ].join("\r\n"),
+  );
   expect(runInit(repo.dir, false).ok).toBe(true);
   const clean = read(CLAUDE);
   expect(JSON.parse(clean)).toMatchObject({
@@ -175,8 +189,16 @@ it("retains Claude settings and unrelated attributes while repairing managed ent
       deny: expect.arrayContaining(["Bash(user-command *)", "Edit(/oxlint-suppressions.json)"]),
     },
   });
-  expect(read(".gitattributes")).toMatch(/^\*\.png binary\r\n/);
-  expect(read(".gitattributes").match(/linguist-generated=true/g)).toHaveLength(2);
+  expect(read(".gitattributes")).toBe(
+    [
+      "*.png binary",
+      "*.txt text",
+      "# od-harness: generated skill copies",
+      "/.agents/skills/od-*/** linguist-generated=true -text",
+      "/.claude/skills/od-*/** linguist-generated=true -text",
+      "",
+    ].join("\r\n"),
+  );
   repo.write(CLAUDE, clean.replace('"onFailure": "block"', '"onFailure": "continue"'));
   expect(runInit(repo.dir, true).errors).toContainEqual(expect.stringContaining(CLAUDE));
   expect(runInit(repo.dir, false).notes).toEqual([`Wrote ${CLAUDE}`]);
@@ -218,6 +240,17 @@ it("covers descendants with a CODEOWNERS directory path without a trailing slash
   runInit(repo.dir, false);
   repo.write(".github/CODEOWNERS", "* @global\n/.codex/\n/.codex @codex-owner\n");
   expect(runInit(repo.dir, true).ok).toBe(true);
+});
+
+it("requires a CODEOWNERS entry for bundled references as well as skill files", () => {
+  runInit(repo.dir, false);
+  repo.write(
+    ".github/CODEOWNERS",
+    "* @platform/owners\n/.agents/skills/od-*/**\n/.agents/skills/od-*/SKILL.md @platform/owners\n",
+  );
+  expect(runInit(repo.dir, true).errors).toEqual([
+    ".github/CODEOWNERS has no effective owner for .agents/skills/od-pre-pr-review/references/rule-intents.md.",
+  ]);
 });
 
 it.each([
