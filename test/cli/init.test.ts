@@ -207,6 +207,40 @@ it("retains Claude settings and unrelated attributes while repairing managed ent
   expect(runInit(repo.dir, true).ok).toBe(true);
 });
 
+it("normalizes reordered skill text attributes and preserves custom attributes", () => {
+  const agents = "/.agents/skills/od-*/**";
+  const claude = "/.claude/skills/od-*/**";
+  const custom = [
+    agents + " linguist-generated text eol=lf",
+    claude + " linguist-generated text=auto",
+    claude + " !text",
+    "/.agents/skills/local/** -text linguist-generated",
+  ];
+  repo.write(
+    ".gitattributes",
+    [
+      "# od-harness: generated skill copies",
+      agents + " linguist-generated=true text",
+      agents + " -text linguist-generated=true",
+      claude + " !text !linguist-generated",
+      claude + " text linguist-generated",
+      ...custom,
+      "",
+    ].join("\n"),
+  );
+  expect(runInit(repo.dir, false).ok).toBe(true);
+  expect(read(".gitattributes")).toBe(
+    [
+      ...custom,
+      "# od-harness: generated skill copies",
+      agents + " linguist-generated=true -text",
+      claude + " linguist-generated=true -text",
+      "",
+    ].join("\n"),
+  );
+  expect(runInit(repo.dir, true).ok).toBe(true);
+});
+
 it.each([
   ["gh pr merge 12 --admin", "Bash(gh pr merge * --admin)"],
   ["gh pr merge --admin", "Bash(gh pr merge --admin *)"],

@@ -27,14 +27,13 @@ function gitAttributes(existing: string): string {
   const eol = existing.includes("\r\n") ? "\r\n" : "\n";
   const userLines = existing.split(/\r?\n/).filter((line) => {
     if (line === ATTRIBUTES_MARKER) return false;
-    const [pattern, attribute, textAttribute, extra] = line.trim().split(/\s+/);
+    const [pattern, ...attributes] = line.trim().split(/\s+/);
+    if (!pattern || !SKILL_PATTERNS.includes(pattern)) return true;
     return !(
-      pattern &&
-      SKILL_PATTERNS.includes(pattern) &&
-      attribute &&
-      /^[-!]?linguist-generated(?:=\S+)?$/.test(attribute) &&
-      (textAttribute === undefined || textAttribute === "-text") &&
-      extra === undefined
+      attributes.length <= 2 &&
+      attributes.filter((attribute) => /^[-!]?linguist-generated(?:=\S+)?$/.test(attribute))
+        .length === 1 &&
+      (attributes.length === 1 || attributes.some((attribute) => /^[-!]?text$/.test(attribute)))
     );
   });
   if (userLines.at(-1) === "") userLines.pop();
