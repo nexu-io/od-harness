@@ -438,6 +438,50 @@ describe("post-tool feedback and Stop gate", () => {
     expect(decision(invoke("agy", "stop", stop("agy", true)))).toBe("allow");
   });
 
+  it("keeps an idle Stop blocked until the selected base shares history", () => {
+    dirtyForStop("require('node:fs').writeFileSync('node_modules/checked', '')", "agy");
+    git("update-ref", "-d", "refs/remotes/origin/main");
+    const first = invoke("agy", "stop", stop("agy"));
+    expect(first.output).toMatchObject({
+      decision: "continue",
+      reason: expect.stringContaining("git fetch origin main"),
+    });
+
+    const unrelated = execFileSync("git", ["commit-tree", "HEAD^{tree}", "-m", "other root"], {
+      cwd: root,
+      encoding: "utf8",
+    }).trim();
+    git("update-ref", "refs/remotes/origin/main", unrelated);
+    expect(invoke("agy", "stop", stop("agy", true)).output).toMatchObject({
+      decision: "continue",
+      reason: expect.stringContaining("git fetch --unshallow"),
+    });
+
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    expect(decision(invoke("agy", "stop", stop("agy", true)))).toBe("allow");
+    expect(existsSync(path.join(root, "node_modules/checked"))).toBe(true);
+  });
+
+  it("retries a Stop command that could not verify the change on continuation", () => {
+    dirtyForStop(
+      "process.exit(require('node:fs').existsSync('node_modules/ready') ? 1 : 2)",
+      "agy",
+    );
+    for (const active of [false, true]) {
+      expect(invoke("agy", "stop", stop("agy", active)).output).toMatchObject({
+        decision: "continue",
+        reason: expect.stringContaining("exit 2"),
+      });
+    }
+    // Repair the check environment without changing the worktree fingerprint.
+    write("node_modules/ready", "");
+    expect(invoke("agy", "stop", stop("agy", true)).output).toMatchObject({
+      decision: "continue",
+      reason: expect.stringContaining("check failed"),
+    });
+    expect(decision(invoke("agy", "stop", stop("agy", true)))).toBe("allow");
+  });
+
   it("checks a committed change and caches a failing fingerprint before enforcing the retry cap", () => {
     hooks({
       stopCommand: [process.execPath, "-e", "console.error('fix the gate'); process.exit(1)"],

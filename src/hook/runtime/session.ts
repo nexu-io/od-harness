@@ -220,6 +220,21 @@ ${detail}`;
   return { fingerprint, status, notice };
 }
 
+async function checkChangesForStop(
+  io: HookIO,
+  repo: Repository,
+  command: readonly [string, ...string[]],
+  cached: RepositoryState["checked"],
+) {
+  const base = (hookEnv().stopBase?.trim() || undefined) ?? repo.config.base ?? "origin/main";
+  const fingerprint = changesFingerprint(io, repo.root, base);
+  const needsCheck =
+    fingerprint !== null && (cached?.fingerprint !== fingerprint || cached.status === 2);
+  const checked = needsCheck ? await runStopCheck(io, repo.root, command, fingerprint) : undefined;
+  const stillCurrent = !checked || changesFingerprint(io, repo.root, base) === fingerprint;
+  return { fingerprint, checked, stillCurrent };
+}
+
 export async function stop(
   io: HookIO,
   input: NormalizedHookInput,
@@ -300,22 +315,20 @@ export async function stop(
       if (protection?.decision === "block") return protection;
       if (protection?.decision === "allow-with-notice") messages.push(protection.notice);
     }
-    if (input.stopHookActive) {
-      if (original.checked?.status === 1) messages.push(original.checked.notice);
-      continue;
-    }
     const command = repo.config.stopCommand;
     if (!original.dirty || !command) continue;
 
-    const base = hookEnv().stopBase ?? repo.config.base ?? "origin/main";
-    const fingerprint = changesFingerprint(io, repo.root, base);
-    const cached = original.checked;
-    const needsCheck =
-      fingerprint !== null && (cached?.fingerprint !== fingerprint || cached.status === 2);
-    const checked = needsCheck
-      ? await runStopCheck(io, repo.root, command, fingerprint)
-      : undefined;
-    const stillCurrent = !checked || changesFingerprint(io, repo.root, base) === fingerprint;
+    let comparison;
+    try {
+      comparison = await checkChangesForStop(io, repo, command, original.checked);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return {
+        decision: "block",
+        reason: `The od-harness Stop check could not complete.\n${detail}`,
+      };
+    }
+    const { fingerprint, checked, stillCurrent } = comparison;
     const result = await updateState(io, input.agent, session, (state): HookOutcome => {
       const entry = state.repositories[repo.root];
       const progress = state.stopProgress[project.root];
@@ -337,7 +350,8 @@ export async function stop(
         if (stillCurrent) entry.dirty = false;
         return ALLOW;
       }
-      if (checked.status === 1 && progress && progress.blocks < 2) {
+      if (checked.status === 2) return { decision: "block", reason: checked.notice };
+      if (progress && progress.blocks < 2) {
         progress.blocks++;
         return { decision: "block", reason: checked.notice };
       }
