@@ -546,6 +546,120 @@ describe("post-tool feedback and Stop gate", () => {
     },
   );
 
+  it("does not write a worktree receipt when verify runs from a subdirectory", () => {
+    verifyForStop(["--quick"]);
+    write("src/.harness/config.json", '{"verify":{"lint":false,"size":false,"ratchet":false}}');
+    const verify = verifyIn(path.join(root, "src"), "--quick", "--skip=lint-scope", "--json");
+    expect(verify.status, verify.stderr).toBe(0);
+    expect(existsSync(receiptPath())).toBe(false);
+  });
+
+  it("isolates verify receipts in a linked worktree and reuses its receipt in Claude Code Stop", () => {
+    verifyForStop(["--quick"]);
+    git("add", ".harness/config.json");
+    git("commit", "-qm", "verify config");
+    const linked = path.join(sandbox, "linked");
+    git("worktree", "add", "-qb", "linked", linked);
+    mkdirSync(path.join(linked, "node_modules"));
+    symlinkSync(
+      path.join(root, "node_modules/oxlint"),
+      path.join(linked, "node_modules/oxlint"),
+      "junction",
+    );
+    writeFileSync(path.join(linked, "src/example.ts"), "export const version = 2;\n");
+
+    const verify = verifyIn(linked, "--quick");
+    expect(verify.status, verify.stderr).toBe(0);
+    const linkedReceipt = readFileSync(receiptPath(linked), "utf8");
+    expect(existsSync(receiptPath())).toBe(false);
+    const mainStop = invoke("cc", "stop", stop("cc"));
+    expect(mainStop).toEqual({ status: 0, stderr: "", output: {} });
+    expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe("checked\n");
+    expect(JSON.parse(readFileSync(receiptPath(), "utf8")).fingerprint).toBe(
+      JSON.parse(linkedReceipt).fingerprint,
+    );
+
+    invoke("cc", "post-tool", { ...edit("cc"), cwd: linked });
+    const linkedStop = invoke("cc", "stop", stop("cc"));
+    expect(linkedStop).toEqual({
+      status: 0,
+      stderr: "",
+      output: { systemMessage: "Reused the od-harness verify receipt for this worktree." },
+    });
+    expect(readFileSync(path.join(linked, "node_modules/checks"), "utf8")).toBe("checked\n");
+    expect(readFileSync(receiptPath(linked), "utf8")).toBe(linkedReceipt);
+  });
+
+  it("clears the unverified marker and restores the block budget after reusing a receipt", () => {
+    verifyForStop(["--quick"]);
+    git("update-ref", "-d", "refs/remotes/origin/main");
+    for (const active of [false, true]) {
+      expect(decision(invoke("cc", "stop", stop("cc", active)))).toBe("block");
+    }
+    expect(invoke("cc", "stop", stop("cc", true)).output["systemMessage"]).toContain(
+      "NOT VERIFIED:",
+    );
+
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    const verify = standaloneVerify("--quick");
+    expect(verify.status, verify.stderr).toBe(0);
+    expect(verify.stderr).toContain("NOT VERIFIED:");
+    expect(invoke("cc", "stop", stop("cc", true)).output["systemMessage"]).toBe(
+      "Reused the od-harness verify receipt for this worktree.",
+    );
+    expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe("checked\n");
+    expect(standaloneVerify("--quick").stderr).toBe("");
+
+    git("update-ref", "-d", "refs/remotes/origin/main");
+    write("src/example.ts", "export const version = 3;\n");
+    invoke("cc", "post-tool", edit("cc"));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(decision(invoke("cc", "stop", stop("cc", true)))).toBe("block");
+    }
+    expect(invoke("cc", "stop", stop("cc", true)).output["systemMessage"]).toContain(
+      "NOT VERIFIED:",
+    );
+  });
+
+  it.each([
+    {
+      agent: "agy",
+      stderr: "Reused the od-harness verify receipt for this worktree.\n",
+      output: {},
+    },
+    {
+      agent: "codex",
+      stderr: "",
+      output: { systemMessage: "Reused the od-harness verify receipt for this worktree." },
+    },
+  ] as const)("renders the receipt reuse notice for $agent", ({ agent, stderr, output }) => {
+    verifyForStop(["--quick"]);
+    invoke(agent, "post-tool", edit(agent));
+    const verify = standaloneVerify("--quick");
+    expect(verify.status, verify.stderr).toBe(0);
+    expect(invoke(agent, "stop", stop(agent))).toEqual({ status: 0, stderr, output });
+    expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe("checked\n");
+  });
+
+  it("reuses a receipt written by the pnpm verify package script", () => {
+    const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+    write(
+      "package.json",
+      JSON.stringify({ ...manifest, scripts: { verify: "od-harness verify --quick" } }),
+    );
+    verifyForStop([], undefined, ["pnpm"]);
+    const verify = spawnSync("pnpm", ["run", "verify"], {
+      ...invocation("cc", "stop").options,
+      shell: process.platform === "win32",
+      encoding: "utf8",
+    });
+    expect(verify.status, verify.stderr).toBe(0);
+    expect(invoke("cc", "stop", stop("cc")).output["systemMessage"]).toBe(
+      "Reused the od-harness verify receipt for this worktree.",
+    );
+    expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe("checked\n");
+  });
+
   it.each([
     { mode: "quick", args: ["--quick", "--skip", "lint-scope"], skipped: ["lint-scope"] },
     { mode: "default", args: ["--no-slot"], skipped: [] },
@@ -965,15 +1079,19 @@ function verifyForStop(
 }
 
 function standaloneVerify(...args: string[]) {
+  return verifyIn(root, ...args);
+}
+
+function verifyIn(cwd: string, ...args: string[]) {
   return spawnSync(process.execPath, [fileURLToPath(cliEntry), "verify", ...args], {
-    ...invocation("cc", "stop").options,
+    ...invocation("cc", "stop", cwd).options,
     encoding: "utf8",
   });
 }
 
-function receiptPath(): string {
+function receiptPath(worktree = root): string {
   const uid = process.getuid?.();
-  const key = createHash("sha256").update(realpathSync.native(root)).digest("hex");
+  const key = createHash("sha256").update(realpathSync.native(worktree)).digest("hex");
   return path.join(
     tmp,
     uid === undefined ? "od-harness" : `od-harness-${uid}`,
