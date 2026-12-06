@@ -276,7 +276,7 @@ export function evaluatePackageManagerCommand(
     return;
   }
 
-  // Row 14: forwarded `--suppress*` or `size --init` via `npm run` / `pnpm run` / `yarn run`
+  // Row 14: forwarded `--suppress*` via `npm run` / `pnpm run` / `yarn run`
   if (command === "run" || command === "run-script") {
     const hasSuppress = args.some((a) => a.value !== null && a.value.startsWith("--suppress"));
     if (hasSuppress) {
@@ -285,17 +285,6 @@ export function evaluatePackageManagerCommand(
           "write-baseline",
           ctx,
           "Passing '--suppress*' through a package script writes lint baselines and is denied.",
-        ),
-      );
-    }
-    const hasSizeInit =
-      args.some((a) => a.value === "size") && args.some((a) => a.value === "--init");
-    if (hasSizeInit) {
-      verdicts.push(
-        makeVerdict(
-          "write-baseline",
-          ctx,
-          "Running `od-harness size --init` through a package script is denied.",
         ),
       );
     }

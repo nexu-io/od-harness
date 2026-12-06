@@ -12,34 +12,25 @@ Files are those git tracks plus untracked files that are not ignored. Only regul
 - **Which files count as tests**: only the name decides. A file matching `*.test.*` or `*.spec.*`, or inside a `__tests__/` directory, gets 1,500 lines. Helpers in `test/` or `tests/` directories (`test/helpers.ts`, `tests/setup.ts`) are not test files by this rule and get 800 lines like other source.
 - **Which files are not counted**: every other extension. Stylesheets other than `.css` (`.scss`, `.less`), single-file components (`.vue`, `.svelte`), and `.json`, `.md`, `.html` and similar files have no budget. Generated or vendored sources with a counted extension can be excluded (see below).
 
-## Baseline
-
-Files that were already over budget when the repository adopted od-harness are frozen in `.harness/size-baseline.json` at their line count:
-
-```json
-{ "files": { "studio/src/motion/game/GameStudio.tsx": 1603 } }
-```
-
-`od-harness size` fails when:
-
-- a file that is not in the baseline is over budget;
-- a frozen file grew;
-- a frozen file shrank, is back within budget, or was deleted, and the baseline was not tightened.
-
-## Commands
+## Comparison commit
 
 ```sh
-od-harness size             # check (CI)
-od-harness size --update    # tighten the baseline after files shrank; never raises or adds entries
-od-harness size --init      # adoption only: create the baseline from the current oversized files
+od-harness size                         # local branch point
+od-harness size --merge-base origin/main
+od-harness size --base "$HARNESS_BASE_REF"  # exact CI commit
 ```
 
-## How to fix a failure
+A new or previously in-budget file must fit its ordinary budget. A file already over budget may stay the same size or shrink. For example, if the base has a 910-line source file, 910 passes and 911 fails. Once a reduction to 850 lands on the base branch, the next change has an 850-line ceiling. Move code into smaller modules to fix a failure.
 
-- **New file over budget**: split it into smaller modules by responsibility. New files cannot be added to the baseline.
-- **Frozen file grew**: move the code you added, or more, into a new or existing module.
-- **Baseline not tightened**: run `od-harness size --update` and commit `.harness/size-baseline.json`.
-- **Frozen file moved or renamed**: run [`od-harness baseline move <old path> <new path>`](baseline-move.md) instead of `--update`, so the frozen size moves with the file; the file is then judged by the entry under its new path.
+With no flag, size uses the exact commit in `HARNESS_BASE_REF` when supplied by the workflow. Otherwise a local run uses the merge base with `OD_HARNESS_BASE`, `verify.base` in `.harness/config.json`, or `origin/main`, in that order. An explicit flag takes precedence. CI needs a comparison commit. A missing ref, insufficient shared history, or the workflow's literal `HEAD` placeholder for a missing event base exits 2. Fetch the integration branch and enough history (in Actions use `fetch-depth: 0`). For a manual or first-push run, select and fetch the intended comparison commit and pass its SHA.
+
+## Moves and splits
+
+Stage both paths with `git mv` or `git add -A -- <old> <new>`. Size follows the one-to-one rename that `git diff -M30% -l0 <base>` reports within the working directory when the old path is gone. The old file must itself have exceeded the budget for its original path. A 900-line test renamed to ordinary source must therefore fit 800 lines. A 900-line source renamed into a test keeps its 900-line ceiling for that move. Copies, untracked destinations and other pieces of a split get their ordinary budgets. If a heavily edited move misses the threshold, split it to budget or land the recognizable rename in a separate change first.
+
+## Upgrading from the JSON baseline
+
+The base commit supplies every allowance, including on first adoption. The CLI ignores `.harness/size-baseline.json`. The deprecated `--init` and `--update` flags run the same read-only check and report their deprecation. Remove them from scripts. Keep the legacy file while older pins need it and let its owner decide when to delete it. `baseline move` and `ratchet` manage lint suppressions. [Decision and migration](decisions/0006-base-derived-size.md)
 
 ## Exclusions
 
@@ -51,4 +42,4 @@ Generated or vendored sources can be excluded in `.harness/config.json` (owner r
 
 Patterns are repo-relative: `dir/` matches a directory, globs support `**`, `*` and `?`. A file that is not valid JSON fails with exit code 2 and the parse error.
 
-Exit code 0 means the check passed and 1 means it failed. Exit code 2 means a usage or environment error. Usage errors print the diagnostic and help text. Environment errors print one line, for example when the command runs outside a git work tree or `.harness/size-baseline.json` or `.harness/config.json` is malformed.
+Exit codes are 0 for a pass, 1 for size violations and 2 for usage or environment errors, including an unreadable base or malformed configuration.

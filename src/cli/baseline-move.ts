@@ -1,15 +1,8 @@
-// od-harness baseline move <from> <to>: after files were moved and the move was staged (git mv),
-// move their baseline entries to the new paths. Every new file must be a rename git sees of its
-// old one, as `ratchet` requires (`git diff -M30% -l0`); every baseline kind keeps its totals.
-// Nothing is recorded besides the baselines: `ratchet` follows the renames git sees, nothing else.
-//
-// A baseline kind is one LoadedBaseline below. Adding one (for example stylelint counts) means
-// adding a loader to BASELINES; the command and the totals check stay the same.
+// Move lint suppression entries only when Git recognizes the rename against the base.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { MOVE_SIMILARITY, UsageError, movesSince, resolveRef } from "./git.ts";
 import { type Move, existsExactly, movedPath, normalizeRepoPath } from "./moves.ts";
-import { SIZE_BASELINE, formatSizeBaseline, readSizeBaseline } from "./size.ts";
 import {
   SUPPRESSIONS,
   type Suppressions,
@@ -38,73 +31,6 @@ export interface BaselineMoveResult {
   notes: string[];
 }
 
-interface LoadedBaseline {
-  /** The baseline file, relative to the working directory. */
-  file: string;
-  /** The file paths it has entries for. */
-  keys: string[];
-  /** What the entry for `key` holds, for messages. */
-  describe(key: string): string;
-  /** Totals a move must leave unchanged. */
-  totals(): Map<string, number>;
-  /** The baseline with `renamed` keys (old → new) moved: its new text and totals. */
-  rewrite(renamed: Map<string, string>): { text: string; totals: Map<string, number> };
-}
-
-function renameKeys<T>(
-  entries: Record<string, T>,
-  renamed: Map<string, string>,
-): Record<string, T> {
-  return Object.fromEntries(
-    Object.entries(entries).map(([key, v]) => [renamed.get(key) ?? key, v]),
-  );
-}
-
-function loadSuppressions(cwd: string, file: string): LoadedBaseline | null {
-  const abs = path.join(cwd, file);
-  if (!existsSync(abs)) return null;
-  const data = parseSuppressions(readFileSync(abs, "utf8"), file);
-  return {
-    file,
-    keys: Object.keys(data),
-    describe: (key) =>
-      Object.entries(data[key] ?? {})
-        .map(([rule, { count }]) => `${rule} ${count}`)
-        .join(", "),
-    totals: () => totals(data),
-    rewrite(renamed) {
-      const next: Suppressions = renameKeys(data, renamed);
-      return { text: formatSuppressions(next), totals: totals(next) };
-    },
-  };
-}
-
-/** The size baseline's one total: the lines of every frozen file. */
-function lineTotal(files: Record<string, number>): Map<string, number> {
-  return new Map([["lines", Object.values(files).reduce((sum, n) => sum + n, 0)]]);
-}
-
-function loadSizeBaseline(cwd: string): LoadedBaseline | null {
-  const abs = path.join(cwd, SIZE_BASELINE);
-  if (!existsSync(abs)) return null;
-  const data = readSizeBaseline(readFileSync(abs, "utf8"), SIZE_BASELINE);
-  return {
-    file: SIZE_BASELINE,
-    keys: Object.keys(data.files),
-    describe: (key) => `${data.files[key] ?? 0} lines`,
-    totals: () => lineTotal(data.files),
-    rewrite(renamed) {
-      const files = renameKeys(data.files, renamed);
-      return { text: formatSizeBaseline({ files }), totals: lineTotal(files) };
-    },
-  };
-}
-
-const BASELINES: ((cwd: string, suppressions: string) => LoadedBaseline | null)[] = [
-  (cwd, suppressions) => loadSuppressions(cwd, suppressions),
-  (cwd) => loadSizeBaseline(cwd),
-];
-
 function sameTotals(a: Map<string, number>, b: Map<string, number>): boolean {
   return a.size === b.size && [...a].every(([key, value]) => b.get(key) === value);
 }
@@ -124,29 +50,23 @@ export function runBaselineMove(options: BaselineMoveOptions): BaselineMoveResul
     throw new UsageError("<to> may not be inside <from>, nor <from> inside <to>");
   }
   const suppressions = options.suppressions ?? SUPPRESSIONS;
-  const baselines = BASELINES.map((load) => load(cwd, suppressions)).filter((b) => b !== null);
-  if (baselines.length === 0) {
+  const abs = path.join(cwd, suppressions);
+  if (!existsSync(abs))
     throw new UsageError(
-      `no baseline here: neither ${suppressions} nor ${SIZE_BASELINE} exists. Run od-harness from the directory that holds them (the repository root).`,
+      `no baseline here: ${suppressions} is absent. Size follows Git renames automatically.`,
     );
+  const data = parseSuppressions(readFileSync(abs, "utf8"), suppressions);
+  const renamed = new Map<string, string>();
+  for (const key of Object.keys(data)) {
+    const to = movedPath(move, key);
+    if (to !== null) renamed.set(key, to);
   }
-
-  const exists = (file: string): boolean => existsExactly(cwd, file);
-  const plans = baselines.map((baseline) => {
-    const renamed = new Map<string, string>();
-    for (const key of baseline.keys) {
-      const to = movedPath(move, key);
-      if (to !== null) renamed.set(key, to);
-    }
-    return { baseline, renamed };
-  });
-  const files = baselines.map((b) => b.file).join(" and ");
-  if (plans.every((plan) => plan.renamed.size === 0)) {
+  if (renamed.size === 0) {
     return {
       ok: false,
       notes: [],
       errors: [
-        `${files} ${baselines.length > 1 ? "have" : "has"} no entry under ${move.from}, so there is nothing to move. Check <from>: it is the old path, relative to the repository root, exactly as the baseline keys spell it. See ${MOVE_DOCS}`,
+        `${suppressions} has no entry under ${move.from}, so there is nothing to move. Check <from>: it is the old path, relative to the repository root, exactly as the baseline keys spell it. See ${MOVE_DOCS}`,
       ],
     };
   }
@@ -157,13 +77,13 @@ export function runBaselineMove(options: BaselineMoveOptions): BaselineMoveResul
   const missing = new Set<string>();
   const taken: string[] = [];
   const pairs = new Map<string, string>();
-  for (const { baseline, renamed } of plans) {
-    for (const [from, to] of renamed) {
-      if (exists(from)) stillThere.add(from);
-      if (!exists(to)) missing.add(to);
-      if (baseline.keys.includes(to) && !renamed.has(to)) taken.push(`${baseline.file}: ${to}`);
-      if (!exists(from) && exists(to)) pairs.set(from, to);
-    }
+  for (const [from, to] of renamed) {
+    const oldExists = existsExactly(cwd, from);
+    const newExists = existsExactly(cwd, to);
+    if (oldExists) stillThere.add(from);
+    if (!newExists) missing.add(to);
+    if (Object.hasOwn(data, to) && !renamed.has(to)) taken.push(`${suppressions}: ${to}`);
+    if (!oldExists && newExists) pairs.set(from, to);
   }
   // The renames `ratchet` follows: git pairs each new file with its old one over the whole change.
   // An unrelated file, or a file git pairs with another old file, is not this move.
@@ -192,28 +112,28 @@ export function runBaselineMove(options: BaselineMoveOptions): BaselineMoveResul
   }
   if (unrelated.length > 0) {
     errors.push(
-      `git does not see ${unrelated.length === 1 ? "this new file as a rename of its old one" : "these new files as renames of their old ones"} (\`git diff -M${MOVE_SIMILARITY}% -l0 ${base}\`, at least ${MOVE_SIMILARITY}% similarity): ${list(unrelated)}. Entries only move with files that were moved, and \`ratchet\` accepts them only under the same condition. Fix: stage the move (\`git mv <old> <new>\`, or \`git add\` both paths) and run this command before committing it; for a move committed already, pass \`--base <the commit before it>\`. A new file whose content does not correspond to the old one is not a move: the old debt is gone with the old file, so prune its entries (\`oxlint --prune-suppressions\`, \`od-harness size --update\`) and fix the violations in the new file, or split it.`,
+      `git does not see ${unrelated.length === 1 ? "this new file as a rename of its old one" : "these new files as renames of their old ones"} (\`git diff -M${MOVE_SIMILARITY}% -l0 ${base}\`, at least ${MOVE_SIMILARITY}% similarity): ${list(unrelated)}. Entries only move with files that were moved, and \`ratchet\` accepts them only under the same condition. Fix: stage the move (\`git mv <old> <new>\`, or \`git add\` both paths) and run this command before committing it; for a move committed already, pass \`--base <the commit before it>\`. A new file whose content does not correspond to the old one is not a move: the old debt is gone with the old file, so prune its entries (\`oxlint --prune-suppressions\`) and fix the violations in the new file, or split it.`,
     );
   }
   if (errors.length > 0) return { ok: false, errors: [...errors, `See ${MOVE_DOCS}`], notes: [] };
 
-  const notes: string[] = [];
-  const writes: [string, string][] = [];
-  for (const { baseline, renamed } of plans) {
-    if (renamed.size === 0) continue;
-    const { text, totals: after } = baseline.rewrite(renamed);
-    if (!sameTotals(baseline.totals(), after)) {
-      throw new Error(`${baseline.file}: totals changed while moving entries (bug in od-harness)`);
-    }
-    writes.push([baseline.file, text]);
-    const moved = [...renamed].map(([from, to]) => `${from} → ${to} (${baseline.describe(from)})`);
-    notes.push(
-      `${baseline.file}: moved ${renamed.size} ${renamed.size === 1 ? "entry" : "entries"}, totals unchanged: ${list(moved)}`,
-    );
-  }
-  for (const [file, text] of writes) writeFileSync(path.join(cwd, file), text);
-  notes.push(
-    `commit the baselines with the moved files, in one change; \`od-harness ratchet\` accepts the moved entries while git sees the renames against the PR base (\`git diff -M${MOVE_SIMILARITY}% -l0 <base>\`).`,
+  const next: Suppressions = Object.fromEntries(
+    Object.entries(data).map(([key, rules]) => [renamed.get(key) ?? key, rules]),
   );
-  return { ok: true, errors: [], notes };
+  if (!sameTotals(totals(data), totals(next))) {
+    throw new Error(`${suppressions}: totals changed while moving entries (bug in od-harness)`);
+  }
+  const moved = [...renamed].map(([from, to]) => {
+    const rules = Object.entries(data[from] ?? {}).map(([rule, { count }]) => `${rule} ${count}`);
+    return `${from} → ${to} (${rules.join(", ")})`;
+  });
+  writeFileSync(abs, formatSuppressions(next));
+  return {
+    ok: true,
+    errors: [],
+    notes: [
+      `${suppressions}: moved ${renamed.size} ${renamed.size === 1 ? "entry" : "entries"}, totals unchanged: ${list(moved)}`,
+      `Commit ${suppressions} with the moved files. Ratchet verifies the renames against the PR base.`,
+    ],
+  };
 }

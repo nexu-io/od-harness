@@ -67,7 +67,7 @@ it("matches agents sync's original text for drift, updates and a clean check", (
       "  CLAUDE.md: Expected the generated @AGENTS.md stub. Run od-harness agents sync.\n",
     true,
   );
-  const ok = "od-harness agents sync: OK (1492 B managed block)\n";
+  const ok = "od-harness agents sync: OK (1484 B managed block)\n";
   expectOutput(
     ["agents", "sync"],
     0,

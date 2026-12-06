@@ -20,7 +20,6 @@ const suppressions = (entries: Record<string, Record<string, number>>): string =
       ]),
     ),
   );
-const sizeBaseline = (files: Record<string, number>): string => JSON.stringify({ files });
 /** `count` lines that share nothing with the old modules. */
 const unrelated = (count: number): string =>
   Array.from({ length: count }, (_, i) => `export const other${i} = "y${i}";`).join("\n") + "\n";
@@ -47,7 +46,6 @@ function setup(): string {
       "src/keep.ts": { "od/no-raw-storage": 2 },
     }),
   );
-  repo.write(".harness/size-baseline.json", sizeBaseline({ "src/game/big.ts": 900 }));
   return repo.commit("base");
 }
 
@@ -59,7 +57,7 @@ const moduleSource = (name: string): string =>
   ).join("\n") + "\n";
 
 describe("od-harness ratchet: moved files", () => {
-  it("accepts entries that follow a rename git sees, in both baselines", () => {
+  it("accepts entries that follow a rename git sees", () => {
     const base = setup();
     repo.move("src/game", "src/product");
     repo.write(
@@ -69,15 +67,11 @@ describe("od-harness ratchet: moved files", () => {
         "src/keep.ts": { "od/no-raw-storage": 2 },
       }),
     );
-    repo.write(".harness/size-baseline.json", sizeBaseline({ "src/product/big.ts": 900 }));
     repo.commit("move");
     const result = runRatchet({ cwd: repo.dir, base });
     expect(result).toMatchObject({ ok: true, errors: [] });
     expect(result.notes).toContain(
       "src/product/old.ts: baseline entry moved from src/game/old.ts (git sees the rename): od/no-raw-storage 4",
-    );
-    expect(result.notes.join("\n")).toMatch(
-      /src\/product\/big\.ts: frozen size moved from src\/game\/big\.ts \(git sees the rename\): 900 lines/,
     );
   });
 
@@ -287,17 +281,6 @@ describe("od-harness ratchet: moved files", () => {
     );
   });
 
-  it("rejects a moved size entry that grows", () => {
-    const base = setup();
-    repo.move("src/game/big.ts", "src/product/big.ts");
-    repo.write(".harness/size-baseline.json", sizeBaseline({ "src/product/big.ts": 950 }));
-    repo.commit("move");
-    const errors = runRatchet({ cwd: repo.dir, base }).errors.join("\n");
-    expect(errors).toMatch(
-      /size-baseline\.json: adds src\/product\/big\.ts \(950 lines\), moved from src\/game\/big\.ts \(git sees the rename\), but it holds more than src\/game\/big\.ts did at .* \(900 → 950 lines\)/,
-    );
-  });
-
   it("treats an unrelated file in place of a deleted one as new (suppressions)", () => {
     const base = setup();
     repo.remove("src/game/old.ts");
@@ -321,18 +304,6 @@ describe("od-harness ratchet: moved files", () => {
     expect(result.errors.join("\n")).not.toMatch(/moved from/);
   });
 
-  it("treats an unrelated file in place of a deleted one as new (size baseline)", () => {
-    const base = setup();
-    repo.remove("src/game/big.ts");
-    repo.write("src/feature/huge.ts", unrelated(900));
-    repo.write(".harness/size-baseline.json", sizeBaseline({ "src/feature/huge.ts": 900 }));
-    repo.commit("replace the big module with an unrelated one");
-    const errors = runRatchet({ cwd: repo.dir, base }).errors.join("\n");
-    expect(errors).toMatch(
-      /size-baseline\.json: adds src\/feature\/huge\.ts \(900 lines\)\. Only files that were over budget/,
-    );
-  });
-
   it("rejects a directory move whose files share only their names with the old ones", () => {
     const base = setup();
     repo.remove("src/game/old.ts");
@@ -346,13 +317,11 @@ describe("od-harness ratchet: moved files", () => {
         "src/keep.ts": { "od/no-raw-storage": 2 },
       }),
     );
-    repo.write(".harness/size-baseline.json", sizeBaseline({ "src/newgame/big.ts": 900 }));
     repo.commit("a new directory with the old file names");
     const result = runRatchet({ cwd: repo.dir, base });
     expect(result.ok).toBe(false);
     const errors = result.errors.join("\n");
     expect(errors).toMatch(/does not have: src\/newgame\/old\.ts \(od\/no-raw-storage 4\)\./);
-    expect(errors).toMatch(/size-baseline\.json: adds src\/newgame\/big\.ts \(900 lines\)\./);
   });
 
   it("accepts a case-only rename", () => {
@@ -367,14 +336,5 @@ describe("od-harness ratchet: moved files", () => {
     );
     repo.commit("rename");
     expect(runRatchet({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
-  });
-
-  it("does not move debt onto a file the base already has", () => {
-    const base = setup();
-    repo.remove("src/game/big.ts");
-    repo.write("src/keep.ts", lines(900));
-    repo.write(".harness/size-baseline.json", sizeBaseline({ "src/keep.ts": 900 }));
-    const errors = runRatchet({ cwd: repo.dir, base }).errors.join("\n");
-    expect(errors).toMatch(/size-baseline\.json: adds src\/keep\.ts \(900 lines\)\. Only files/);
   });
 });

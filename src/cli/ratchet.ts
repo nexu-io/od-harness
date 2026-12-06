@@ -1,5 +1,4 @@
-// od-harness ratchet --base <ref> compares the baselines oxlint-suppressions.json
-// and .harness/size-baseline.json in the working tree with the same files at the base ref. A
+// od-harness ratchet --base <ref> compares oxlint-suppressions.json with the base version. A
 // baseline that the base does not have may only appear in the adoption change, which adds the
 // harness to package.json. Entries may follow a moved file (`od-harness baseline move`) only when
 // git sees the rename at 30% similarity or more (`git diff -M30% -l0 <base>`). For local runs,
@@ -24,7 +23,6 @@ import {
 import { resolveSpecifier } from "./harness-source.ts";
 import { type RuleChanges, ruleChanges } from "./lint-config.ts";
 import { existsExactly } from "./moves.ts";
-import { SIZE_BASELINE, readSizeBaseline } from "./size.ts";
 import { SUPPRESSIONS, parseSuppressions, totals } from "./suppressions.ts";
 
 const RATCHET_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/ratchet.md";
@@ -250,7 +248,6 @@ export function runRatchet(options: RatchetOptions): GateOutcome {
     return { from };
   };
 
-  // 1. oxlint-suppressions.json
   const headText = readWorking(cwd, suppressionsPath);
   const baseText = showFile(cwd, commit, suppressionsPath);
   if (headText === null) {
@@ -378,85 +375,6 @@ export function runRatchet(options: RatchetOptions): GateOutcome {
           message: `${rule} grew from ${baseTotal} to ${headTotal}${where}. The baseline only freezes debt that existed when the rule was adopted; new violations must be fixed, not suppressed.${newRule}`,
           fix: `restore ${suppressionsPath} from ${ref}, fix the violations oxlint reports, then run \`oxlint --prune-suppressions\` (it can only shrink the file). Never run \`oxlint --suppress-all\` to get a change through.`,
         });
-      }
-    }
-  }
-
-  // 2. .harness/size-baseline.json
-  const headSize = readWorking(cwd, SIZE_BASELINE);
-  const baseSize = showFile(cwd, commit, SIZE_BASELINE);
-  if (headSize === null) {
-    notes.push(`${SIZE_BASELINE}: not present; nothing to compare.`);
-  } else {
-    const head = readSizeBaseline(headSize, SIZE_BASELINE);
-    const line = baselineLines(headSize);
-    for (const file of Object.keys(head.files)) {
-      if (!existsSync(path.join(cwd, file))) {
-        fail({
-          file: SIZE_BASELINE,
-          line: line("files", file),
-          kind: "stale-size-baseline",
-          message: `still lists ${file}, which no longer exists.`,
-          fix: "run `od-harness size --update` and commit the result. If the file was moved or renamed, run `od-harness baseline move <old path> <new path>` instead.",
-        });
-      }
-    }
-    if (baseSize === null) {
-      const accepted = newBaseline(
-        SIZE_BASELINE,
-        `delete ${SIZE_BASELINE} and split every file \`od-harness size\` reports.`,
-        "od-harness size --init",
-      );
-      for (const [file, lines] of Object.entries(head.files)) {
-        if (accepted && !baseFiles.has(file) && existsSync(path.join(cwd, file))) {
-          fail({
-            file: SIZE_BASELINE,
-            line: line("files", file),
-            kind: "new-size-entry",
-            message: `freezes ${file} (${lines} lines), which ${at} does not have. Only files that were over budget before adoption are frozen; a new file must be split instead.`,
-            fix: "remove the entry and split the file.",
-          });
-        }
-      }
-    } else {
-      const base = readSizeBaseline(baseSize, `${SIZE_BASELINE}@${ref}`);
-      const claimed = new Set<string>();
-      for (const [file, lines] of Object.entries(head.files)) {
-        const before = Object.hasOwn(base.files, file) ? base.files[file] : undefined;
-        if (before === undefined) {
-          const moved = movedFrom(
-            file,
-            (from) => Object.hasOwn(base.files, from),
-            claimed,
-            (from) => {
-              const frozen = base.files[from] ?? 0;
-              return lines > frozen ? `${frozen} → ${lines} lines` : null;
-            },
-          );
-          if (moved !== null && "from" in moved) {
-            notes.push(
-              `${file}: frozen size moved from ${moved.from} (${RENAMED}): ${lines} lines`,
-            );
-            continue;
-          }
-          fail({
-            file: SIZE_BASELINE,
-            line: line("files", file),
-            kind: "new-size-entry",
-            message: `adds ${file} (${lines} lines)${moved === null ? "" : `, ${moved.reason}`}. Only files that were over budget at adoption are frozen; a new or newly oversized file must be split instead.`,
-            fix: `remove the entry and split the file. A moved file keeps its frozen size (\`od-harness baseline move\`) only when its old path is gone, the size does not grow, and ${seesRename(ref)}.`,
-          });
-        } else if (lines > before) {
-          fail({
-            file: SIZE_BASELINE,
-            line: line("files", file),
-            kind: "size-baseline-growth",
-            message: `raises ${file} from ${before} to ${lines} lines. Frozen files may only shrink.`,
-            fix: `restore the entry to ${before} and move code out of the file.`,
-          });
-        } else if (lines < before) {
-          notes.push(`${file}: size baseline ${before} → ${lines}`);
-        }
       }
     }
   }

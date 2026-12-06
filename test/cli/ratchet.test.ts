@@ -1,7 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runRatchet } from "../../src/cli/ratchet.ts";
-import { runSize } from "../../src/cli/size.ts";
 import { createRepo, lines, type TempRepo } from "./repo.ts";
 
 let repo: TempRepo;
@@ -19,7 +18,6 @@ const suppressions = (entries: Record<string, Record<string, number>>): string =
       ]),
     ),
   );
-const sizeBaseline = (files: Record<string, number>): string => JSON.stringify({ files });
 
 function setupBase(): string {
   repo.write("src/a.ts", "a\n");
@@ -36,7 +34,6 @@ function setupBase(): string {
       "src/b.ts": { "od/no-raw-storage": 2 },
     }),
   );
-  repo.write(".harness/size-baseline.json", sizeBaseline({ "src/a.ts": 900, "src/b.ts": 1000 }));
   return repo.commit("base");
 }
 
@@ -65,11 +62,9 @@ describe("od-harness ratchet", () => {
         "src/b.ts": { "od/no-raw-storage": 2 },
       }),
     );
-    repo.write(".harness/size-baseline.json", sizeBaseline({ "src/a.ts": 850 }));
     const result = runRatchet({ cwd: repo.dir, base });
     expect(result.ok).toBe(true);
     expect(result.notes).toContain("od/no-raw-storage: 5 → 3");
-    expect(result.notes).toContain("src/a.ts: size baseline 900 → 850");
   });
 
   it("fails when a rule's total grows and names the files", () => {
@@ -184,19 +179,12 @@ describe("od-harness ratchet", () => {
     const result = runRatchet({ cwd: repo.dir, base });
     expect(result.ok).toBe(false);
     expect(result.errors.join("\n")).toMatch(/oxlint-suppressions\.json: still lists src\/b\.ts/);
-    expect(result.errors.join("\n")).toMatch(/size-baseline\.json: still lists src\/b\.ts/);
   });
 
-  it("fails when the size baseline is loosened or gains entries", () => {
+  it("ignores an obsolete size baseline during migration", () => {
     const base = setupBase();
-    repo.write("src/c.ts", "c\n");
-    repo.write(
-      ".harness/size-baseline.json",
-      sizeBaseline({ "src/a.ts": 950, "src/b.ts": 1000, "src/c.ts": 900 }),
-    );
-    const errors = runRatchet({ cwd: repo.dir, base }).errors.join("\n");
-    expect(errors).toMatch(/raises src\/a\.ts from 900 to 950/);
-    expect(errors).toMatch(/adds src\/c\.ts \(900 lines\)/);
+    repo.write(".harness/size-baseline.json", "{invalid");
+    expect(runRatchet({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
   });
 
   it("accepts new baselines in the adoption change that adds the harness, still checking stale entries", () => {
@@ -210,17 +198,17 @@ describe("od-harness ratchet", () => {
       "oxlint-suppressions.json",
       suppressions({ "src/a.ts": { "od/no-raw-storage": 3 } }),
     );
-    repo.write(".harness/size-baseline.json", sizeBaseline({ "src/gone.ts": 900 }));
+    repo.write("oxlint-suppressions.json", suppressions({ "src/gone.ts": { "no-console": 1 } }));
     const result = runRatchet({ cwd: repo.dir, base });
     expect(result.notes.join("\n")).toMatch(
       /oxlint-suppressions\.json: absent at .*; adoption change \(@opendesignai\/harness \(none\) → 0\.1\.0\)/,
     );
     expect(result.errors.join("\n")).toMatch(/still lists src\/gone\.ts/);
-    repo.write(".harness/size-baseline.json", sizeBaseline({ "src/a.ts": 900 }));
+    repo.write("oxlint-suppressions.json", suppressions({ "src/a.ts": { "no-console": 1 } }));
     expect(runRatchet({ cwd: repo.dir, base })).toMatchObject({ ok: true, errors: [] });
   });
 
-  it("keeps files added in the adoption change out of both baselines", () => {
+  it("keeps files added in the adoption change out of lint suppressions", () => {
     repo.write("src/a.ts", "a\n");
     const base = repo.commit("before adoption");
     repo.write(
@@ -235,10 +223,8 @@ describe("od-harness ratchet", () => {
         "src/new.ts": { "od/no-raw-fetch": 1 },
       }),
     );
-    repo.write(".harness/size-baseline.json", sizeBaseline({ "src/new.ts": 900 }));
     const errors = runRatchet({ cwd: repo.dir, base }).errors.join("\n");
     expect(errors).toMatch(/does not have: src\/new\.ts \(od\/no-raw-fetch 1\)/);
-    expect(errors).toMatch(/size-baseline\.json: freezes src\/new\.ts \(900 lines\)/);
   });
 
   describe("a repository without baselines (adopted with zero debt)", () => {
@@ -281,34 +267,15 @@ describe("od-harness ratchet", () => {
         "oxlint-suppressions.json",
         suppressions({ "src/a.ts": { "od/no-raw-storage": 7 } }),
       );
-      repo.write(".harness/size-baseline.json", sizeBaseline({ "src/a.ts": 900 }));
       const result = runRatchet({ cwd: repo.dir, base });
       expect(result.ok).toBe(false);
-      expect(result.errors).toHaveLength(3);
-      expect(result.errors[0]).toMatch(/^oxlint-suppressions\.json is new in this change/);
-      expect(result.errors[1]).toMatch(/^\.harness\/size-baseline\.json is new in this change/);
-      for (const error of result.errors.slice(0, 2)) {
-        expect(error).toMatch(/already depends on it \(0\.1\.0\)/);
-        expect(error).toMatch(
-          /Violations that an upgrade or a config change brings are fixed in that change, not frozen\./,
-        );
-      }
-      expect(result.notes.join("\n")).not.toMatch(/adoption change/);
-    });
-
-    it("fails when a change creates the size baseline (size --init)", () => {
-      const base = setupZeroBaseline();
-      repo.write("src/big.ts", lines(1200));
-      expect(runSize({ cwd: repo.dir }).ok).toBe(false);
-      expect(runSize({ cwd: repo.dir, init: true }).ok).toBe(true);
-      expect(runSize({ cwd: repo.dir }).ok).toBe(true);
-      const result = runRatchet({ cwd: repo.dir, base });
-      expect(result.ok).toBe(false);
-      expect(result.errors[0]).toMatch(/^\.harness\/size-baseline\.json is new in this change/);
-      expect(result.errors[0]).toMatch(/Never run `od-harness size --init`/);
-      // One error for the rejected file, not another one per frozen file (then the docs link).
       expect(result.errors).toHaveLength(2);
-      expect(result.errors[1]).toMatch(/^See https:\/\//);
+      expect(result.errors[0]).toMatch(/^oxlint-suppressions\.json is new in this change/);
+      expect(result.errors[0]).toMatch(/already depends on it \(0\.1\.0\)/);
+      expect(result.errors[0]).toMatch(
+        /Violations that an upgrade or a config change brings are fixed in that change, not frozen\./,
+      );
+      expect(result.notes.join("\n")).not.toMatch(/adoption change/);
     });
 
     it("reports a rejected new suppressions file once, also when it lists new files", () => {
@@ -403,10 +370,6 @@ describe("od-harness ratchet", () => {
     expect(upgrade.notes.join("\n")).toMatch(
       /od\/no-cjk-literal: enters the baseline with 4 \(allowed: @opendesignai\/harness 0\.1\.0 → 0\.2\.0/,
     );
-    repo.write(".harness/size-baseline.json", sizeBaseline({ "src/big.ts": 1200 }));
-    const withSize = runRatchet({ cwd: repo.dir, base });
-    expect(withSize.ok).toBe(false);
-    expect(withSize.errors[0]).toMatch(/^\.harness\/size-baseline\.json is new in this change/);
   });
 
   it("reads the base relative to the working directory (gates.yml working-directory)", () => {

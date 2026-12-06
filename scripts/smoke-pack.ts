@@ -67,7 +67,7 @@ const GATE_SCRIPT =
 function runGates(
   cwd: string,
   manager: "npm" | "pnpm",
-  base = "HEAD",
+  base = must("git", ["rev-parse", "HEAD"], cwd).trim(),
 ): { status: number; ran: string[]; output: string } {
   const summary = path.join(cwd, "..", `gates-summary-${manager}.md`);
   const pnpmFunction = pnpm === "pnpm" ? "" : `pnpm() { "${pnpm}" "$@"; }\nexport -f pnpm\n`;
@@ -504,8 +504,6 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
     version.status === 0 && version.stdout.trim() === manifest.version,
     `exit ${version.status}: ${version.stdout.trim() || version.stderr.trim()}`,
   );
-  const size = run(cli, ["size"], app);
-  check("od-harness size passes on a small project", size.status === 0, size.stdout.trim());
 
   // --suppress-all freezes every current diagnostic, including the rejected disable comment;
   // after that only new violations fail, and `ratchet` stops the baseline from growing.
@@ -520,6 +518,8 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
   must("git", ["add", "-A", "--", ".", `:(exclude)${LINT_CONFIG}`], app);
   must("git", ["commit", "-q", "-m", "adopt"], app);
   must("git", ["add", "--", LINT_CONFIG], app);
+  const size = run(cli, ["size", "--base", "HEAD"], app);
+  check("od-harness size passes on a small project", size.status === 0, size.stdout.trim());
   const ratchet = run(cli, ["ratchet", "--base", "HEAD"], app);
   check(
     "od-harness ratchet passes against the adoption baseline",

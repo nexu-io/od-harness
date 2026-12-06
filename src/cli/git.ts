@@ -142,10 +142,14 @@ export function ignoredTrackedFiles(
 }
 
 export function resolveRef(cwd: string, ref: string): string {
-  const result = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
-    cwd,
-    encoding: "utf8",
-  });
+  const result = spawnSync(
+    "git",
+    ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`],
+    {
+      cwd,
+      encoding: "utf8",
+    },
+  );
   if (result.status !== 0) {
     throw new EnvironmentError(
       `cannot resolve base ref ${JSON.stringify(ref)}. In CI, check out with full history (fetch-depth: 0) or fetch the base commit first.`,
@@ -208,6 +212,20 @@ export function listFilesAt(cwd: string, commit: string): Set<string> {
   );
 }
 
+/** Regular files under cwd at the commit, keyed by path. Symlinks and gitlinks have other modes. */
+export function regularBlobsAt(cwd: string, commit: string): Map<string, string> {
+  const blobs = new Map<string, string>();
+  for (const entry of git(cwd, ["ls-tree", "-r", "-z", commit]).split("\0")) {
+    const match = /^100(?:644|755) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+    if (match) blobs.set(match[2]!, match[1]!);
+  }
+  return blobs;
+}
+
+export function readBlob(cwd: string, oid: string): string {
+  return git(cwd, ["cat-file", "blob", oid]);
+}
+
 /** Renames git reports between `commit` and the working tree with `findRenames`, new → old path. */
 function renamePairs(cwd: string, commit: string, findRenames: string[]): Map<string, string> {
   const fields = git(cwd, [
@@ -245,15 +263,14 @@ export function renamesSince(cwd: string, commit: string): Map<string, string> {
 }
 
 /**
- * The similarity (percent of content) at which `ratchet` and `baseline move` see a rename, so that
- * baseline entries follow the file. Below git's default of 50%, so a move that was also heavily
- * edited still counts; an unrelated file stays far below it.
+ * The similarity (percent of content) at which `size`, `ratchet`, and `baseline move` see a rename.
+ * Below git's default of 50%, so a move that was also heavily edited still counts.
  */
 export const MOVE_SIMILARITY = 30;
 
 /**
- * The renames baseline entries may follow (`ratchet`, `baseline move`): files git sees as renamed
- * between `commit` and the working tree at MOVE_SIMILARITY percent or more, over the whole change
+ * Renames that carry size allowances or lint suppressions: files git sees as renamed between
+ * `commit` and the working tree at MOVE_SIMILARITY percent or more, over the whole change
  * and without git's limit on the number of files it compares (`git diff -M30% -l0 <commit>`), as
  * new path → old path relative to `cwd`. Only tracked files count: committed or staged (`git mv`,
  * `git add`).

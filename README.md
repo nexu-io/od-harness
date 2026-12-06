@@ -12,7 +12,7 @@ Machine-checked rules for OpenDesign repositories (od-platform, openmotion, open
 - **`od-harness` CLI**: a lint scope check (`lint-scope`), a file size budget (`size`), a baseline ratchet (`ratchet`), incremental duplication and unused-code checks (`clones` with jscpd, `unused` with knip), and `baseline move` for files that move;
 - **a reusable `harness-gates` workflow** (`.github/workflows/gates.yml`) that runs a repository's gate commands in CI.
 
-Existing debt is frozen in baselines (`oxlint-suppressions.json`, `.harness/size-baseline.json`); new violations fail, and baseline growth is limited to the [lint rule changes described in Versioning](#versioning). Duplicated code and unused files, exports and dependencies need no baseline: `clones` and `unused` compare a change with its base commit and fail on what it adds. Error messages are written for coding agents: what was violated, the correct way, and the legitimate exemption, plus a link to the rule's page.
+Existing lint debt is recorded in `oxlint-suppressions.json` under the [ratchet policy](docs/ratchet.md). Size, clones and unused code compare the change with its base commit. An oversized file can retain its base line count, and a reduction takes effect when it lands. Error messages are written for coding agents: what was violated, the correct way, and the legitimate exemption, plus a link to the rule's page.
 
 Status: alpha (0.5.0-alpha.0). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). 0.1.0-alpha.0 was published by hand; later versions are published by CI through npm trusted publishing (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
 
@@ -83,13 +83,14 @@ Oxlint resolves `extends` as file paths, so the `./node_modules/…` prefix is r
 
 ```text
 od-harness lint-scope                reject alternate lint configs and ignored tracked files
-od-harness size [--update | --init]   file size budget (800 lines; tests and CSS 1,500)
+od-harness size [--base <ref>]        file size budget against the exact CI commit
+                [--merge-base <ref>]  local branch point (default integration ref: origin/main)
 od-harness ratchet --base <ref>       check baseline changes relative to <ref>
                  --merge-base <ref>   … relative to `git merge-base HEAD <ref>` (local runs)
 od-harness clones --base <ref>        no duplicated code that <ref> does not have (jscpd)
 od-harness unused --base <ref>        no unused files, exports, dependencies that <ref> does not have (knip)
 od-harness comments --base <ref>      report excess added comment lines as a notice
-od-harness baseline move <from> <to>  move baseline entries along with moved files
+od-harness baseline move <from> <to>  move lint suppression entries along with moved files
 od-harness init [--check]             generate or check repository agent configuration
 od-harness doctor                     check the installed harness version and Codex hook trust
 od-harness hooks report [--days N] [--format text|json]  summarize local hook decisions
@@ -123,7 +124,7 @@ The workflow picks pnpm or npm from the lockfile and sets up Node from `.node-ve
 
 After a frozen install, `Check harness bin` verifies that `node_modules/.bin/od-harness` resolves to the CLI declared inside the installed harness package.
 
-Workflow revisions with lint scope run `od-harness lint-scope`, `oxlint --deny-warnings --format github`, `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"` by default. Each can be disabled independently. `clones` and `unused` default to false and use the same base when enabled. Oxlint and the harness gates annotate offending files on GitHub pull requests.
+Workflow revisions with lint scope run `od-harness lint-scope`, `oxlint --deny-warnings --format github`, `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"` by default. The workflow exports the event commit in `HARNESS_BASE_REF` for size. Each gate can be disabled independently. `clones` and `unused` default to false and use the same base when enabled. Oxlint and the harness gates annotate offending files on GitHub pull requests.
 
 `use-verify` defaults to `false`. With a workflow ref that supports it and harness `0.3.0-alpha.0` or newer, set `use-verify: true` to run `od-harness verify --ci --base "$HARNESS_BASE_REF"` using `.harness/config.json`. Verify runs lint scope by default and uses the base commit directly. It ignores the individual workflow inputs `lint-scope`, `lint`, `size`, `ratchet`, `clones` and `unused`. The workflow warns when their values differ from the defaults.
 
@@ -134,6 +135,7 @@ This repository's own workflows are linted by `.github/workflows/workflow-lint.y
 ## Versioning
 
 - New rules, and changes that make a rule or a preset report more (for example putting the React Compiler rules back into `base`), only ship in minor or major versions (`0.x`: the second number). Patch versions fix false positives, messages and tooling, and may turn rules off. When a patch reduces false positives or turns a rule off, existing suppressions can become stale and make `oxlint` fail ("There are suppressions that do not occur anymore"). Run `oxlint --prune-suppressions` in the upgrade change and delete any disable comments that become unused.
+- The base-derived size check changes the public CLI and can report growth that a stale JSON allowance admitted. Ship it in a minor release. Existing `gates.yml@v1` callers adopt it through their exact package pin. [ADR 0006](docs/decisions/0006-base-derived-size.md)
 - When an upgrade adds a rule or makes an existing rule report more, commit the suppressions for existing files with the upgrade (`oxlint --suppress-all` on an otherwise clean branch). A repository without `oxlint-suppressions.json` fixes the new violations because only the adoption change may create a baseline file. `od-harness ratchet` allows existing rule totals to grow only in an owner-reviewed `@opendesignai/harness` upgrade. A change to `.oxlintrc.json` alone can admit only new rule IDs that the owner-reviewed change turns on. See [the ratchet policy](docs/ratchet.md#why-a-config-or-version-change-admits-new-rule-ids).
 - The public API includes the package's export `.` (`dist/plugin.mjs`: the `od` plugin as the default export, `VERSION`, and the types `Plugin`, `PluginRule`, `RuleContextLike` and `RuleMeta`), `./config` (`OxlintConfig` and `presets`), `./hook`, `./report`, `presets/*`, and the `od-harness` command. Other files in `dist/` are internal: the presets load `dist/eslint-comments.mjs` by path, and it exports the plugin and nothing else. Changes after 0.2.0-alpha.0: `dist/eslint-comments.mjs` no longer exports `clampLoc`, `parseRustDirective` and `wrapRule`, and the package no longer ships the declaration files `dist/cli.d.mts` (which was empty) and `dist/eslint-comments.d.mts`. The export `.` is unchanged. The build checks the packed package with publint and attw (`esm-only` profile) and fails on any warning.
 - Oxlint and the optional peer `oxlint-tsgolint` are pinned exactly. Every PR that upgrades Oxlint must also upgrade `oxlint-tsgolint`. An Oxlint upgrade is its own release, after the conformance suite, `pnpm smoke` and `pnpm hit-compare` agree. [ADR 0001](docs/decisions/0001-oxlint.md)
@@ -147,7 +149,7 @@ This repository's own workflows are linted by `.github/workflows/workflow-lint.y
 
 - **`budget-exception`**: an owner-approved way through the gates for a single change (for example a PR label that `gates.yml` reads). Not built yet; today the only exemptions are owner-reviewed configuration (`overrides` in the lint config, `.harness/config.json`, the knip configuration).
 - **A narrower condition for new rule IDs in upgrades**: a change to `.oxlintrc.json` admits only the rules it turns on (`ratchet` compares the effective configurations), but an upgrade of `@opendesignai/harness` still admits every new rule ID, because CI only has the new presets ([why](docs/ratchet.md#why-a-config-or-version-change-admits-new-rule-ids)). One way: ship the rule list of every harness version in the package, so `ratchet` knows which rules an upgrade turned on.
-- **More baseline kinds**: stylelint counts per file, when they exist, join `ratchet` and `baseline move` as a third baseline ([how](docs/baseline-move.md#more-baseline-kinds)).
+- **More baseline kinds**: stylelint counts per file, when they exist, join `ratchet` and `baseline move` as another file-based baseline.
 
 ## Development
 

@@ -7,6 +7,7 @@ import { createRepo, lines, type TempRepo } from "./repo.ts";
 let repo: TempRepo;
 beforeEach(() => {
   repo = createRepo();
+  repo.commit("initial");
   vi.stubEnv("GITHUB_ACTIONS", undefined);
   vi.spyOn(console, "log").mockImplementation(() => undefined);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -47,7 +48,7 @@ const cases = [
     text: '"src/.oxlintrc.json": Violation:',
   },
   {
-    command: ["size"],
+    command: ["size", "--base", "HEAD"],
     setup: () => repo.write("packages/app/big.ts", lines(801)),
     directory: "packages/app",
     file: "packages/app/big.ts",
@@ -177,13 +178,13 @@ it.each(cases)("reports $kind in all three formats", (test) => {
 });
 
 it("reports a success as an empty diagnostic list and rejects an invalid format before writing", () => {
-  expect(main(["size", "--format", "json"], repo.dir)).toBe(0);
+  expect(main(["size", "--base", "HEAD", "--format", "json"], repo.dir)).toBe(0);
   expect(JSON.parse(vi.mocked(console.log).mock.lastCall?.[0] ?? "")).toMatchObject({
     ok: true,
     diagnostics: [],
   });
-  expect(main(["size", "--init", "--format", "xml"], repo.dir)).toBe(2);
-  expect(main(["size", "--init", "--format", "json"], repo.dir)).toBe(0);
+  expect(main(["size", "--base", "HEAD", "--init", "--format", "xml"], repo.dir)).toBe(2);
+  expect(main(["size", "--base", "HEAD", "--init", "--format", "json"], repo.dir)).toBe(0);
 });
 
 it("keeps the lint-scope summary on success", () => {

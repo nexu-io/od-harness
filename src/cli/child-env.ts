@@ -13,16 +13,17 @@ function enabled(value: string | undefined): boolean {
   return !/^(?:|0|false|no|off)$/i.test(value?.trim() ?? "");
 }
 
+export function inCI(): boolean {
+  return enabled(process.env.CI) || enabled(process.env.GITHUB_ACTIONS);
+}
+
 export function verifySlotEnv(): {
   bypass: boolean;
   capacity: string | undefined;
   directory: string | undefined;
 } {
   return {
-    bypass:
-      enabled(process.env.CI) ||
-      enabled(process.env.GITHUB_ACTIONS) ||
-      process.env["OD_HARNESS_NO_SLOT"] === "1",
+    bypass: inCI() || process.env["OD_HARNESS_NO_SLOT"] === "1",
     capacity: process.env["OD_HARNESS_VERIFY_SLOTS"],
     directory: process.env["OD_HARNESS_SLOT_DIR"],
   };

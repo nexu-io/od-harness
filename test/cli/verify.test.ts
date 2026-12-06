@@ -94,6 +94,23 @@ it.each(["", " \t "])("ignores a blank OD_HARNESS_BASE (%j)", (envBase) => {
   expect(verifyBase(repo.dir, undefined, undefined, env)).toBe(main);
 });
 
+it("reports a setup error for size in CI when the workflow has no event base or shared history", () => {
+  config({ lint: false, ratchet: false });
+  const base = repo.commit();
+  const args = [cli, "verify", "--ci", "--base", "HEAD", "--json"];
+  const missing = spawnSync(process.execPath, args, {
+    cwd: repo.dir,
+    encoding: "utf8",
+    env: childEnv({ HARNESS_BASE_REF: "HEAD", OD_HARNESS_NO_SLOT: "1" }),
+  });
+  expect(missing.status).toBe(2);
+  expect(missing.stderr).toMatch(/Fetch the intended base/);
+  repo.git("switch", "--quiet", "--orphan", "unrelated");
+  config({ lint: false, ratchet: false });
+  repo.commit("unrelated root");
+  expectVerifyError(["--ci", "--base", base, "--json"], "no merge base with");
+});
+
 it("rejects an explicitly empty base", () => {
   repo.commit();
   expectVerifyError(["--quick", "--base", "", "--json"], "--base needs a value");
@@ -152,7 +169,7 @@ it("checks every file in CI and agrees with the standalone gates on the same com
   ]);
   const lintScope = spawnSync(process.execPath, [cli, "lint-scope"], { cwd: repo.dir });
   const lint = spawnSync(oxlintBin, ["--deny-warnings"], { cwd: repo.dir });
-  const size = spawnSync(process.execPath, [cli, "size"], { cwd: repo.dir });
+  const size = spawnSync(process.execPath, [cli, "size", "--base", base], { cwd: repo.dir });
   const ratchet = spawnSync(process.execPath, [cli, "ratchet", "--base", base], { cwd: repo.dir });
   const statuses = [lintScope, lint, size, ratchet].map(({ status }) => status);
   expect(statuses).toEqual([0, 1, 0, 0]);
@@ -171,11 +188,11 @@ it("checks every file in CI and agrees with the standalone gates on the same com
 
 it("uses the workflow's default gate annotations in CI and keeps JSON free of annotations", () => {
   repo.write(".oxlintrc.json", '{"rules":{"no-debugger":"error","no-unused-vars":"warn"}}');
-  repo.write("src/large.ts", "\n".repeat(801));
   repo.write("oxlint-suppressions.json", '{"src/lint.ts":{"no-console":{"count":1}}}');
   repo.write("src/lint.ts", "debugger;\nconst unused = 1;\n");
   const base = repo.commit();
   repo.write("src/sub%,:dir/.oxlintrc.json", "{}");
+  repo.write("src/large.ts", "\n".repeat(801));
   repo.write("oxlint-suppressions.json", '{"src/lint.ts":{"no-console":{"count":2}}}');
 
   const oxlint = spawnSync(oxlintBin, ["--deny-warnings", "--format", "github"], {
@@ -184,7 +201,7 @@ it("uses the workflow's default gate annotations in CI and keeps JSON free of an
   });
   expect(oxlint.status).toBe(1);
   const scope = run(["lint-scope"], true);
-  const size = run(["size"], true);
+  const size = run(["size", "--base", base], true);
   const ratchet = run(["ratchet", "--base", base], true);
   expect([scope.status, size.status, ratchet.status]).toEqual([1, 1, 1]);
   const expected = [scope.stderr, oxlint.stdout, size.stderr, ratchet.stderr].flatMap(annotations);
@@ -271,27 +288,26 @@ it("checks lint scope in every mode unless explicitly skipped", () => {
 });
 
 it("uses a divergent base in CI and the shared ancestor locally", () => {
-  config({ lint: false, size: false });
-  repo.write("src/large.ts", "export const value = 1;");
-  repo.write(".harness/size-baseline.json", '{"files":{"src/large.ts":820}}');
+  config({ lint: false, ratchet: false });
+  repo.write("src/large.ts", "\n".repeat(820));
   const ancestor = repo.commit();
-  repo.write(".harness/size-baseline.json", '{"files":{"src/large.ts":805}}');
+  repo.write("src/large.ts", "\n".repeat(805));
   const base = repo.commit();
   repo.git("switch", "--quiet", "-c", "topic", ancestor);
   repo.write("src/topic.ts", "export const topic = 2;");
   repo.commit();
 
-  const ratchet = spawnSync(process.execPath, [cli, "ratchet", "--base", base, "--format=json"], {
+  const size = spawnSync(process.execPath, [cli, "size", "--base", base, "--format=json"], {
     cwd: repo.dir,
     encoding: "utf8",
   });
-  expect(ratchet.status, ratchet.stderr || ratchet.stdout).toBe(1);
+  expect(size.status, size.stderr || size.stdout).toBe(1);
   const ci = verify(["--ci", "--base", base, "--json"], 1);
   expect(ci.base).toBe(base);
-  expect(ci.checks.find(({ id }) => id === "ratchet")).toMatchObject({
-    id: "ratchet",
+  expect(ci.checks.find(({ id }) => id === "size")).toMatchObject({
+    id: "size",
     status: "failed",
-    diagnostics: JSON.parse(ratchet.stdout).diagnostics,
+    diagnostics: JSON.parse(size.stdout).diagnostics,
   });
   expect(verify(["--base", base, "--json"], 0).base).toBe(ancestor);
   expect(verify(["--quick", "--base", base, "--json"], 0).base).toBe(ancestor);

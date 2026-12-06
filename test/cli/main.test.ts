@@ -5,6 +5,7 @@ import { createRepo, lines, type TempRepo } from "./repo.ts";
 let repo: TempRepo;
 beforeEach(() => {
   repo = createRepo();
+  repo.commit("initial");
   vi.spyOn(console, "log").mockImplementation(() => undefined);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
@@ -16,9 +17,9 @@ afterEach(() => {
 describe("od-harness exit codes", () => {
   it("0 when checks pass, 1 when they fail", () => {
     repo.write("src/a.ts", lines(10));
-    expect(main(["size"], repo.dir)).toBe(0);
+    expect(main(["size", "--base", "HEAD"], repo.dir)).toBe(0);
     repo.write("src/a.ts", lines(801));
-    expect(main(["size"], repo.dir)).toBe(1);
+    expect(main(["size", "--base", "HEAD"], repo.dir)).toBe(1);
   });
 
   it("2 for usage errors", () => {
@@ -49,7 +50,7 @@ describe("od-harness exit codes", () => {
 
   it("2 with a readable message, not a stack, for an invalid .harness/config.json", () => {
     repo.write(".harness/config.json", "{ size: ");
-    expect(main(["size"], repo.dir)).toBe(2);
+    expect(main(["size", "--base", "HEAD"], repo.dir)).toBe(2);
     const printed = vi
       .mocked(console.error)
       .mock.calls.map((c) => String(c[0]))
@@ -60,7 +61,7 @@ describe("od-harness exit codes", () => {
 
   it("prints failures on stderr for the agent", () => {
     repo.write("src/a.ts", lines(801));
-    main(["size"], repo.dir);
+    main(["size", "--base", "HEAD"], repo.dir);
     expect(console.error).toHaveBeenCalledWith("od-harness size: FAILED");
   });
 });

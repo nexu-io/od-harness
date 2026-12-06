@@ -10,6 +10,7 @@ import { type Format, printReport } from "./gate-output.ts";
 import { EnvironmentError, changedFiles, listFiles, repositoryPrefix, resolveRef } from "./git.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
 import { reportDiagnostic } from "./report.ts";
+import { resolveSizeRef } from "./size.ts";
 import {
   readVerifyConfig,
   verifyBase,
@@ -147,8 +148,7 @@ async function harnessGate(
   gate: string,
   ref: string,
 ): Promise<Result> {
-  const args = gate === "size" ? [] : ["--base", ref];
-  const output = await runProcess(process.execPath, [cli, gate, ...args, "--format", "json"]);
+  const output = await runProcess(process.execPath, [cli, gate, "--base", ref, "--format", "json"]);
   try {
     const report = JSON.parse(output.stdout) as DiagnosticReport;
     if (
@@ -351,9 +351,10 @@ export async function runVerify(options: Options): Promise<number> {
     );
   }
   const config = readVerifyConfig(cwd);
+  const resolveCiBase = config.size ? resolveSizeRef : resolveRef;
   const base =
     options.mode === "ci"
-      ? resolveRef(cwd, options.base)
+      ? resolveCiBase(cwd, options.base)
       : verifyBase(cwd, options.base, config.base);
   const slot = await acquireVerifySlot(options);
   try {

@@ -77,11 +77,8 @@ function managedBaselineChanges(input: NormalizedHookInput): ReadonlySet<string>
   if (command.name === "oxlint" && args.includes("--prune-suppressions")) {
     return new Set(["oxlint-suppressions.json"]);
   }
-  if (command.name === "od-harness" && args[0] === "size" && args.includes("--update")) {
-    return new Set([".harness/size-baseline.json"]);
-  }
   if (command.name === "od-harness" && args[0] === "baseline" && args[1] === "move") {
-    return new Set(["oxlint-suppressions.json", ".harness/size-baseline.json"]);
+    return new Set(["oxlint-suppressions.json"]);
   }
   return new Set();
 }

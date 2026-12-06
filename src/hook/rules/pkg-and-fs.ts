@@ -35,16 +35,6 @@ export function evaluateOxlintOrHarnessCommand(
   if (cmd.name === "od-harness") {
     const sub = cmd.args[0]?.value;
     const second = cmd.args[1]?.value;
-    if (sub === "size" && cmd.args.some((a) => a.value === "--init")) {
-      verdicts.push(
-        makeVerdict(
-          "write-baseline",
-          ctx,
-          "Creating or resetting the file-size baseline with `od-harness size --init` is denied. Only `od-harness size --update` is allowed.",
-        ),
-      );
-      return;
-    }
     const isCheckOnly = cmd.args.some((a) => a.value === "--check");
     if (sub === "init" && !isCheckOnly) {
       verdicts.push(
@@ -576,7 +566,7 @@ export function evaluateWriteTargets(
           makeVerdict(
             "shell-write-protected",
             ctx,
-            `Inline script writes protected path '${hit}'. Use dedicated edit tools for gate files, or '--prune-suppressions' / 'size --update' / 'baseline move' for baselines.`,
+            `Inline script writes protected path '${hit}'. Use dedicated edit tools for gate files, or '--prune-suppressions' / 'baseline move' for baselines.`,
           ),
         );
       }
@@ -674,7 +664,7 @@ export function evaluateWriteTargets(
         const guidance =
           cls.kind === "G"
             ? "Gate files cannot be written via shell; use an edit tool instead."
-            : "Baselines may only shrink via `oxlint --prune-suppressions`, `od-harness size --update`, or `od-harness baseline move`; generated agent files and `.git` cannot be modified via shell.";
+            : "Baselines may only shrink via `oxlint --prune-suppressions` or `od-harness baseline move`; generated agent files and `.git` cannot be modified via shell.";
         verdicts.push(
           makeVerdict(
             "shell-write-protected",
