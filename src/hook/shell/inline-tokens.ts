@@ -8,6 +8,10 @@ export interface InlineToken {
 const REGEXP_PREFIX =
   /^(?:[({[=,:;!&|?+*~%^<>-]|return|throw|case|yield|await|typeof|void|delete|in|of|else|do)$/;
 const CONTROL_PAREN = /^(?:if|while|for|with|switch|catch)$/;
+const BLOCK_PREFIX = /^(?:|;|else|do|try|catch|finally)$/;
+const LINE_BREAK = /[\r\n\u2028\u2029]/;
+const REGEXP_STATEMENT_END = /^\s*(?:[;},)\]]|\.(?!\d)|$)/;
+export const REGEXP_TOKEN = "<regexp>";
 
 export function tokenizeInlineCode(code: string, interpreter: string): InlineToken[] | null {
   const node = interpreter === "node" || interpreter === "deno" || interpreter === "bun";
@@ -17,10 +21,13 @@ export function tokenizeInlineCode(code: string, interpreter: string): InlineTok
     [quoted, comments, /[A-Za-z_$][\w$]*|\r?\n|\+\+|--|[^\s]/.source].join("|"),
     "g",
   );
-  const regexLiteral = /\/(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/[a-z]*/iy;
+  const regexLiteral = /\/(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/([a-z]*)/iy;
+  const quoteMatcher = new RegExp(quoted + "|['\"`]", "g");
   const tokens: InlineToken[] = [];
   const controlParens: boolean[] = [];
+  const blockBraces: boolean[] = [];
   let previous = "";
+  let previousEnd = 0;
   let regexpMayStart = true;
   for (let match = matcher.exec(code); match !== null; match = matcher.exec(code)) {
     const [text, quote] = match;
@@ -28,14 +35,29 @@ export function tokenizeInlineCode(code: string, interpreter: string): InlineTok
     const start = match.index;
     if (node && text === "/") {
       if (code[start + 1] === "*") return null;
-      if (regexpMayStart) {
+      if (regexpMayStart || previous === "}" || LINE_BREAK.test(code.slice(previousEnd, start))) {
         regexLiteral.lastIndex = start;
-        if (!regexLiteral.test(code)) return null;
-        matcher.lastIndex = regexLiteral.lastIndex;
-        tokens.push({ text: "<regexp>", start, end: matcher.lastIndex });
-        previous = "<regexp>";
-        regexpMayStart = false;
-        continue;
+        const regexp = regexLiteral.exec(code);
+        if (regexpMayStart && !regexp) return null;
+        if (regexp) {
+          const end = regexLiteral.lastIndex;
+          // At an ambiguous boundary, a closing slash can also be a division operator.
+          const partialQuote =
+            !regexpMayStart && regexp[0].match(quoteMatcher)?.some((part) => part.length === 1);
+          const statement =
+            regexp[1] === "" &&
+            REGEXP_STATEMENT_END.test(code.slice(end)) &&
+            (!partialQuote || /^\/['"]\/$/.test(regexp[0]));
+          if (regexpMayStart || statement) {
+            matcher.lastIndex = end;
+            tokens.push({ text: REGEXP_TOKEN, start, end });
+            previous = REGEXP_TOKEN;
+            previousEnd = end;
+            regexpMayStart = false;
+            continue;
+          }
+          if (partialQuote) return null;
+        }
       }
     }
     if (quote === undefined && /^['"`]$/.test(text)) return null;
@@ -47,8 +69,14 @@ export function tokenizeInlineCode(code: string, interpreter: string): InlineTok
     });
     if (!node || isLineBreak(text)) continue;
     if (text === "(") controlParens.push(CONTROL_PAREN.test(previous));
-    regexpMayStart = text === ")" ? (controlParens.pop() ?? false) : REGEXP_PREFIX.test(text);
+    if (text === "{") {
+      blockBraces.push(BLOCK_PREFIX.test(previous) || (previous === ")" && regexpMayStart));
+    }
+    if (text === ")") regexpMayStart = controlParens.pop() ?? false;
+    else if (text === "}") regexpMayStart = blockBraces.pop() ?? false;
+    else regexpMayStart = REGEXP_PREFIX.test(text);
     previous = text;
+    previousEnd = matcher.lastIndex;
   }
   return tokens;
 }

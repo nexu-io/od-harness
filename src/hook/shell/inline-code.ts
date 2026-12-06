@@ -122,6 +122,8 @@ export function inlineCodeWrites(code: string, isProtected?: (path: string) => b
 const NODE_WRITES = /^(?:writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream)$/;
 const PATH_METHODS = /^(?:read_bytes|read_text|write_bytes|write_text)$/;
 const IDENTIFIER = /^[A-Za-z_]\w*$/;
+const CHANGE_DIRECTORY = /^f?chdir$/;
+const FILE_WRITE_METHOD = /^(?:write|writelines)$/;
 
 function literalPath(arg: readonly InlineToken[] | undefined): string | undefined {
   const token = arg?.length === 1 ? arg[0] : undefined;
@@ -185,6 +187,32 @@ function fileArgument(
   );
 }
 
+function pythonContextWrites(tokens: readonly InlineToken[], alias: number): number[] {
+  const name = tokens[alias]?.text ?? "";
+  if (
+    tokens[alias - 1]?.text !== "as" ||
+    !IDENTIFIER.test(name) ||
+    tokens[alias + 1]?.text !== ":"
+  ) {
+    return [];
+  }
+  const writes: number[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (i === alias || tokens[i]?.text !== name) continue;
+    if (
+      i < alias ||
+      tokens[i - 1]?.text === "." ||
+      tokens[i + 1]?.text !== "." ||
+      !FILE_WRITE_METHOD.test(tokens[i + 2]?.text ?? "") ||
+      tokens[i + 3]?.text !== "("
+    ) {
+      return [];
+    }
+    writes.push(i + 2);
+  }
+  return writes;
+}
+
 export function literalInlineWriteTargets(
   code: string,
   interpreter: string,
@@ -198,13 +226,20 @@ export function literalInlineWriteTargets(
   const modeled = new Set<number>();
   const pathReceivers = new Map<number, string>();
   const targets: string[] = [];
+  const firstStatement = tokens.findIndex((token) => !/^[\r\n]+$/.test(token.text));
   let cwdMayChange = false;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
-    if (!token || tokens[i + 1]?.text !== "(") continue;
-    const { text } = token;
+    if (!token) continue;
+    const { text, literal } = token;
+    const indexedMember =
+      !python &&
+      tokens[i - 1]?.text === "[" &&
+      tokens[i + 1]?.text === "]" &&
+      /^(?:[\w$]+|[)\]])$/.test(tokens[i - 2]?.text ?? "");
+    cwdMayChange ||= CHANGE_DIRECTORY.test(indexedMember ? (literal ?? text) : text);
+    if (tokens[i + 1]?.text !== "(") continue;
     if (/^(?:eval|exec)$/.test(text)) return null;
-    if (/^(?:f?chdir)$/.test(text)) cwdMayChange = true;
     if (python && text === "Path") {
       const group = inlineGroup(tokens, i + 1);
       const path = group?.args.length === 1 ? literalPath(group.args[0]) : undefined;
@@ -225,13 +260,23 @@ export function literalInlineWriteTargets(
         );
       const chained =
         tokens[group.end + 1]?.text === "." &&
-        /^(?:write|writelines)$/.test(tokens[group.end + 2]?.text ?? "");
-      if (!writes && !chained) continue;
+        FILE_WRITE_METHOD.test(tokens[group.end + 2]?.text ?? "");
+      const contextMode =
+        mode?.[0]?.text === "mode" && mode[1]?.text === "=" ? mode.slice(2) : mode;
+      const contextWrites =
+        firstStatement === i - 1 &&
+        tokens[firstStatement]?.text === "with" &&
+        group.args.length === 2 &&
+        literalPath(contextMode) !== undefined
+          ? pythonContextWrites(tokens, group.end + 2)
+          : [];
+      if (!writes && !chained && contextWrites.length === 0) continue;
       const path = fileArgument(code, tokens, group.args[0]);
       if (path === undefined) return null;
       targets.push(path);
       modeled.add(i);
       if (chained) modeled.add(group.end + 2);
+      for (const write of contextWrites) modeled.add(write);
     } else if (python && /^(?:write_text|write_bytes)$/.test(text)) {
       const receiver = tokens[i - 2]?.text ?? "";
       const path =
