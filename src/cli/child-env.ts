@@ -48,10 +48,9 @@ export function verifyThrottleEnv(
   );
 }
 
-export function hookEnv(): { claudeProjectDir: string | undefined; stopBase: string | undefined } {
+export function hookEnv(): { claudeProjectDir: string | undefined } {
   return {
     claudeProjectDir: process.env["CLAUDE_PROJECT_DIR"],
-    stopBase: process.env["OD_HARNESS_BASE"],
   };
 }
 

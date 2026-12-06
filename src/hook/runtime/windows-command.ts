@@ -3,6 +3,7 @@ import { win32 as path } from "node:path";
 import { childEnv } from "../../cli/child-env.ts";
 
 const extensions = [".com", ".exe", ".bat", ".cmd"];
+const unusablePathErrors = new Set(["EACCES", "EPERM", "EINVAL", "ENOTDIR"]);
 
 function resolveExecutable(
   cwd: string,
@@ -27,7 +28,13 @@ function resolveExecutable(
   for (const directory of directories) {
     for (const suffix of suffixes) {
       const candidate = path.resolve(cwd, directory, executable + suffix);
-      if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      try {
+        if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (explicitPath || !code || !unusablePathErrors.has(code)) throw error;
+        break;
+      }
     }
   }
   throw new Error("Hook command could not complete (ENOENT: Windows executable not found)");
@@ -70,8 +77,10 @@ export function windowsStopCommand(
   if (!/\.(?:cmd|bat)$/i.test(file)) return { executable: file, args };
 
   const systemRoot = get("SYSTEMROOT");
-  if (!systemRoot || !path.isAbsolute(systemRoot)) {
-    throw new Error("Windows Stop batch commands require an absolute SystemRoot to find cmd.exe");
+  if (!systemRoot || !/^[a-z]:[\\/]/i.test(systemRoot)) {
+    throw new Error(
+      "Windows Stop batch commands require a drive-letter absolute SystemRoot to find cmd.exe",
+    );
   }
   const words = [
     quoteBatchWord(file, "path"),
