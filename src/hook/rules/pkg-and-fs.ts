@@ -342,6 +342,12 @@ function evaluateTarExtract(
   let extracts = false;
   let dir: string | null = cmd.cwd;
   let unknownDirectory = cmd.cwdUnknown;
+  let rootDestination = false;
+  const destinations = new Set<string>();
+  const changeDirectory = (target: string | null): void => {
+    dir = resolveTarDirectory(target, dir, ctx, caseInsensitive);
+    unknownDirectory ||= dir === null;
+  };
   for (let i = 0; i < cmd.args.length; i++) {
     const arg = cmd.args[i];
     const prefix = arg?.value ?? arg?.segments?.[0] ?? "";
@@ -353,10 +359,8 @@ function evaluateTarExtract(
       const target = prefix.includes("=")
         ? (arg?.value?.slice(flag.length + 1) ?? null)
         : (cmd.args[++i]?.value ?? null);
-      if (flag === "--directory") {
-        dir = resolveTarDirectory(target, dir, ctx, caseInsensitive);
-        unknownDirectory ||= dir === null;
-      }
+      if (flag === "--directory") changeDirectory(target);
+      if (flag === "--files-from") destinations.add(dir ?? cmd.cwd);
     } else if (prefix.startsWith("-")) {
       const valueIndex = prefix.search(TAR_SHORT_VALUE_FLAGS);
       extracts ||= prefix.slice(1, valueIndex < 0 ? undefined : valueIndex).includes("x");
@@ -365,41 +369,43 @@ function evaluateTarExtract(
         arg?.value === null || valueIndex + 1 < prefix.length
           ? (arg?.value?.slice(valueIndex + 1) ?? null)
           : (cmd.args[++i]?.value ?? null);
-      if (prefix[valueIndex] === "C") {
-        dir = resolveTarDirectory(target, dir, ctx, caseInsensitive);
-        unknownDirectory ||= dir === null;
-      }
+      if (prefix[valueIndex] === "C") changeDirectory(target);
+      if (prefix[valueIndex] === "T") destinations.add(dir ?? cmd.cwd);
     } else if (i === 0 && /^[a-zA-Z]+$/.test(prefix)) {
       extracts = prefix.includes("x");
       for (const flag of prefix) {
         if (!TAR_SHORT_VALUE_FLAGS.test(flag)) continue;
         const target = cmd.args[++i]?.value ?? null;
-        if (flag === "C") {
-          dir = resolveTarDirectory(target, dir, ctx, caseInsensitive);
-          unknownDirectory ||= dir === null;
-        }
+        if (flag === "C") changeDirectory(target);
+        if (flag === "T") destinations.add(dir ?? cmd.cwd);
       }
+    } else {
+      destinations.add(dir ?? cmd.cwd);
     }
   }
   if (!extracts) return;
 
-  const { relPath } = resolveRepoRelative(dir ?? cmd.cwd, cmd.cwd, ctx.repoRoot, caseInsensitive);
-  const protectedPath =
-    relPath === null
-      ? null
-      : classifyProtectedPath(relPath, ctx.config, {
-          caseInsensitive,
-          recursiveRemovalOrMove: true,
-        });
-  if (protectedPath && protectedPath.kind !== "none") {
-    verdicts.push(
-      makeVerdict(
-        "shell-write-protected",
-        ctx,
-        `\`tar -x\` extracts archive entries into protected path '${protectedPath.pattern}'.`,
-      ),
-    );
-  } else if (unknownDirectory || relPath === ".") {
+  destinations.add(dir ?? cmd.cwd);
+  for (const destination of destinations) {
+    const { relPath } = resolveRepoRelative(destination, cmd.cwd, ctx.repoRoot, caseInsensitive);
+    if (relPath === null) continue;
+    rootDestination ||= relPath === ".";
+    const protectedPath = classifyProtectedPath(relPath, ctx.config, {
+      caseInsensitive,
+      recursiveRemovalOrMove: true,
+    });
+    if (protectedPath.kind !== "none") {
+      verdicts.push(
+        makeVerdict(
+          "shell-write-protected",
+          ctx,
+          `\`tar -x\` extracts archive entries into protected path '${protectedPath.pattern}'.`,
+        ),
+      );
+      return;
+    }
+  }
+  if (unknownDirectory || rootDestination) {
     verdicts.push(
       makeVerdict(
         "shell-opaque-write",

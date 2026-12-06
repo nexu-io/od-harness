@@ -491,6 +491,136 @@ const cases: readonly Case[] = [
     command: "tar -xfCarchive.tar -C output",
     decisions: ALLOW,
   },
+  ...[
+    ["python3 -c", "from os import chdir as cd; cd('.git'); open('config', 'w').write('x')"],
+    [
+      "python3 -c",
+      "import os; change = os.fchdir; change(fd); open('.git', 'r'); open('config', 'w')",
+    ],
+    ["node -e", "const { chdir: cd } = process; cd('.git'); fs.writeFileSync('config', 'x')"],
+    ["node -e", "const cd = process['chdir']; cd('.git'); fs.writeFileSync('config', 'x')"],
+  ].map(([interpreter, code]): Case => ({
+    name: "relative write after a directory change through " + code,
+    command: interpreter + ' "' + code + '"',
+    decisions: DENY,
+  })),
+  {
+    name: "ordinary chdir strings beside a literal write",
+    command: program(
+      "node",
+      "console.log('chdir'); fs.writeFileSync('README.md', 'see AGENTS.md')",
+    ),
+    decisions: ALLOW,
+  },
+  {
+    name: "JavaScript regex exec receives data",
+    command: program("node", "console.log(/foo/.exec('git push origin main'))"),
+    decisions: ALLOW,
+  },
+  ...[
+    "from subprocess import *; run(['git', 'push', 'origin', 'main'])",
+    "from subprocess import *; Popen(shell=True, args='git push origin main')",
+    "from os import *; system('git push origin main')",
+    "from os import *; execvp('git', ['other-argv0', 'push', 'origin', 'main'])",
+    "from os import *; spawnl(P_WAIT, 'git', 'other-argv0', 'push', 'origin', 'main')",
+  ].map((code): Case => ({
+    name: "Python wildcard import execution " + code,
+    command: program("python3", code),
+    decisions: DENY,
+  })),
+  {
+    name: "Python wildcard import leaves other receivers and data alone",
+    command: program(
+      "python3",
+      "from subprocess import *; obj.run('git push origin main'); run(['git', 'status'], input='git push origin main')",
+    ),
+    decisions: ALLOW,
+  },
+  ...[
+    "system(['git', 'other-argv0'], 'push', 'origin', 'main')",
+    "system ['git', 'other-argv0'], 'push', 'origin', 'main'",
+    "Process.spawn({'A'=>'1'}, ['git', 'other-argv0'], 'push', 'origin', 'main', chdir: '.')",
+  ].map((code): Case => ({
+    name: "Ruby execution with an overridden argv0 " + code,
+    command: program("ruby", code),
+    decisions: DENY,
+  })),
+  {
+    name: "Ruby argv0 is separate from the command arguments",
+    command: program("ruby", "system(['git', 'push'], 'origin', 'main')"),
+    decisions: ALLOW,
+  },
+  ...["if (true) { } ", "foo()\n"].map((prefix): Case => ({
+    name: "JavaScript regex pair after " + JSON.stringify(prefix),
+    command: program(
+      "node",
+      prefix +
+        "/'/.test('a'); require('child_process').execSync('git push origin main'); /'/.test('b')",
+    ),
+    decisions: DENY,
+  })),
+  {
+    name: "JavaScript regex with flags after a control block",
+    command: program("node", "if (false) {} /'/g.exec('git push origin main')"),
+    decisions: ALLOW,
+  },
+  {
+    name: "JavaScript division continues across a newline",
+    command: program("node", "const x = 10\n / Number(execSync('git push origin main')) / 2"),
+    decisions: DENY,
+  },
+  {
+    name: "JavaScript division follows an object literal",
+    command: program("node", "const x = {} / Number(execSync('git push origin main')) / 2"),
+    decisions: DENY,
+  },
+  {
+    name: "tar earlier protected destination with a member",
+    command: "tar -xf a.tar -C .git config -C /tmp",
+    decisions: DENY,
+  },
+  {
+    name: "tar member before a directory option uses the working directory",
+    command: "tar -xf a.tar package.json --directory=/tmp",
+    decisions: ASK,
+  },
+  {
+    name: "tar unresolved directory stays gated with a later absolute destination",
+    command: 'tar -xf a.tar -C "$DEST" entry -C /tmp',
+    decisions: ASK,
+  },
+  {
+    name: "tar checks destinations of members and the final destination",
+    command: "tar xCf output a.tar entry --directory=/project/.git -- config",
+    decisions: DENY,
+  },
+  {
+    name: "tar consecutive directory changes before any member",
+    command: "tar -xf a.tar -C . -C /tmp entry",
+    decisions: ALLOW,
+  },
+  ...[
+    "with open('README.md', 'w') as f: f.write('see AGENTS.md')",
+    "with open('README.md', 'w') as f:\n    f.write('see AGENTS.md')\n    f.writelines(['package.json'])",
+  ].map((code): Case => ({
+    name: "Python context manager writes protected filenames as data " + JSON.stringify(code),
+    command: program("python3", code),
+    decisions: ALLOW,
+  })),
+  ...[
+    "with open(path, 'w') as f: f.write('see AGENTS.md')",
+    "open = get_opener()\nwith open('README.md', 'w') as f: f.write('see AGENTS.md')",
+    "with open('README.md', **options) as f: f.write('see AGENTS.md')",
+    "with open('README.md', 'w', opener=custom) as f: f.write('see AGENTS.md')",
+    "with open('AGENTS.md', 'w') as f: f.write('text')",
+    "with open('README.md', 'w') as f: f.write('see AGENTS.md'); obj.f.write('text')",
+    "with open('README.md', 'w') as f: f = get_file(); f.write('see AGENTS.md')",
+    "with open('README.md', 'w') as f: f.write('see AGENTS.md'); open(path, 'w').write('text')",
+  ].map((code): Case => ({
+    name: "Python context manager keeps protected or unresolved writes gated " + code,
+    command: program("python3", code),
+    decisions: DENY,
+  })),
 ];
 
 describe("pre-bash false-positive regressions", () => {

@@ -1,6 +1,7 @@
 import {
   inlineGroup,
   inlineStatement,
+  REGEXP_TOKEN,
   tokenizeInlineCode,
   type InlineToken,
 } from "./inline-tokens.ts";
@@ -56,6 +57,13 @@ function commandArgument(
 ): InlineCommand | null {
   const operand = args[0];
   if (!operand?.length) return null;
+  if (interpreter === "ruby" && BARE_EXEC.test(name) && operand[0]?.text === "[") {
+    const pair = inlineGroup(operand, 0);
+    const program = pair?.args[0];
+    if (program && pair?.args.length === 2 && pair.end === operand.length - 1) {
+      return positionalCommand([program, ...args.slice(1)], code);
+    }
+  }
   const python = interpreter.startsWith("python");
   const program = staticString(operand);
   const list = argv(operand, python);
@@ -146,8 +154,12 @@ function pythonOsCommand(
   return positionalCommand([program, ...args.slice(offset + 2, end)], code);
 }
 
-function pythonImports(tokens: readonly InlineToken[]): Map<string, string> {
+function pythonImports(tokens: readonly InlineToken[]): {
+  bindings: Map<string, string>;
+  starModules: Set<string>;
+} {
   const bindings = new Map<string, string>();
+  const starModules = new Set<string>();
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i]?.text !== "import") continue;
     const statement = inlineStatement(tokens, i + 1);
@@ -159,13 +171,24 @@ function pythonImports(tokens: readonly InlineToken[]): Map<string, string> {
       if (!name) continue;
       const local = as?.text === "as" && alias ? alias.text : name.text;
       if (module === "subprocess" || module === "os") {
-        bindings.set(local, module + "." + name.text);
+        if (name.text === "*") starModules.add(module);
+        else bindings.set(local, module + "." + name.text);
       } else if (module === undefined && (name.text === "subprocess" || name.text === "os")) {
         bindings.set(local, name.text);
       }
     }
   }
-  return bindings;
+  return { bindings, starModules };
+}
+
+function pythonStarOwner(starModules: ReadonlySet<string> | undefined, name: string) {
+  if (starModules?.has("subprocess") && EXEC_MODULE_CALLS.get("subprocess")?.test(name)) {
+    return "subprocess";
+  }
+  if (starModules?.has("os") && (OS_EXEC.test(name) || /^(?:system|popen)$/.test(name))) {
+    return "os";
+  }
+  return undefined;
 }
 
 function callCommands(
@@ -212,7 +235,7 @@ export function extractInlineCommands(code: string, interpreter: string): Inline
       ? [{ script: null, hint: code }]
       : [];
   }
-  const bindings = python ? pythonImports(tokens) : new Map<string, string>();
+  const imports = python ? pythonImports(tokens) : undefined;
   const result: InlineCommand[] = [];
   for (let i = 0; i < tokens.length && result.length < MAX_COMMANDS; i++) {
     const token: InlineToken | undefined = tokens[i];
@@ -255,16 +278,20 @@ export function extractInlineCommands(code: string, interpreter: string): Inline
         : undefined;
     const open = bracketName === undefined ? i + 1 : i + 2;
     const receiver = member ? tokens[i - 2]?.text : undefined;
-    const imported = member ? undefined : bindings.get(text)?.split(".");
-    const owner = (receiver && (bindings.get(receiver) ?? receiver)) ?? imported?.[0];
+    const imported = member ? undefined : imports?.bindings.get(text)?.split(".");
+    const owner = member
+      ? (imports?.bindings.get(receiver ?? "") ?? receiver)
+      : (imported?.[0] ?? pythonStarOwner(imports?.starModules, text));
     const name = bracketName ?? imported?.[1] ?? text;
-    if (owner === "/" && name === "exec") continue;
+    if (owner === REGEXP_TOKEN && name === "exec") continue;
     if (!EXEC_CALLS.test(name) && !EXEC_MODULE_CALLS.get(owner ?? "")?.test(name)) continue;
     const parenthesized = tokens[open]?.text === "(";
     const bare =
       (ruby || perl) &&
       BARE_EXEC.test(name) &&
-      (tokens[open]?.literal !== undefined || /^[{$]/.test(tokens[open]?.text ?? ""));
+      (tokens[open]?.literal !== undefined ||
+        /^[{$]/.test(tokens[open]?.text ?? "") ||
+        (ruby && tokens[open]?.text === "["));
     if (!parenthesized && !bare) continue;
     const group = parenthesized ? inlineGroup(tokens, open) : inlineStatement(tokens, open);
     const commands = group
