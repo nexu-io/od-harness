@@ -449,7 +449,7 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
     COMPILER_CODES.every((code) => compilerCodes.has(code)),
     [...compilerCodes].join(", "),
   );
-  for (const preset of ["react-compiler", "type-aware"]) {
+  for (const preset of ["react-compiler", "strict-types", "testing", "type-aware"]) {
     const subpath = `presets/${preset}.json`;
     const specifier = `@opendesignai/harness/${subpath}`;
     const resolved = run(process.execPath, ["-p", `require.resolve("${specifier}")`], app);

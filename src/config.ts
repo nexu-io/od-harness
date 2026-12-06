@@ -24,5 +24,7 @@ export const presets = {
   "platform-boundary": "./node_modules/@opendesignai/harness/presets/platform-boundary.json",
   product: "./node_modules/@opendesignai/harness/presets/product.json",
   "react-compiler": "./node_modules/@opendesignai/harness/presets/react-compiler.json",
+  "strict-types": "./node_modules/@opendesignai/harness/presets/strict-types.json",
+  testing: "./node_modules/@opendesignai/harness/presets/testing.json",
   "type-aware": "./node_modules/@opendesignai/harness/presets/type-aware.json",
 } as const;
