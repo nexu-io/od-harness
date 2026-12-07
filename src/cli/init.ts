@@ -12,7 +12,7 @@ import {
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AGY_SETTINGS, claudeSettings, CODEX_SETTINGS } from "./agent-hooks.ts";
-import { CODEX_CONFIG, codexConfig } from "./agent-sandbox.ts";
+import { claudePaths, CODEX_CONFIG, codexConfig, codexPaths } from "./agent-sandbox.ts";
 import { CODEX_HOOKS, parseProjectJson, projectRoot, readProjectFile } from "./agent-project.ts";
 import { checkCodeowners } from "./codeowners.ts";
 import { CODEX_RULES } from "./codex-rules.ts";
@@ -148,14 +148,21 @@ export function runInit(
 ): { ok: boolean; errors: string[]; notes: string[] } {
   const root = projectRoot(cwd);
   const notes: string[] = [];
-  const sandbox = readHarnessHooks(root).sandbox === true;
+  const harness = readHarnessHooks(root);
+  const sandbox = harness.sandbox ?? [];
   const skillFileMap = bundledSkillFiles();
   const skills = [
     ...new Set([...skillFileMap.keys()].map((file) => file.split("/")[2] ?? "")),
   ].filter((name) => name.startsWith("od-"));
-  const templates: Record<string, (existing: string | undefined) => string | undefined> = {
+  const denyFiles = harness.denyFiles ?? [];
+  // A string is the content, `undefined` removes a file init owns, `null` leaves a user's file alone.
+  const templates: Record<string, (existing: string | undefined) => string | undefined | null> = {
     [CLAUDE_SETTINGS]: (existing: string | undefined) => {
-      const settings = claudeSettings(existing, CLAUDE_SETTINGS, sandbox);
+      const settings = claudeSettings(
+        existing,
+        CLAUDE_SETTINGS,
+        sandbox.includes("claude") ? claudePaths(skills, denyFiles) : undefined,
+      );
       if (
         existing !== undefined &&
         isDeepStrictEqual(settings, parseProjectJson(existing, CLAUDE_SETTINGS))
@@ -166,7 +173,8 @@ export function runInit(
     [CODEX_HOOKS]: () => json(CODEX_SETTINGS),
     ".codex/rules/od-harness.rules": () => CODEX_RULES,
     ".agents/hooks.json": () => json(AGY_SETTINGS),
-    [CODEX_CONFIG]: (existing: string | undefined) => codexConfig(existing, sandbox, skills),
+    [CODEX_CONFIG]: (existing: string | undefined) =>
+      codexConfig(existing, sandbox.includes("codex"), codexPaths(skills, denyFiles)),
     "CLAUDE.md": () => "@AGENTS.md\n",
     [ATTRIBUTES]: (existing: string | undefined) => gitAttributes(existing ?? "", notes),
   };
@@ -175,11 +183,12 @@ export function runInit(
     const existing = readProjectFile(root, file);
     const expected = template(existing);
     // An optional file (the Codex sandbox config) that init neither needs nor owns.
-    if (expected === undefined && existing === undefined) return [];
+    if (expected === null || (expected === undefined && existing === undefined)) return [];
     return [
       {
         file,
         mode,
+        existing,
         expected,
         matches:
           expected !== undefined &&
@@ -205,6 +214,12 @@ export function runInit(
             : "differs from generated configuration";
       errors.push(`${file} ${state}. Run od-harness init.`);
     } else if (expected === undefined) {
+      // Only the file init planned to remove: a concurrent edit makes it the user's again.
+      const planned = files.find((entry) => entry.file === file)?.existing;
+      if (planned === undefined || readProjectFile(root, file) !== planned) {
+        errors.push(`${file} changed while od-harness init ran. Run od-harness init again.`);
+        continue;
+      }
       rmSync(path.join(root, file));
       notes.push(`Removed ${file}`);
     } else {

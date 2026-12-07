@@ -1,12 +1,23 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  claudePaths,
+  CLAUDE_MARKER,
   claudeSandbox,
   CODEX_CONFIG,
   codexConfig,
   codexPaths,
+  nonPortablePatterns,
   sandboxPatterns,
 } from "../../src/cli/agent-sandbox.ts";
 import { readHarnessHooks } from "../../src/cli/config.ts";
@@ -17,97 +28,107 @@ import { createRepo, type TempRepo } from "./repo.ts";
 
 const SKILLS = ["od-feature-intake", "od-pre-pr-review"];
 const FILE = ".claude/settings.json";
+const PATHS = claudePaths(SKILLS);
 
 describe("sandbox paths", () => {
-  it("derives the sandbox paths from the D-class patterns without Git metadata", () => {
+  it("derives the sandbox paths from the D-class patterns and denyFiles, without Git metadata", () => {
     expect(sandboxPatterns()).toEqual(
       D_CLASS_PATTERNS.filter((pattern) => pattern !== ".git" && !pattern.startsWith(".git/")),
     );
-    expect(sandboxPatterns()).toContain("oxlint-suppressions.json");
+    expect(sandboxPatterns(["policies/lock.json"])).toContain("policies/lock.json");
     expect(sandboxPatterns().some((pattern) => pattern.startsWith(".git"))).toBe(false);
   });
 
-  it("gives Codex only exact paths and folder paths, with skills expanded", () => {
-    const paths = codexPaths(SKILLS);
-    expect(paths).toContain("oxlint-suppressions.json");
-    expect(paths).toContain(".agents/skills/od-pre-pr-review/**");
-    expect(paths).toContain(".claude/skills/od-feature-intake/**");
-    expect(paths).toContain("node_modules/@opendesignai/harness/**");
-    expect(paths).not.toContain("node_modules/@opendesignai/harness");
-    for (const entry of paths) {
+  it("expands skill folders for both agents and keeps Codex to exact and folder paths", () => {
+    expect(PATHS).toContain("./.agents/skills/od-pre-pr-review/**");
+    expect(PATHS).not.toContain("./.agents/skills/od-*/**");
+    expect(claudePaths(SKILLS, ["policies/lock.json"])).toContain("./policies/lock.json");
+    const codex = codexPaths(SKILLS);
+    expect(codex).toContain("oxlint-suppressions.json");
+    expect(codex).toContain(".claude/skills/od-feature-intake/**");
+    expect(codex).toContain("node_modules/@opendesignai/harness/**");
+    expect(codex).not.toContain("node_modules/@opendesignai/harness");
+    for (const entry of codex) {
       expect(entry.replace(/\/\*\*$/, ""), entry).not.toMatch(/[*?[\]{}]/);
     }
-    expect(paths.some((entry) => entry.startsWith(".agents/rules/"))).toBe(false);
+    expect(nonPortablePatterns(SKILLS)).toContain(".agents/rules/od-*.md");
+    expect(nonPortablePatterns(SKILLS).some((entry) => entry.includes("/skills/"))).toBe(false);
   });
 });
 
 describe("Claude Code sandbox settings", () => {
-  it("adds the protected paths and keeps the user's sandbox settings", () => {
-    const merged = claudeSandbox(
-      {
-        excludedCommands: ["docker"],
-        filesystem: { denyWrite: ["./secrets"], allowWrite: ["/x"] },
-      },
-      true,
-      FILE,
-    );
-    expect(merged).toMatchObject({
+  it("writes the sandbox key it owns and refreshes it", () => {
+    const generated = claudeSandbox(undefined, true, FILE, PATHS);
+    expect(generated).toEqual({
       enabled: true,
       allowUnsandboxedCommands: false,
-      excludedCommands: ["docker"],
-      filesystem: { allowWrite: ["/x"] },
+      filesystem: { denyWrite: [CLAUDE_MARKER, ...PATHS] },
     });
-    const deny = (merged?.["filesystem"] as { denyWrite: string[] } | undefined)?.denyWrite ?? [];
-    expect(deny[0]).toBe("./secrets");
-    expect(deny).toContain("./oxlint-suppressions.json");
-    expect(deny).toContain("./**/node_modules/@opendesignai/harness/**");
-    expect(new Set(deny).size).toBe(deny.length);
-    expect(claudeSandbox(merged, true, FILE)).toEqual(merged);
+    const older = { ...generated, filesystem: { denyWrite: [CLAUDE_MARKER, "./old.json"] } };
+    expect(claudeSandbox(older, true, FILE, PATHS)).toEqual(generated);
+    expect(claudeSandbox(older, false, FILE, PATHS)).toBeUndefined();
   });
 
-  it("removes only what init added when the option is turned off", () => {
-    expect(claudeSandbox(claudeSandbox(undefined, true, FILE), false, FILE)).toBeUndefined();
-    const user = { enabled: true, filesystem: { denyWrite: ["./secrets"] } };
-    expect(claudeSandbox(claudeSandbox(user, true, FILE), false, FILE)).toEqual({
-      filesystem: { denyWrite: ["./secrets"] },
-    });
-    expect(claudeSandbox(user, false, FILE)).toEqual(user);
-    expect(claudeSandbox(undefined, false, FILE)).toBeUndefined();
-  });
-
-  it("rejects malformed sandbox settings", () => {
-    expect(() => claudeSandbox([], true, FILE)).toThrow("sandbox must be an object");
-    expect(() => claudeSandbox({ filesystem: { denyWrite: [1] } }, true, FILE)).toThrow(
-      "denyWrite must be an array of strings",
+  it.each([
+    ["switches only", { enabled: true, allowUnsandboxedCommands: false }],
+    [
+      "the generated shape",
+      {
+        enabled: true,
+        allowUnsandboxedCommands: false,
+        filesystem: { denyWrite: ["./oxlint-suppressions.json"] },
+      },
+    ],
+    [
+      "overlapping paths",
+      {
+        enabled: true,
+        allowUnsandboxedCommands: false,
+        filesystem: { denyWrite: ["./oxlint-suppressions.json", "./private"] },
+        network: { allowedDomains: ["example.com"] },
+      },
+    ],
+    ["the opposite switches", { enabled: false, allowUnsandboxedCommands: true }],
+    [
+      "a disabled filesystem",
+      { enabled: true, allowUnsandboxedCommands: false, filesystem: { disabled: true } },
+    ],
+  ])("keeps a user's sandbox settings with %s and refuses to replace them", (_name, user) => {
+    expect(claudeSandbox(user, false, FILE, PATHS)).toEqual(user);
+    expect(() => claudeSandbox(user, true, FILE, PATHS)).toThrow(
+      `${FILE} already has sandbox settings`,
     );
   });
 });
 
 describe("Codex sandbox profile", () => {
-  it("puts the managed block before the user's tables and removes it again", () => {
-    const user = '[mcp_servers.docs]\ncommand = "docs"\n';
-    const enabled = codexConfig(user, true, SKILLS) ?? "";
-    expect(enabled.startsWith("# od-harness:begin sandbox\ndefault_permissions = ")).toBe(true);
-    expect(enabled).toContain(
+  const generated = codexConfig(undefined, true, codexPaths(SKILLS)) ?? "";
+
+  it("writes the whole file with one root key and removes only its own file", () => {
+    expect(generated.split("\n").filter((line) => line.startsWith("default_permissions"))).toEqual([
+      'default_permissions = "od-harness"',
+    ]);
+    expect(generated).toContain(
       'permissions.od-harness.filesystem.":workspace_roots"."oxlint-suppressions.json" = "read"',
     );
-    expect(enabled.endsWith(`\n\n${user}`)).toBe(true);
-    expect(enabled.split("\n").filter((line) => line.startsWith("["))).toEqual([
-      "[mcp_servers.docs]",
-    ]);
-    expect(codexConfig(enabled, true, SKILLS)).toBe(enabled);
-    expect(codexConfig(enabled, false, SKILLS)).toBe(user);
-    expect(codexConfig(codexConfig(undefined, true, SKILLS), false, SKILLS)).toBeUndefined();
-    expect(codexConfig(undefined, false, SKILLS)).toBeUndefined();
-    expect(codexConfig(user, false, SKILLS)).toBe(user);
+    expect(generated.split("\n").some((line) => line.startsWith("["))).toBe(false);
+    expect(codexConfig(generated, true, codexPaths(SKILLS))).toBe(generated);
+    expect(codexConfig(generated.replaceAll("\n", "\r\n"), false, [])).toBeUndefined();
+    expect(codexConfig(undefined, false, [])).toBeUndefined();
   });
 
-  it("keeps CRLF line endings and rejects a broken block", () => {
-    const enabled = codexConfig("x = 1\r\n", true, SKILLS) ?? "";
-    expect(enabled.includes("\n") && !/[^\r]\n/.test(enabled)).toBe(true);
-    expect(() => codexConfig("# od-harness:begin sandbox\nx = 1\n", true, SKILLS)).toThrow(
-      "unmatched od-harness sandbox block",
-    );
+  it.each([
+    ["an empty file", ""],
+    ["whitespace and CRLF", "  \r\n\r\n"],
+    ["a default permission", 'default_permissions = ":read-only"\n'],
+    [
+      "markers inside a string",
+      'developer_instructions = """\n# Generated by od-harness init (hooks.sandbox). Do not edit.\n"""\n',
+    ],
+    ["the generated file with a user key", `${generated}model = "x"\n`],
+  ])("leaves a user's file with %s alone and refuses to replace it", (_name, user) => {
+    expect(codexConfig(user, false, [])).toBeNull();
+    expect(() => codexConfig(user, true, [])).toThrow("has settings that od-harness did not write");
   });
 });
 
@@ -122,11 +143,13 @@ describe("init with hooks.sandbox", () => {
   afterEach(() => repo.cleanup());
 
   const read = (file: string) => readFileSync(path.join(repo.dir, file), "utf8");
+  const config = (sandbox: unknown) =>
+    repo.write(".harness/config.json", JSON.stringify({ hooks: { sandbox } }));
 
   it("writes and removes the sandbox configuration with the option", () => {
-    repo.write(".harness/config.json", JSON.stringify({ hooks: { sandbox: true } }));
+    config(true);
     expect(runInit(repo.dir, false).notes).toContain(`Wrote ${CODEX_CONFIG}`);
-    const settings = JSON.parse(read(".claude/settings.json")) as Record<string, unknown>;
+    const settings = JSON.parse(read(FILE)) as Record<string, unknown>;
     expect(settings["sandbox"]).toMatchObject({ enabled: true, allowUnsandboxedCommands: false });
     // Claude Code applies Edit denials to sandboxed commands, which would stop Git itself.
     const deny = (settings["permissions"] as { deny: string[] }).deny;
@@ -135,15 +158,12 @@ describe("init with hooks.sandbox", () => {
     expect(read(CODEX_CONFIG)).toContain('default_permissions = "od-harness"');
     expect(runInit(repo.dir, false).notes).toEqual([]);
 
-    repo.write(".harness/config.json", JSON.stringify({ hooks: { sandbox: false } }));
+    config(false);
     expect(runInit(repo.dir, true).errors).toContain(
       `${CODEX_CONFIG} is no longer generated. Run od-harness init.`,
     );
-    expect(runInit(repo.dir, false).notes).toEqual([
-      "Wrote .claude/settings.json",
-      `Removed ${CODEX_CONFIG}`,
-    ]);
-    const restored = JSON.parse(read(".claude/settings.json")) as Record<string, unknown>;
+    expect(runInit(repo.dir, false).notes).toEqual([`Wrote ${FILE}`, `Removed ${CODEX_CONFIG}`]);
+    const restored = JSON.parse(read(FILE)) as Record<string, unknown>;
     expect(restored).not.toHaveProperty("sandbox");
     expect(restored["permissions"]).toMatchObject({
       deny: expect.arrayContaining(["Edit(/.git/**)", "Edit(/.git)"]),
@@ -151,15 +171,57 @@ describe("init with hooks.sandbox", () => {
     expect(runInit(repo.dir, false).notes).toEqual([]);
   });
 
-  it("leaves a user's Codex config alone while the option is off", () => {
-    repo.write(CODEX_CONFIG, 'model = "x"\n');
+  it("configures only the agents listed in the option", () => {
+    config(["claude"]);
     runInit(repo.dir, false);
-    expect(read(CODEX_CONFIG)).toBe('model = "x"\n');
+    expect(JSON.parse(read(FILE))).toHaveProperty("sandbox");
+    expect(existsSync(path.join(repo.dir, CODEX_CONFIG))).toBe(false);
+    config(["codex"]);
+    runInit(repo.dir, false);
+    expect(JSON.parse(read(FILE))).not.toHaveProperty("sandbox");
+    expect(read(CODEX_CONFIG)).toContain('default_permissions = "od-harness"');
   });
 
-  it("rejects a non-boolean option", () => {
-    repo.write(".harness/config.json", JSON.stringify({ hooks: { sandbox: "yes" } }));
-    expect(() => readHarnessHooks(repo.dir)).toThrow("hooks.sandbox must be a boolean");
+  it("leaves a user's sandbox settings and Codex config alone while the option is off", () => {
+    const sandbox = {
+      enabled: true,
+      allowUnsandboxedCommands: false,
+      filesystem: { denyWrite: ["./oxlint-suppressions.json", "./private"] },
+    };
+    repo.write(FILE, JSON.stringify({ sandbox }));
+    repo.write(CODEX_CONFIG, 'model = "x"\r\n');
+    runInit(repo.dir, false);
+    expect(JSON.parse(read(FILE))["sandbox"]).toEqual(sandbox);
+    expect(read(CODEX_CONFIG)).toBe('model = "x"\r\n');
+    expect(runInit(repo.dir, true).errors.join("\n")).not.toContain(CODEX_CONFIG);
+  });
+
+  it("refuses to turn the option on over user settings without writing anything", () => {
+    repo.write(CODEX_CONFIG, 'default_permissions = ":read-only"\n');
+    config(true);
+    expect(() => runInit(repo.dir, false)).toThrow("has settings that od-harness did not write");
+    expect(existsSync(path.join(repo.dir, FILE))).toBe(false);
+    expect(read(CODEX_CONFIG)).toBe('default_permissions = ":read-only"\n');
+  });
+
+  it("refuses to turn the Claude Code sandbox on while hooks are disabled", () => {
+    const settings = JSON.stringify({
+      disableAllHooks: true,
+      permissions: { deny: ["Edit(/.git/**)", "Edit(/.git)"] },
+    });
+    repo.write(FILE, settings);
+    config(["claude"]);
+    expect(() => runInit(repo.dir, false)).toThrow("Remove disableAllHooks");
+    expect(read(FILE)).toBe(settings);
+  });
+
+  it("rejects an invalid option", () => {
+    for (const value of ["yes", ["agy"], [true]]) {
+      config(value);
+      expect(() => readHarnessHooks(repo.dir), JSON.stringify(value)).toThrow(
+        'hooks.sandbox must be a boolean or a list of "claude" and "codex"',
+      );
+    }
   });
 });
 
@@ -175,17 +237,16 @@ describe.skipIf(process.platform === "win32")("sandbox temporary directories", (
     rmSync(temp, { recursive: true, force: true });
   });
 
-  it("lists Claude Code's sandbox TMPDIR and resolves a private state directory there", () => {
+  it("lists only private sandbox directories of the current user", () => {
     const uid = process.getuid?.() ?? 0;
     vi.stubEnv("CLAUDE_CODE_TMPDIR", temp);
-    expect(sandboxTempDirectories()).toEqual([
-      `/tmp/claude-${uid}`,
-      temp,
-      path.join(temp, `claude-${uid}`),
-    ]);
+    mkdirSync(path.join(temp, `claude-${uid}`));
+    chmodSync(path.join(temp, `claude-${uid}`), 0o777);
+    const listed = sandboxTempDirectories();
+    expect(listed).toContain(temp);
+    expect(listed).not.toContain(path.join(temp, `claude-${uid}`));
     const dir = stateDirectory(true, temp);
     expect(dir.endsWith(`od-harness-${uid}`)).toBe(true);
-    mkdirSync(path.join(temp, "other"));
     writeFileSync(path.join(dir, "probe"), "");
     expect(stateDirectory(false, temp)).toBe(dir);
   });

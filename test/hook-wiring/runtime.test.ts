@@ -675,10 +675,18 @@ describe("post-tool feedback and Stop gate", () => {
     expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe("checked\n");
   });
 
-  it.skipIf(process.platform === "win32")(
-    "reuses a receipt written by a verify inside Claude Code's sandbox",
-    () => {
-      verifyForStop(["--quick"]);
+  it.skipIf(process.platform === "win32").each([
+    ["reuses", ["claude"], "Reused the od-harness verify receipt for this worktree.", "checked\n"],
+    ["ignores", undefined, undefined, "checked\nchecked\n"],
+  ] as const)(
+    "%s a receipt from Claude Code's sandbox with hooks.sandbox %j",
+    (_verb, sandboxAgents, message, checks) => {
+      verifyForStop(
+        ["--quick"],
+        undefined,
+        undefined,
+        sandboxAgents ? { sandbox: sandboxAgents } : {},
+      );
       writeFileSync(path.join(root, "src/example.ts"), "export const version = 2;\n");
       // Claude Code gives sandboxed commands TMPDIR=$CLAUDE_CODE_TMPDIR; its hooks keep the host's.
       const sandboxTmp = path.join(sandbox, "claude-tmp");
@@ -702,11 +710,9 @@ describe("post-tool feedback and Stop gate", () => {
         },
       );
       expect(stopRun.status, stopRun.stderr).toBe(0);
-      expect(JSON.parse(stopRun.stdout)["systemMessage"]).toBe(
-        "Reused the od-harness verify receipt for this worktree.",
-      );
-      // Only the verify run executed the configured check; Stop did not run it again.
-      expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe("checked\n");
+      if (message) expect(JSON.parse(stopRun.stdout)["systemMessage"]).toBe(message);
+      // Without the preset Stop runs the configured check itself.
+      expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe(checks);
     },
   );
 
@@ -1195,6 +1201,7 @@ function verifyForStop(
   args: string[],
   run = "echo checked >> node_modules/checks",
   command = ["od-harness"],
+  extraHooks: Record<string, unknown> = {},
 ): void {
   const shim = "node_modules/.bin/od-harness";
   if (process.platform === "win32") {
@@ -1206,7 +1213,7 @@ function verifyForStop(
   write(
     ".harness/config.json",
     JSON.stringify({
-      hooks: { stopCommand: [...command, "verify", ...args] },
+      hooks: { stopCommand: [...command, "verify", ...args], ...extraHooks },
       verify: {
         lint: false,
         size: false,

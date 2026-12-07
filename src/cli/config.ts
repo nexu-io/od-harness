@@ -20,8 +20,8 @@ export interface HarnessConfig {
 
 export interface HarnessHooks extends HookConfig {
   readonly independentReview?: boolean;
-  /** Generate OS sandbox rules for shell commands on Claude Code and Codex (docs/sandbox.md). */
-  readonly sandbox?: boolean;
+  /** Agents whose OS sandbox `od-harness init` configures for shell commands (docs/sandbox.md). */
+  readonly sandbox?: readonly SandboxAgent[];
   readonly stopCommand?: readonly [string, ...string[]];
   readonly base?: string;
 }
@@ -100,6 +100,23 @@ function strings(value: unknown, field: string): string[] {
   return value as string[];
 }
 
+const SANDBOX_AGENTS = ["claude", "codex"] as const;
+type SandboxAgent = (typeof SANDBOX_AGENTS)[number];
+
+function sandboxAgents(value: unknown): SandboxAgent[] {
+  if (value === true) return [...SANDBOX_AGENTS];
+  if (value === false) return [];
+  if (
+    Array.isArray(value) &&
+    value.every((agent) => SANDBOX_AGENTS.includes(agent as SandboxAgent))
+  ) {
+    return SANDBOX_AGENTS.filter((agent) => value.includes(agent));
+  }
+  throw new HarnessConfigError(
+    `${HARNESS_CONFIG}: hooks.sandbox must be a boolean or a list of "claude" and "codex"`,
+  );
+}
+
 export function readHarnessHooks(cwd: string): HarnessHooks {
   const { hooks, verify } = readHarnessSettings(cwd);
   const result: {
@@ -107,7 +124,7 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     gateFiles?: string[];
     denyFiles?: string[];
     independentReview?: boolean;
-    sandbox?: boolean;
+    sandbox?: SandboxAgent[];
     stopCommand?: [string, ...string[]];
     base?: string;
   } = {};
@@ -119,13 +136,15 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     for (const key of ["integrationBranches", "gateFiles", "denyFiles"] as const) {
       if (fields[key] !== undefined) result[key] = strings(fields[key], key);
     }
-    for (const key of ["independentReview", "sandbox"] as const) {
-      if (fields[key] === undefined) continue;
-      if (typeof fields[key] !== "boolean") {
-        throw new HarnessConfigError(`${HARNESS_CONFIG}: hooks.${key} must be a boolean`);
+    if (fields.independentReview !== undefined) {
+      if (typeof fields.independentReview !== "boolean") {
+        throw new HarnessConfigError(
+          `${HARNESS_CONFIG}: hooks.independentReview must be a boolean`,
+        );
       }
-      result[key] = fields[key];
+      result.independentReview = fields.independentReview;
     }
+    if (fields.sandbox !== undefined) result.sandbox = sandboxAgents(fields.sandbox);
     if (fields.stopCommand !== undefined) {
       const command: unknown = fields.stopCommand;
       if (

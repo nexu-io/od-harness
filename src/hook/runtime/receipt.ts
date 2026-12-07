@@ -44,10 +44,13 @@ function receiptFile(root: string, create: boolean): string {
   return path.join(stateDirectory(create), receiptName(root));
 }
 
-/** The host receipt, then receipts written by a verify inside Claude Code's sandbox. */
-function receiptCandidates(root: string): string[] {
+/**
+ * The host receipt, then, for a Claude Code session with the sandbox preset on, receipts written
+ * by a verify inside the sandbox.
+ */
+function receiptCandidates(root: string, sandbox: boolean): string[] {
   const files = [receiptFile(root, false)];
-  for (const temp of sandboxTempDirectories()) {
+  for (const temp of sandbox ? sandboxTempDirectories() : []) {
     try {
       files.push(path.join(stateDirectory(false, temp), receiptName(root)));
     } catch {
@@ -167,11 +170,12 @@ export function canReuseVerifyReceipt(
   command: readonly string[],
   stopBase: string,
   fingerprint: string,
+  sandbox = false,
 ): boolean {
   const options = localStopVerify(root, command);
   if (!options) return false;
   try {
-    const receipt = receiptCandidates(root)
+    const receipt = receiptCandidates(root, sandbox)
       .map((file) => {
         try {
           const contents = readOptional(file);

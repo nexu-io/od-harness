@@ -120,7 +120,17 @@ export function sandboxTempDirectories(): string[] {
   if (configured && path.isAbsolute(configured)) {
     candidates.push(configured, path.join(configured, `claude-${uid}`));
   }
-  return [...new Set(candidates)];
+  // Only a directory of the current user that nobody else can write: its entries cannot be
+  // replaced by another user between the checks and the read.
+  return [...new Set(candidates)].filter((dir) => {
+    try {
+      const stat = lstatSync(realpathSync.native(dir));
+      return stat.isDirectory() && stat.uid === uid && (stat.mode & 0o022) === 0;
+    } catch {
+      // fail-open: a missing sandbox directory holds no receipt.
+      return false;
+    }
+  });
 }
 
 function stateFile(agent: AgentKind, session: string): string {

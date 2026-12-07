@@ -247,6 +247,7 @@ async function checkChangesForStop(
   repo: Repository,
   command: readonly [string, ...string[]],
   cached: RepositoryState["checked"],
+  sandbox: boolean,
 ) {
   try {
     // Keep time to record the outcome even when Git or the command runs out of time.
@@ -258,7 +259,7 @@ async function checkChangesForStop(
     const needsCheck =
       fingerprint !== null && (cached?.fingerprint !== fingerprint || cached.status === 2);
     const reused =
-      needsCheck && canReuseVerifyReceipt(checkIO, repo.root, command, base, fingerprint);
+      needsCheck && canReuseVerifyReceipt(checkIO, repo.root, command, base, fingerprint, sandbox);
     const checked =
       needsCheck && !reused
         ? await runStopCheck(checkIO, repo.root, command, fingerprint)
@@ -374,6 +375,7 @@ export async function stop(
       repo,
       command,
       original.checked,
+      input.agent === "cc" && (repo.config.sandbox ?? []).includes("claude"),
     );
     let result = await updateState(io, input.agent, session, (state): StopResult => {
       const entry = state.repositories[repo.root];

@@ -95,11 +95,16 @@ function userHookGroups(value: unknown, field: string): unknown[] {
   });
 }
 
+/**
+ * Merge od-harness hooks and deny rules into `.claude/settings.json`. `sandboxPaths` turns on the
+ * OS sandbox preset with those `denyWrite` paths (docs/sandbox.md).
+ */
 export function claudeSettings(
   content: string | undefined,
   file: string,
-  sandbox = false,
+  sandboxPaths?: readonly string[],
 ): Record<string, unknown> {
+  const sandbox = sandboxPaths !== undefined;
   const existing = content === undefined ? {} : parseProjectJson(content, file);
   const hooks = record(existing["hooks"] ?? {});
   const permissions = record(existing["permissions"] ?? {});
@@ -108,7 +113,13 @@ export function claudeSettings(
   if (!Array.isArray(deny) || deny.some((entry: unknown) => typeof entry !== "string")) {
     throw new UsageError(`${file} permissions.deny must be an array of strings`);
   }
-  const sandboxSettings = claudeSandbox(existing["sandbox"], sandbox, file);
+  if (sandbox && existing["disableAllHooks"] === true) {
+    // Without hooks nothing would guard `.git` once its edit rules are gone.
+    throw new UsageError(
+      `Remove disableAllHooks from ${file} before turning on hooks.sandbox: the sandbox leaves .git to the hooks.`,
+    );
+  }
+  const sandboxSettings = claudeSandbox(existing["sandbox"], sandbox, file, sandboxPaths ?? []);
   const managed = sandbox ? CC_DENY.filter((rule) => !CC_GIT_DENY.includes(rule)) : CC_DENY;
   const userDeny = sandbox ? deny.filter((rule: string) => !CC_GIT_DENY.includes(rule)) : deny;
   const { sandbox: _previous, ...rest } = existing;
