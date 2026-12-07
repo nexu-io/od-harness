@@ -101,6 +101,23 @@ Stop can reuse a successful [verification receipt](verify.md#local-verification-
 
 Eligible commands are `od-harness verify`, `pnpm exec od-harness verify` and `npx --no-install od-harness verify` with local verify options. `pnpm verify` and `pnpm run verify` are also eligible if the root `package.json` has a plain `od-harness verify` script with literal arguments and no `preverify` or `postverify` scripts. An unavailable or incompatible receipt leaves the configured check in place. `verify --ci` always runs independently of receipts. Receipts share the trust boundary of the hook session state: a process running as the same user can write them, so they only skip local work, and CI remains the merge gate.
 
+### Independent contract review
+
+To check whether a green change still violates a documented contract, enable the reviewer in the repository's `.harness/config.json`. Keep any other verify and hook settings.
+
+```json
+{
+  "hooks": {
+    "stopCommand": ["pnpm", "exec", "od-harness", "verify", "--quick"],
+    "independentReview": true
+  }
+}
+```
+
+The default is off. Each opted-in host needs a native `claude` executable on PATH that supports `--safe-mode` and can use Sonnet. All three writers send selected source hunks to this provider. The reviewer starts a fresh session with only the packaged review instructions and selected diff. Stop first requires a successful configured check or a matching verify receipt. It skips unchanged and documentation-only diffs.
+
+A finding gives the writer a path, line and correction. Claude Code and Codex receive `block`. An idle Antigravity session receives `continue`. One review can spend one of the two existing blocks per round. An unavailable review, exhausted budget or unresolved finding on continuation allows Stop with a `NOT VERIFIED` notice (stderr on Antigravity). A new risky edit in the same round can require manual review. The review uses at most 30 seconds inside the existing Stop deadline. [Selection, costs and limits](decisions/0008-independent-review.md)
+
 ## Local decision log
 
 Each `pre-bash` and `pre-edit` decision adds one JSON line, including plain
@@ -137,6 +154,13 @@ notice. Unsafe or unreadable state paths produce one line of guidance on
 stderr and exit code 2. Decision counts measure recorded interventions.
 Estimating a false-positive rate also requires identifying which interventions
 were incorrect.
+
+Each independently triggered Stop review adds one row with rule ID
+`independent-review`, verdict `reviewResult` (`clean`, `finding` or `unavailable`)
+and the actual hook decision. It stores neither the diff nor the finding text in
+the decision log. The report includes `independentReview.triggered` and
+`independentReview.blocked`. Triggers include attempts that could not reach a
+verdict. Replaying a notice on continuation adds no attempt.
 
 ## Three-agent capability and verification matrix
 

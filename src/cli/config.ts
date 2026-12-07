@@ -19,6 +19,7 @@ export interface HarnessConfig {
 }
 
 export interface HarnessHooks extends HookConfig {
+  readonly independentReview?: boolean;
   readonly stopCommand?: readonly [string, ...string[]];
   readonly base?: string;
 }
@@ -103,6 +104,7 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     integrationBranches?: string[];
     gateFiles?: string[];
     denyFiles?: string[];
+    independentReview?: boolean;
     stopCommand?: [string, ...string[]];
     base?: string;
   } = {};
@@ -113,6 +115,14 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     const fields = hooks as Record<string, unknown>;
     for (const key of ["integrationBranches", "gateFiles", "denyFiles"] as const) {
       if (fields[key] !== undefined) result[key] = strings(fields[key], key);
+    }
+    if (fields.independentReview !== undefined) {
+      if (typeof fields.independentReview !== "boolean") {
+        throw new HarnessConfigError(
+          `${HARNESS_CONFIG}: hooks.independentReview must be a boolean`,
+        );
+      }
+      result.independentReview = fields.independentReview;
     }
     if (fields.stopCommand !== undefined) {
       const command: unknown = fields.stopCommand;

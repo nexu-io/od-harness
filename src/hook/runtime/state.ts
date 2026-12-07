@@ -17,18 +17,20 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { repositoryRoot } from "../../cli/git.ts";
 import type { AgentKind } from "../types.ts";
-import type { FileStamp } from "./fingerprints.ts";
+import type { FileStamp, ShellReviewSnapshot } from "./fingerprints.ts";
 import { missing, readOptional, type HookIO } from "./io.ts";
 
 interface Snapshot {
   readonly root: string;
   readonly worktree: string;
+  readonly reviewSnapshot?: ShellReviewSnapshot;
   readonly files: Record<string, FileStamp>;
 }
 
 export interface RepositoryState {
   readonly projectRoot: string;
   dirty: boolean;
+  reviewPaths?: string[];
   revision?: number;
   notifiedDirectories: string[];
   protectedChanges: Record<string, FileStamp | null>;
@@ -36,11 +38,17 @@ export interface RepositoryState {
   checked?: { fingerprint: string | null; status: 0 | 1 | 2; notice: string };
 }
 
+interface StopProgress {
+  blocks: number;
+  round?: string;
+  review?: { root: string; fingerprint: string; notice?: string };
+}
+
 export interface SessionState {
   version: 1;
   repositories: Record<string, RepositoryState>;
   pending: Record<string, Snapshot[]>;
-  stopProgress: Record<string, { blocks: number; round?: string }>;
+  stopProgress: Record<string, StopProgress>;
   pendingNotice?: string;
   injectedNotice?: string;
 }

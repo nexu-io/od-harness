@@ -18,7 +18,7 @@ const HOOKS_REPORT_USAGE = "Usage: od-harness hooks report [--days N] [--format 
 
 interface DecisionRow {
   agent: AgentKind;
-  decision: PreToolDecision;
+  decision: PreToolDecision | "block";
   ruleId: string;
   reason: string;
   command?: string;
@@ -26,7 +26,7 @@ interface DecisionRow {
 
 interface Group {
   agent: AgentKind;
-  decision: PreToolDecision;
+  decision: PreToolDecision | "block";
   ruleId: string;
   count: number;
 }
@@ -41,6 +41,7 @@ function parseRow(line: string): DecisionRow | undefined {
       (row.decision === "allow" ||
         row.decision === "allow-with-notice" ||
         row.decision === "ask" ||
+        row.decision === "block" ||
         row.decision === "deny") &&
       typeof row.ruleId === "string" &&
       /^[a-z0-9-]+$/.test(row.ruleId) &&
@@ -93,6 +94,7 @@ function summarize(days: number, full: boolean) {
   const agents = { cc: 0, codex: 0, agy: 0 };
   const interventions = new Map<string, { ruleId: string; count: number; exampleReason: string }>();
   const commandSamples: Omit<DecisionRow, "reason">[] = [];
+  const independentReview = { triggered: 0, blocked: 0 };
   let total = 0;
   let skipped = 0;
 
@@ -104,6 +106,10 @@ function summarize(days: number, full: boolean) {
     }
     const { agent, decision, ruleId, reason, command } = row;
     total++;
+    if (ruleId === "independent-review") {
+      independentReview.triggered++;
+      if (decision === "block") independentReview.blocked++;
+    }
     agents[agent]++;
     const key = `${agent}/${decision}/${ruleId}`;
     const group = grouped.get(key) ?? { agent, decision, ruleId, count: 0 };
@@ -135,7 +141,15 @@ function summarize(days: number, full: boolean) {
     .toSorted((a, b) => b.count - a.count || a.ruleId.localeCompare(b.ruleId))
     .map((rule) => ({ ...rule, ratio: rule.count / total }));
   const notes = skipped > 0 ? [`Skipped ${skipped} invalid decision log rows.`] : [];
-  return { days, total, groups, topRules, notes, ...(full ? { commandSamples } : {}) };
+  return {
+    days,
+    total,
+    independentReview,
+    groups,
+    topRules,
+    notes,
+    ...(full ? { commandSamples } : {}),
+  };
 }
 
 function percentage(ratio: number): string {
@@ -169,6 +183,11 @@ export function runHooksReport(args: string[]): number {
     return 0;
   }
   print("hooks report", { ok: true, errors: [], notes: stats.notes }, summary);
+  if (stats.independentReview.triggered) {
+    console.log(
+      `  Independent reviews: ${stats.independentReview.triggered} triggered, ${stats.independentReview.blocked} blocked`,
+    );
+  }
   for (const { agent, decision, ruleId, count, ratio, agentRatio } of stats.groups) {
     console.log(
       `  ${agent} ${decision} ${ruleId}: ${count} (${percentage(ratio)} overall, ${percentage(agentRatio)} of ${agent})`,

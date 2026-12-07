@@ -1,0 +1,136 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import path from "node:path";
+import { verifyBase } from "../../cli/verify-config.ts";
+import type { AgentKind, HookOutcome } from "../types.ts";
+import { recordReview, type ReviewLogResult } from "./decision-log.ts";
+import { changesFingerprint } from "./fingerprints.ts";
+import { HookIO } from "./io.ts";
+import type { Repository } from "./repository.ts";
+import { reviewPatches, type ReviewPatch } from "./review-diff.ts";
+import { runReviewer } from "./reviewer.ts";
+import { setStopUnverified, stateDirectory, updateState } from "./state.ts";
+
+type ReviewOutcome = Extract<HookOutcome, { decision: "allow" | "allow-with-notice" | "block" }>;
+
+const ALLOW: ReviewOutcome = { decision: "allow" };
+
+function unverified(detail: string): ReviewOutcome {
+  return {
+    decision: "allow-with-notice",
+    ruleId: "independent-review",
+    notice: `NOT VERIFIED: ${detail}`,
+  };
+}
+
+interface VerifiedChange {
+  agent: AgentKind;
+  session: string;
+  repo: Repository;
+  round: string | undefined;
+  revision: number | undefined;
+  paths: readonly string[] | undefined;
+  base: string;
+  fingerprint: string;
+}
+
+export async function reviewVerifiedChange(
+  io: HookIO,
+  change: VerifiedChange,
+): Promise<HookOutcome> {
+  const { agent, session, repo, round, revision, base, fingerprint } = change;
+  const { root } = repo;
+  const budget = new HookIO(Math.min(30_000, io.remaining() - 1000));
+  let patches: ReviewPatch[] = [];
+  let detail = "";
+  try {
+    patches = reviewPatches(budget, root, base, change.paths);
+  } catch (error) {
+    detail = error instanceof Error ? error.message : "Could not collect the review diff.";
+  }
+  const claim = await updateState(io, agent, session, (state): ReviewOutcome | "claimed" => {
+    const progress = state.stopProgress[repo.projectRoot];
+    const entry = state.repositories[root];
+    if (!progress || progress.round !== round || !entry || entry.revision !== revision)
+      return unverified("The worktree changed before independent review.");
+    if (!patches.length && !detail) {
+      entry.dirty = false;
+      return ALLOW;
+    }
+    const previous = progress.review;
+    if (!previous) {
+      // Reserve before starting the CLI so concurrent Stop deliveries share one attempt.
+      progress.review = { root, fingerprint };
+      return "claimed";
+    }
+    if (previous.notice === undefined)
+      return unverified("Independent review already started in this round.");
+    entry.dirty = false;
+    const same = previous.root === root && previous.fingerprint === fingerprint;
+    if (same && !previous.notice) return ALLOW;
+    setStopUnverified(root, true);
+    return unverified(
+      same
+        ? previous.notice
+        : "The changes differ from the independent review already attempted this round. Check the revised contract manually.",
+    );
+  });
+  if (claim !== "claimed")
+    return claim ?? unverified("The worktree changed before independent review.");
+
+  let result: ReviewLogResult = "unavailable";
+  let moved = false;
+  if (!detail) {
+    try {
+      const cwd = mkdtempSync(path.join(stateDirectory(), "review-"));
+      try {
+        const findings = await runReviewer(cwd, patches, budget.remaining());
+        const currentBase = verifyBase(
+          root,
+          undefined,
+          repo.config.base,
+          undefined,
+          budget.git.bind(budget),
+        );
+        if (currentBase !== base || changesFingerprint(budget, root, base) !== fingerprint) {
+          moved = true;
+          detail = "The change or its base moved during independent review.";
+        } else {
+          result = findings.length ? "finding" : "clean";
+          detail = findings.length
+            ? `Independent review found a contract violation. Fix it and rerun verification.\n${findings.join("\n")}`
+            : "";
+        }
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    } catch (error) {
+      result = "unavailable";
+      detail = error instanceof Error ? error.message : "Independent review could not complete.";
+    }
+  }
+  const outcome = await updateState(io, agent, session, (state): ReviewOutcome => {
+    const progress = state.stopProgress[repo.projectRoot];
+    const entry = state.repositories[root];
+    if (progress?.round !== round || !progress?.review) {
+      result = "unavailable";
+      return unverified("The review round changed.");
+    }
+    if (!entry || entry.revision !== revision) {
+      result = "unavailable";
+      progress.review.notice = "The worktree changed during independent review.";
+      return unverified(progress.review.notice);
+    }
+    progress.review.notice = detail;
+    const block = result === "finding" && progress.blocks < 2;
+    entry.dirty = block || moved;
+    setStopUnverified(root, result !== "clean" && !block);
+    if (block) {
+      progress.blocks++;
+      return { decision: "block", reason: detail };
+    }
+    return detail ? unverified(detail) : ALLOW;
+  });
+  const final = outcome ?? unverified("The change moved during independent review.");
+  recordReview(agent, root, outcome ? result : "unavailable", final.decision);
+  return final;
+}
