@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -437,6 +438,29 @@ describe("post-tool feedback and Stop gate", () => {
       expect(decision(invoke(agent, "stop", stop(agent)))).toBe("allow");
     },
   );
+
+  it("checks file contents and symlink targets inside a linked harness install", () => {
+    const install = path.join(sandbox, "harness");
+    const target = path.join(sandbox, "target.json");
+    renameSync(pkg, install);
+    symlinkSync(install, pkg, "junction");
+    writeFileSync(path.join(install, "data.json"), '{"x":1}');
+    writeFileSync(target, '{"x":1}');
+    symlinkSync(target, path.join(install, "linked.json"), "file");
+
+    const payload = bash("codex", "node script.mjs");
+    expect(decision(invoke("codex", "pre-bash", payload))).toBe("allow");
+    writeFileSync(path.join(install, "data.json"), '{"x":2}');
+    writeFileSync(target, '{"x":2}');
+    const after = invoke("codex", "post-tool", payload);
+    expect(after.output["systemMessage"]).toContain(
+      "- node_modules/@opendesignai/harness/data.json",
+    );
+    expect(after.output["systemMessage"]).toContain(
+      "- node_modules/@opendesignai/harness/linked.json",
+    );
+    expect(decision(invoke("codex", "stop", stop("codex")))).toBe("block");
+  });
 
   it("skips pure Q&A, unchanged shell calls and non-idle Antigravity", () => {
     hooks({ stopCommand: [process.execPath, "-e", "process.exit(1)"] });

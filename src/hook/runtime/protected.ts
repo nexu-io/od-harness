@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readdirSync, type Stats } from "node:fs";
 import path from "node:path";
 import {
   classifyProtectedPath,
@@ -23,11 +23,11 @@ const FILES = [
   ".agents/hooks.json",
 ];
 
-function walk(io: HookIO, file: string, visit: (file: string) => void): void {
+function walk(io: HookIO, file: string, visit: (file: string, stat: Stats) => void): void {
   io.remaining();
   try {
     const stat = lstatSync(file);
-    visit(file);
+    visit(file, stat);
     if (stat.isDirectory()) {
       for (const entry of readdirSync(file)) walk(io, path.join(file, entry), visit);
     }
@@ -68,10 +68,12 @@ export function protectedSnapshot(io: HookIO, repo: Repository, platform: Platfo
   const { root, config } = repo;
   const insensitive = isCaseInsensitivePlatform(platform);
   const snapshot: Snapshot = Object.create(null) as Snapshot;
-  const add = (file: string, key: string): void => {
-    const value = stamp(io, file);
+  const add = (file: string, key: string, canonicalTreeStat?: Stats): void => {
+    const value = stamp(io, file, canonicalTreeStat);
     if (!value) return;
-    const actual = canonicalPath(file);
+    // A walk from a canonical root only descends through real directories.
+    const actual =
+      canonicalTreeStat && !canonicalTreeStat.isSymbolicLink() ? file : canonicalPath(file);
     const target = actual === file ? null : stamp(io, actual);
     snapshot[key] = target ? { ...value, hash: `${value.hash}:${target.hash}` } : value;
   };
@@ -130,9 +132,9 @@ export function protectedSnapshot(io: HookIO, repo: Repository, platform: Platfo
     const actual = canonicalPath(install);
     if (actual !== install) {
       const alias = path.relative(root, install).split(path.sep).join("/");
-      walk(io, actual, (file) => {
+      walk(io, actual, (file, stat) => {
         const relative = path.relative(actual, file).split(path.sep).join("/");
-        add(file, relative ? `${alias}/${relative}` : alias);
+        add(file, relative ? `${alias}/${relative}` : alias, stat);
       });
     }
     const store = path.join(dir, ".pnpm");
