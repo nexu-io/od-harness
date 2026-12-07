@@ -2,7 +2,7 @@ import { execFile, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { reviewerEnv } from "../../cli/child-env.ts";
-import type { ReviewPatch } from "./review-diff.ts";
+import { hunkHeader, type ReviewPatch } from "./review-diff.ts";
 
 import { windowsStopCommand } from "./windows-command.ts";
 
@@ -18,7 +18,9 @@ function instructions(): string {
 }
 
 function inHunk(patch: ReviewPatch, line: number): boolean {
-  for (const match of patch.diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
+  for (const record of patch.diff.split("\n")) {
+    const match = hunkHeader.exec(record);
+    if (!match) continue;
     const within = (start: string, count: string | undefined) =>
       line >= Number(start) && line < Number(start) + Number(count ?? 1);
     if (within(match[1]!, match[2]) || within(match[3]!, match[4])) return true;

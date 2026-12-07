@@ -9,6 +9,8 @@ export interface ReviewPatch {
   diff: string;
 }
 
+export const hunkHeader: RegExp = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
 const MAX_PATCH_BYTES = 16 * 1024;
 const source = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt)$/i;
 const gateConfig =
@@ -21,21 +23,34 @@ export function eligibleReviewFile(file: string): boolean {
   return source.test(file) || gateConfig.test(file);
 }
 
+// Git prefixes every content record. Only LF can introduce another header.
+function* sections(lines: string[], starts: (line: string) => boolean): Generator<string[]> {
+  let start = -1;
+  for (const [index, line] of lines.entries()) {
+    if (!starts(line)) continue;
+    if (start >= 0) yield lines.slice(start, index);
+    start = index;
+  }
+  if (start >= 0) yield lines.slice(start);
+}
+
 function riskyPatch(file: string, diff: string): boolean {
   const gate = gateConfig.test(file);
-  return diff.split(/^@@ .*? @@.*$/m).some((hunk) => {
-    const handler = /\bcatch\b|@throws\b/.test(hunk);
-    return hunk
-      .split("\n")
-      .some(
+  for (const hunk of sections(diff.split("\n"), (line) => hunkHeader.test(line))) {
+    const handler = hunk.some((line) => /\bcatch\b|@throws\b/.test(line));
+    if (
+      hunk.some(
         (line) =>
           /^[+-]/.test(line) &&
           (testPath.test(file) ||
             riskLine.test(line) ||
             (handler && /\breturn\b|\b(?:console|logger)\.(?:error|warn)\b/.test(line)) ||
             (gate && /\b(?:branches|functions|lines|statements)\b.*\d/i.test(line))),
-      );
-  });
+      )
+    )
+      return true;
+  }
+  return false;
 }
 
 function newFileDiff(file: string): string {
@@ -96,12 +111,17 @@ export function reviewPatches(
       "--",
       ...pathspecs,
     ]);
-    for (const section of diff.split(/^diff --git /m)) {
-      const header = /^--- (.+)\n\+\+\+ (.+)\n(?=@@ )/m.exec(section);
-      if (!header) continue;
-      const file = headerPath(header[2] === "/dev/null" ? header[1]! : header[2]!);
+    const lines = diff.split("\n");
+    if (lines.at(-1) === "") lines.pop();
+    for (const section of sections(lines, (line) => line.startsWith("diff --git "))) {
+      const first = section.findIndex((line) => hunkHeader.test(line));
+      if (first < 3) continue;
+      const oldPath = section[first - 2]!;
+      const newPath = section[first - 1]!;
+      if (!oldPath.startsWith("--- ") || !newPath.startsWith("+++ ")) continue;
+      const file = headerPath((newPath === "+++ /dev/null" ? oldPath : newPath).slice(4));
       if (!selected(file)) continue;
-      const hunks = section.slice(header.index + header[0].length);
+      const hunks = section.slice(first).join("\n");
       if (view === "index" && working.get(file) === hunks) continue;
       add(file, view, hunks);
       if (view === "worktree") working.set(file, hunks);

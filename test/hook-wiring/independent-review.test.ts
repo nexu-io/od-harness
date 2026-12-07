@@ -391,3 +391,19 @@ it("reviews only session-touched paths on a branch with an existing risky diff",
   expect(review).toHaveBeenCalledTimes(1);
   expect(review.mock.calls[0]?.[1].map((patch) => patch.path)).toEqual(["src/new.ts"]);
 });
+it.each(["\r", "\u2028", "\u2029"])(
+  "keeps later Git hunks after inline file-header text (%j)",
+  (separator) => {
+    const gap = "const unchanged = 1;\n".repeat(32);
+    repo.write(file, "// original\n" + gap + "read();\n");
+    base = repo.commit();
+    repo.write(
+      file,
+      "// label" + separator + "diff --git a/sample b/sample\n" + gap + "assert(read());\n",
+    );
+    const selected = patches();
+    expect(selected).toHaveLength(1);
+    expect(selected[0]?.diff).toContain("+assert(read());");
+    expect(selected[0]?.diff).toContain(separator + "diff --git ");
+  },
+);

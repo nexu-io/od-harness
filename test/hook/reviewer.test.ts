@@ -97,3 +97,15 @@ it("passes only a selected provider's routing and credentials", async () => {
   `);
   await expect(runReviewer(scratch, [], 5000)).resolves.toEqual([]);
 });
+it.each(["\r", "\u2028", "\u2029"])(
+  "checks finding locations against LF-delimited hunk headers (%j)",
+  async (separator) => {
+    const patch = {
+      path: "check.ts",
+      view: "worktree" as const,
+      diff: "@@ -1 +1 @@\n-old\n+label" + separator + "@@ -7 +7 @@\n",
+    };
+    stub("", '[{path: patches[0].path, line: 7, reason: "Check the location."}]');
+    await expect(runReviewer(scratch, [patch], 5000)).rejects.toThrow("invalid verdict");
+  },
+);
