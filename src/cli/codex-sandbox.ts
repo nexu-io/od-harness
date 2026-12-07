@@ -176,12 +176,20 @@ export function codexConfig(
           : undefined;
   if (userDefault === PROFILE) {
     notes.push(
-      `${CODEX_CONFIG} selects the ${PROFILE} profile, which the block defines: workspace writes except the D-class paths. It replaces a personal profile of that name; see docs/sandbox.md.`,
+      `${CODEX_CONFIG} selects the ${PROFILE} profile, which the block defines: workspace writes except the D-class paths. Its base and keys replace those of a personal profile of that name; see docs/sandbox.md.`,
+    );
+  }
+  const extending = Object.entries(profiles(settings))
+    .filter(([, profile]) => object(profile)?.["extends"] === PROFILE)
+    .map(([name]) => name);
+  if (extending.length > 0) {
+    notes.push(
+      `${CODEX_CONFIG} has profiles that extend ${PROFILE} (${extending.join(", ")}); they now get workspace writes except the D-class paths. See docs/sandbox.md.`,
     );
   }
   if (choice) {
     notes.push(
-      `${CODEX_CONFIG} keeps ${choice}. The ${PROFILE} profile is defined but not the default; see docs/sandbox.md.`,
+      `${CODEX_CONFIG} keeps ${choice}. The project file does not select the ${PROFILE} profile, but a personal default or profile that names ${PROFILE} gets this definition; see docs/sandbox.md.`,
     );
   }
   const setDefault =

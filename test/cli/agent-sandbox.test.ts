@@ -349,6 +349,12 @@ describe("Codex sandbox merge", () => {
     );
   });
 
+  it("says which project profiles extend its profile", () => {
+    const user = 'default_permissions = "team"\npermissions.team.extends = "od-harness"\n';
+    const on = codexConfig(user, true, undefined, CODEX_PATHS);
+    expect(on.notes.join("\n")).toContain("profiles that extend od-harness (team)");
+  });
+
   it("says that a file selecting its profile gets workspace writes", () => {
     const user = 'default_permissions = "od-harness"\nsandbox_mode = "read-only"\n';
     const on = codexConfig(user, true, undefined, CODEX_PATHS);
@@ -411,7 +417,7 @@ describe("Codex sandbox merge", () => {
       (tomlValue(user) as Record<string, unknown>)["sandbox_mode"],
     );
     expect(value["default_permissions"]).not.toBe("od-harness");
-    expect(on.notes.join("\n")).toContain("is defined but not the default");
+    expect(on.notes.join("\n")).toContain("does not select the od-harness profile");
     expect(codexConfig(on.content ?? "", false, on.record, CODEX_PATHS).content).toBe(user);
   });
 
