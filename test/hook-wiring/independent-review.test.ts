@@ -286,7 +286,7 @@ it.skipIf(process.platform === "win32")(
     const body = `
     const fs = require("node:fs");
     const args = process.argv.slice(2);
-    const prompt = args[args.indexOf("--system-prompt") + 1];
+    const prompt = fs.readFileSync(args[args.indexOf("--system-prompt-file") + 1], "utf8");
     const input = JSON.parse(fs.readFileSync(0, "utf8"));
     if (input.length !== 1 || input[0].path !== "src/check.ts" || !input[0].diff.includes("@throws")
       || !prompt.includes("Independent review") || !prompt.includes("od/no-swallowed-catch")

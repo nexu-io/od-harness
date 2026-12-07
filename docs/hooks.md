@@ -114,7 +114,11 @@ To check whether a green change still violates a documented contract, enable the
 }
 ```
 
-The default is off. Each opted-in host needs a native `claude` executable on PATH that supports `--safe-mode` and can use Sonnet. All three writers send selected source hunks to this provider. The reviewer starts a fresh session with only the packaged review instructions and selected diff. Stop first requires a successful configured check or a matching verify receipt. It skips unchanged and documentation-only diffs.
+The default is off. Each opted-in host needs a Sonnet-capable `claude` on PATH with `--safe-mode` and `--system-prompt-file` support. Windows accepts both a native executable and an npm `claude.cmd` shim. The prompt is a private temporary file and only its relative path appears on the command line. [Claude CLI flags](https://code.claude.com/docs/en/cli-reference#system-prompt-flags)
+
+All three writers send selected source hunks to this provider. The reviewer starts a fresh session with only the packaged review instructions and selected diff. Stop first requires a successful configured check or a matching verify receipt. It skips unchanged and documentation-only diffs.
+
+The child inherits named variables for executable and profile lookup, temporary storage and locale. Claude API keys, OAuth access tokens, API and gateway routing, proxy settings and CA or mTLS configuration can pass through. Explicit cloud provider switches also enable their own endpoint and account settings. For AWS, use a configured profile, workload identity or a Bedrock-specific bearer token. General AWS access keys, unrelated service credentials and parent session variables stay in the parent. [Reviewer environment and variable references](decisions/0008-independent-review.md#reviewer-environment)
 
 A finding gives the writer a path, line and correction. Claude Code and Codex receive `block`. An idle Antigravity session receives `continue`. One review can spend one of the two existing blocks per round. An unavailable review, exhausted budget or unresolved finding on continuation allows Stop with a `NOT VERIFIED` notice (stderr on Antigravity). A new risky edit in the same round can require manual review. The review uses at most 30 seconds inside the existing Stop deadline. [Selection, costs and limits](decisions/0008-independent-review.md)
 

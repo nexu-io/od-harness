@@ -1,8 +1,10 @@
-import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { childEnv } from "../../cli/child-env.ts";
+import { reviewerEnv } from "../../cli/child-env.ts";
 import type { ReviewPatch } from "./review-diff.ts";
+
+import { windowsStopCommand } from "./windows-command.ts";
 
 function instructions(): string {
   const dir = path.resolve(
@@ -56,12 +58,14 @@ function findings(output: string, patches: readonly ReviewPatch[]): string[] {
 }
 
 export async function runReviewer(
-  cwd: string,
+  scratch: string,
   patches: readonly ReviewPatch[],
   timeout: number,
 ): Promise<string[]> {
-  const env = childEnv({});
-  delete env.CLAUDECODE;
+  const cwd = path.join(scratch, "work");
+  mkdirSync(cwd, { mode: 0o700 });
+  writeFileSync(path.join(scratch, "prompt.md"), instructions(), { flag: "wx", mode: 0o600 });
+  const env = reviewerEnv();
   const args = [
     "-p",
     "--safe-mode",
@@ -74,33 +78,67 @@ export async function runReviewer(
     "--no-session-persistence",
     "--output-format",
     "json",
-    "--system-prompt",
-    instructions(),
+    "--system-prompt-file",
+    "../prompt.md",
   ];
   const result = await new Promise<string>((resolve, reject) => {
+    const unavailable =
+      "Reviewer unavailable. Check the Claude CLI, authentication and connectivity.";
+    let command;
+    try {
+      command =
+        process.platform === "win32"
+          ? windowsStopCommand(cwd, "claude", args, env)
+          : { executable: "claude", args };
+    } catch {
+      reject(new Error(unavailable));
+      return;
+    }
+    const { executable, args: argv, ...options } = command;
+    let batchTimer: NodeJS.Timeout | undefined;
+    let timedOut = false;
     const child = execFile(
-      "claude",
-      args,
+      executable,
+      argv,
       {
         cwd,
         env,
-        timeout,
+        ...options,
+        timeout: options.windowsVerbatimArguments ? 0 : timeout,
         encoding: "utf8",
         killSignal: "SIGKILL",
         maxBuffer: 64 * 1024,
         windowsHide: true,
       },
       (error, stdout) => {
-        if (!error) resolve(stdout);
-        else if (error.killed) reject(new Error("Reviewer timed out or was terminated."));
-        else
-          reject(
-            new Error(
-              "Reviewer unavailable. Check the Claude CLI, authentication and connectivity.",
-            ),
-          );
+        clearTimeout(batchTimer);
+        if (timedOut || error?.killed) reject(new Error("Reviewer timed out or was terminated."));
+        else if (error) reject(new Error(unavailable));
+        else resolve(stdout);
       },
     );
+    if (options.windowsVerbatimArguments && child.pid) {
+      // Killing cmd.exe alone leaves the CLI it launched running after the Stop deadline.
+      const pid = child.pid;
+      batchTimer = setTimeout(() => {
+        timedOut = true;
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        if (child.exitCode === null && child.signalCode === null) {
+          spawnSync(
+            path.join(path.dirname(executable), "taskkill.exe"),
+            ["/f", "/t", "/pid", String(pid)],
+            {
+              env,
+              windowsHide: true,
+              stdio: "ignore",
+              timeout: 1000,
+            },
+          );
+          child.kill("SIGKILL");
+        }
+      }, timeout);
+    }
     child.stdin?.on("error", () => {
       // An early CLI exit can close stdin before the patch has been written.
     });

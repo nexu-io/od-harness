@@ -64,8 +64,8 @@ export function windowsStopCommand(
   cwd: string,
   executable: string,
   args: readonly string[],
+  env: NodeJS.ProcessEnv = childEnv({}),
 ): StopCommand {
-  const env = childEnv({});
   const get = (name: string) =>
     env[name] ?? Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
   const file = resolveExecutable(
