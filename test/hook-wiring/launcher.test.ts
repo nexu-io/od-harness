@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -27,7 +27,14 @@ const PAYLOAD = JSON.stringify({
   toolCall: { id: "call-1", name: "run_command", args: { CommandLine: "true" } },
 });
 
-const SHELL_WINDOWS = childEnv({})["ComSpec"] ?? "cmd.exe";
+const HOST_ENV = childEnv({});
+const envKeys = (name: string) => Object.keys(HOST_ENV).filter((key) => key.toUpperCase() === name);
+// Resolved before a test empties PATH; Windows environment names are case-insensitive.
+const SHELL_WINDOWS = path.join(
+  HOST_ENV[envKeys("SYSTEMROOT")[0] ?? ""] ?? "C:\\Windows",
+  "System32",
+  "cmd.exe",
+);
 
 let root: string;
 
@@ -49,14 +56,25 @@ function installHook(source: string, exports: Record<string, string> = { "./hook
   writeFileSync(path.join(dir, "hook.mjs"), source);
 }
 
-function run(agent: AgentKind, event: HookEventKind, env: Record<string, string> = {}) {
+function hookEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env = childEnv({});
+  if ("PATH" in extra) for (const key of envKeys("PATH")) delete env[key];
+  return { ...env, ...extra };
+}
+
+function run(
+  agent: AgentKind,
+  event: HookEventKind,
+  env: Record<string, string> = {},
+  base: string = root,
+) {
   const config = hookCommand(agent, event);
   const options = {
-    cwd: agent === "agy" ? path.join(root, ".agents") : root,
+    cwd: agent === "agy" ? path.join(base, ".agents") : base,
     input: PAYLOAD,
     encoding: "utf8" as const,
     timeout: 15_000,
-    env: childEnv({ CLAUDE_PROJECT_DIR: root, ...env }),
+    env: hookEnv({ CLAUDE_PROJECT_DIR: base, ...env }),
   };
   const result =
     "args" in config
@@ -69,7 +87,11 @@ function run(agent: AgentKind, event: HookEventKind, env: Record<string, string>
             windowsVerbatimArguments: process.platform === "win32",
           },
         );
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+  return {
+    status: result.status,
+    stdout: result.stdout,
+    stderr: `${result.stderr}${result.error ? `\n${String(result.error)}` : ""}${result.signal ? `\nsignal ${result.signal}` : ""}`,
+  };
 }
 
 function shellArgs(command: string): string[] {
@@ -154,6 +176,14 @@ describe("hook launcher failure contract", () => {
       "export async function runHook() { process.stdout.write('{\"decision\":', () => process.exit(3)); }\n",
     ],
     [
+      "prints two decisions in separate writes",
+      'export async function runHook() { process.stdout.write(\'{"decision":"allow"}\\n\'); await new Promise((r) => setTimeout(r, 300)); process.stdout.write(\'{"decision":"deny"}\\n\'); }\n',
+    ],
+    [
+      "pads a decision past 1 MiB",
+      'export async function runHook() { process.stdout.write(\'{"decision":"allow"}\' + " ".repeat(1024 * 1024) + "\\n"); }\n',
+    ],
+    [
       "prints a decision that is neither allow nor deny",
       'export async function runHook() { process.stdout.write(\'{"decision":"ask"}\\n\'); }\n',
     ],
@@ -166,7 +196,7 @@ describe("hook launcher failure contract", () => {
     }
   });
 
-  it.each([
+  it.each<[string, string]>([
     [
       "answers and exits",
       'export async function runHook() { process.stdout.write(JSON.stringify({ decision: "allow" }) + "\\n"); process.exit(0); }\n',
@@ -179,9 +209,18 @@ describe("hook launcher failure contract", () => {
       "writes its decision to fd 1 directly",
       'import { writeSync } from "node:fs"; export async function runHook() { writeSync(1, \'{"decision":"allow","reason":"split"}\\n\'); }\n',
     ],
+    // Windows has no process group to kill, so a process left holding stdout ends in the deadline.
+    ...(process.platform === "win32"
+      ? []
+      : [
+          [
+            "leaves a process behind that holds stdout and stderr",
+            'import { spawn } from "node:child_process"; export async function runHook() { spawn(process.execPath, ["-e", "setTimeout(() => {}, 12500)"], { stdio: "inherit" }).unref(); process.stdout.write(\'{"decision":"allow"}\\n\'); }\n',
+          ] satisfies [string, string],
+        ]),
     [
-      "keeps running after it answered",
-      'export async function runHook() { process.stdout.write(\'{"decision":"allow","reason":"split"}\\n\'); setInterval(() => {}, 1000); }\n',
+      "leaves a detached process behind that holds stderr",
+      'import { spawn } from "node:child_process"; export async function runHook() { spawn(process.execPath, ["-e", "setTimeout(() => {}, 12500)"], { stdio: ["ignore", "ignore", "inherit"], detached: true }).unref(); process.stdout.write(\'{"decision":"allow"}\\n\'); }\n',
     ],
   ])("forwards exactly one decision on Antigravity when the hook %s", (_name, source) => {
     installHook(source);
@@ -207,6 +246,10 @@ describe("hook launcher failure contract", () => {
     [
       "waits on a promise",
       "export async function runHook() { setInterval(() => {}, 1000); await new Promise(() => {}); }\n",
+    ],
+    [
+      "answers but keeps running",
+      'export async function runHook() { process.stdout.write(\'{"decision":"allow"}\\n\'); setInterval(() => {}, 1000); }\n',
     ],
     [
       "blocks its event loop",
@@ -235,13 +278,77 @@ describe("hook launcher failure contract", () => {
     mkdirSync(empty);
     for (const event of ["pre-bash", "pre-edit"] as const) {
       const result = run("agy", event, { PATH: empty });
-      expect(result.status, event).toBe(0);
+      expect(result.status, `${event} ${result.stderr}`).toBe(0);
       expect(agyDecision(result.stdout)).toEqual({
         decision: "deny",
-        reason: expect.stringContaining("could not start Node.js"),
+        reason: expect.stringContaining("od-harness hook could not run."),
       });
     }
     // Codex and Claude Code report the failed start to the agent instead.
     expect(run("codex", "pre-bash", { PATH: empty }).status).not.toBe(0);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "denies on Antigravity when the node on PATH is not executable",
+    () => {
+      const bin = path.join(root, "bin");
+      mkdirSync(bin);
+      writeFileSync(path.join(bin, "node"), "");
+      chmodSync(path.join(bin, "node"), 0o644);
+      for (const event of ["pre-bash", "pre-edit"] as const) {
+        const result = run("agy", event, { PATH: bin });
+        expect(result.status, event).toBe(0);
+        expect(agyDecision(result.stdout).reason).toContain("od-harness hook could not run.");
+      }
+    },
+  );
+
+  it("denies once on Antigravity when the supervisor itself is killed", () => {
+    installHook(
+      'export async function runHook() { process.kill(process.ppid, "SIGKILL"); await new Promise(() => {}); }\n',
+    );
+    const result = run("agy", "pre-bash");
+    expect(result.status).toBe(0);
+    expect(agyDecision(result.stdout).reason).toContain("od-harness hook could not run.");
+  });
+
+  it("runs a nested Antigravity hook as a supervisor of its own", () => {
+    const inner = mkdtempSync(path.join(tmpdir(), "od-harness-launcher-inner-"));
+    try {
+      mkdirSync(path.join(inner, ".agents"));
+      writeFileSync(path.join(inner, "package.json"), JSON.stringify({ name: "inner" }));
+      const dir = path.join(inner, "node_modules/@opendesignai/harness");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({ name: "@opendesignai/harness", exports: { "./hook": "./hook.mjs" } }),
+      );
+      writeFileSync(path.join(dir, "hook.mjs"), "export async function runHook() {}\n");
+      installHook(
+        [
+          'import { spawnSync } from "node:child_process";',
+          "export async function runHook() {",
+          '  const shell = process.platform === "win32" ? process.env.NESTED_SHELL : "/bin/sh";',
+          '  const args = process.platform === "win32" ? ["/d", "/s", "/c", process.env.NESTED_CMD] : ["-c", process.env.NESTED_CMD];',
+          '  const inner = spawnSync(shell, args, { cwd: process.env.NESTED_CWD, input: "{}", encoding: "utf8", windowsVerbatimArguments: true });',
+          '  process.stdout.write(JSON.stringify({ decision: "allow", reason: inner.stdout }) + "\\n");',
+          "}",
+          "",
+        ].join("\n"),
+      );
+      const result = run("agy", "pre-bash", {
+        NESTED_CMD: hookCommand("agy", "pre-bash").command,
+        NESTED_CWD: path.join(inner, ".agents"),
+        NESTED_SHELL: SHELL_WINDOWS,
+      });
+      const outer = agyDecision(result.stdout);
+      expect(outer.decision).toBe("allow");
+      expect(agyDecision(outer.reason ?? "")).toEqual({
+        decision: "deny",
+        reason: expect.stringContaining("od-harness hook returned no decision."),
+      });
+    } finally {
+      rmSync(inner, { recursive: true, force: true });
+    }
   });
 });

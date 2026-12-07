@@ -30,31 +30,40 @@ const AGY_DEADLINE_MS = 8_500;
 const AGY_MAX_OUTPUT = 1024 * 1024;
 
 const AGY_DENY_REASON =
-  "od-harness hook could not start Node.js. The tool call is blocked until Node.js is on PATH.";
+  "od-harness hook could not run. The tool call is blocked until Node.js on PATH can run the hook.";
+
+/** Marks the launcher process the supervisor starts; it is passed as an argument, never inherited. */
+const AGY_WORKER = "od-harness-hook-worker";
 
 // Antigravity 1.5.25 lets a workspace PreToolUse hook through when it exits non-zero, times out or
 // prints no decision. Only one `{"decision":"deny"}` object on stdout with exit 0 blocks. A
 // supervisor therefore owns the agent's stdout for pre-tool events: it runs the unchanged launcher
-// in a child process, collects its output, forwards one valid allow or deny decision and answers
-// with deny for anything else (no output, partial or several objects, a load error, a stall). Its
-// own event loop only does I/O, so its deadline fires even when the hook blocks. The text must stay
-// free of `$`, backquotes, double quotes, `%` and `!` for `sh -c` and `cmd /c`.
+// in a worker process and commits only when the worker has closed its stdout and the whole output
+// is one allow or deny object. Anything else (no output, partial or several objects, a load error, a
+// stall, more than 1 MiB) gets a deny. Its own event loop only does I/O, so its deadline fires even
+// when the hook blocks. The worker gets its own process group and pipes; when it exits, the group is
+// killed, and a process left behind elsewhere cannot keep the agent's stdout or stderr open. The supervisor exits 0 only after its
+// answer is written; any other exit means nothing was written and the shell prints the deny. The
+// text must stay free of `$`, backquotes, double quotes, `%` and `!` for `sh -c` and `cmd /c`.
 const AGY_SUPERVISOR = [
-  "const cp=require('node:child_process'),[a,e]=process.argv.slice(1),code=process.execArgv[process.execArgv.indexOf('-e')+1]",
+  "const cp=require('node:child_process'),[a,e]=process.argv.slice(1),code=process.execArgv[process.execArgv.indexOf('-e')+1],win=process.platform==='win32'",
   "const deny=r=>JSON.stringify({decision:'deny',reason:r+' The tool call is blocked.'})+'\\n'",
-  "let done=false,size=0,child;const out=[]",
-  "const finish=s=>{if(done)return;done=true;clearTimeout(timer);if(child)child.kill('SIGKILL');process.stdout.once('error',()=>process.exit(0));process.stdout.write(s,()=>process.exit(0))}",
+  "let done=false,size=0,ended=false,status,child;const out=[]",
+  "const reap=()=>{try{if(win)child.kill('SIGKILL');else process.kill(-child.pid,'SIGKILL')}catch{}}",
+  "const finish=s=>{if(done)return;done=true;clearTimeout(timer);if(child)reap();process.stdout.once('error',()=>process.exit(0));process.stdout.write(s,()=>process.exit(0))}",
+  "process.on('uncaughtException',()=>done?process.exit(0):finish(deny('od-harness hook supervisor failed.')))",
   `const timer=setTimeout(()=>finish(deny('od-harness hook did not decide within ${AGY_DEADLINE_MS / 1000} seconds.')),${AGY_DEADLINE_MS})`,
   "const parse=()=>{try{const o=JSON.parse(Buffer.concat(out).toString('utf8'));if(o&&typeof o==='object'&&(o.decision==='allow'||o.decision==='deny'))return JSON.stringify(o)+'\\n'}catch{}}",
-  "const settle=c=>finish(parse()||deny(c===2?'od-harness hook could not load. Run npm ci or pnpm install --frozen-lockfile.':'od-harness hook returned no decision.'))",
-  "child=cp.spawn(process.execPath,['-e',code,a,e],{stdio:['pipe','pipe','inherit'],env:Object.assign({},process.env,{OD_HARNESS_HOOK_CHILD:'1'}),windowsHide:true})",
+  "const settle=()=>{if(ended===false)return;const s=parse();if(s)return finish(s);if(status===undefined)return;finish(deny(status===2?'od-harness hook could not load. Run npm ci or pnpm install --frozen-lockfile.':'od-harness hook returned no decision.'))}",
+  `child=cp.spawn(process.execPath,['-e',code,a,e,'${AGY_WORKER}'],{stdio:['pipe','pipe','pipe'],detached:win===false,windowsHide:true})`,
   "child.on('error',()=>finish(deny('od-harness hook could not start.')))",
   "child.stdin.on('error',()=>{});process.stdin.on('error',()=>{});process.stdin.pipe(child.stdin)",
-  `child.stdout.on('data',d=>{size+=d.length;if(size>${AGY_MAX_OUTPUT})return finish(deny('od-harness hook printed more than 1 MiB.'));out.push(d);const s=parse();if(s)finish(s)})`,
-  "child.on('exit',c=>setTimeout(()=>settle(c),200));child.on('close',settle)",
+  "process.stderr.on('error',()=>{});child.stderr.on('data',d=>process.stderr.write(d))",
+  `child.stdout.on('data',d=>{size+=d.length;if(size>${AGY_MAX_OUTPUT})return finish(deny('od-harness hook printed more than 1 MiB.'));out.push(d)})`,
+  "child.stdout.on('end',()=>{ended=true;settle()});child.on('exit',c=>{status=c;reap();settle()})",
 ].join(";");
 
-const AGY_PRE_LAUNCHER = `if(process.env.OD_HARNESS_HOOK_CHILD==='1'){${LAUNCHER}}else{${AGY_SUPERVISOR}}`;
+const AGY_PRE_LAUNCHER = `if(process.argv[3]==='${AGY_WORKER}'){${LAUNCHER}}else{${AGY_SUPERVISOR}}`;
 
 interface ExecHookCommand {
   readonly type: "command";
@@ -72,10 +81,11 @@ interface ShellHookCommand {
 
 function agyCommand(event: HookEventKind): string {
   if (event !== "pre-bash" && event !== "pre-edit") return `node -e "${LAUNCHER}" agy ${event}`;
-  // When Node.js is not found, `sh -c` (exit 127) prints the decision with printf; `cmd /c` has
-  // neither `[` nor printf and prints it with echo.
+  // A non-zero exit means the supervisor wrote nothing (Node.js missing or not executable, a crash
+  // or a signal). `sh -c` prints the deny with the printf builtin. `cmd /c` has no `command`, so it
+  // skips that part, also when a printf.exe is on PATH, and prints the deny with echo.
   const deny = JSON.stringify({ decision: "deny", reason: AGY_DENY_REASON });
-  return `node -e "${AGY_PRE_LAUNCHER}" agy ${event} || [ $? -ne 127 ] || printf '%s\\n' '${deny}' || echo ${deny}`;
+  return `node -e "${AGY_PRE_LAUNCHER}" agy ${event} || command printf '%s\\n' '${deny}' || echo ${deny}`;
 }
 
 export function hookCommand(agent: "cc", event: HookEventKind): ExecHookCommand;
