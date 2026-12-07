@@ -41,6 +41,7 @@ const SWITCHES = { enabled: true, allowUnsandboxedCommands: false } as const;
  * missing record, or a valid record from another commit, is noticed instead of guessed around.
  */
 export const CLAUDE_MARKER = "./.od-harness-sandbox-preset-";
+const MARKER_ENTRY = /^\.\/\.od-harness-sandbox-preset-[0-9a-f]{16}$/;
 
 /** Short digest that ties generated settings to the record and content they were made from. */
 export function digest(...parts: unknown[]): string {
@@ -51,7 +52,8 @@ function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry: unknown) => typeof entry === "string");
 }
 
-const RECORD_VERSION = 1;
+// Version 1 and unversioned records come from pre-releases with other markers.
+const RECORD_VERSION = 2;
 const RESTORE = `Restore it and the generated settings from the same commit, or remove what hooks.sandbox added by hand.`;
 
 /** The record init wrote, checked field by field: it decides what turning the option off removes. */
@@ -66,6 +68,15 @@ export function parseSandboxRecord(content: string | undefined): SandboxRecord {
     });
   }
   const value = record(parsed);
+  const version = value?.["version"];
+  if (
+    version !== RECORD_VERSION &&
+    (version === undefined || (typeof version === "number" && version < RECORD_VERSION))
+  ) {
+    throw new UsageError(
+      `${SANDBOX_RECORD} comes from a pre-release of hooks.sandbox. Turn the option off with the version that wrote it, then turn it on again with this one.`,
+    );
+  }
   const claude = record(value?.["claude"]);
   const previous = record(claude?.["previous"]);
   const codex = record(value?.["codex"]);
@@ -136,7 +147,10 @@ export function claudePaths(
   skills: readonly string[],
   denyFiles: readonly string[] = [],
 ): string[] {
-  return [...new Set(expandedPatterns(skills, denyFiles))].map((pattern) => `./${pattern}`);
+  // The marker's name is reserved.
+  return [...new Set(expandedPatterns(skills, denyFiles))]
+    .map((pattern) => `./${pattern}`)
+    .filter((entry) => !MARKER_ENTRY.test(entry));
 }
 
 /**
@@ -187,7 +201,7 @@ export function claudeSandbox(
 ): { value: unknown; record: ClaudeSandboxRecord | undefined } {
   const sandbox = existing === undefined ? {} : record(existing);
   const deny = record(sandbox?.["filesystem"])?.["denyWrite"];
-  const markers = strings(deny) ? deny.filter((entry) => entry.startsWith(CLAUDE_MARKER)) : [];
+  const markers = strings(deny) ? deny.filter((entry) => MARKER_ENTRY.test(entry)) : [];
   const expected = previous && `${CLAUDE_MARKER}${digest(previous)}`;
   if (markers.length !== (expected ? 1 : 0) || (expected && markers[0] !== expected)) {
     throw new UsageError(

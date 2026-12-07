@@ -184,6 +184,14 @@ describe("Claude Code sandbox merge", () => {
     }
   });
 
+  it("treats only a full marker as its own and reserves the name", () => {
+    const user = { filesystem: { denyWrite: ["./.od-harness-sandbox-preset-notes"] } };
+    expect(claudeSandbox(user, false, undefined, PATHS, FILE).value).toBe(user);
+    const on = claudeSandbox(user, true, undefined, PATHS, FILE);
+    expect(claudeSandbox(on.value, false, on.record, PATHS, FILE).value).toEqual(user);
+    expect(claudePaths(SKILLS, ["./.od-harness-sandbox-preset-0123456789abcdef"])).toEqual(PATHS);
+  });
+
   it("refuses switches that are not booleans before recording them", () => {
     expect(() => claudeSandbox({ enabled: "no" }, true, undefined, PATHS, FILE)).toThrow(
       "sandbox.enabled must be true or false",
@@ -216,24 +224,32 @@ describe("sandbox record", () => {
 
   it("round-trips what init writes", () => {
     expect(parseSandboxRecord(valid)).toMatchObject({
-      version: 1,
+      version: 2,
       codex: { createdFile: true },
     });
     expect(parseSandboxRecord(undefined)).toEqual({});
   });
 
   it.each([
-    ["no version", { codex: { createdFile: true } }],
-    ["another version", { version: 2, codex: { createdFile: true } }],
-    ["no agent", { version: 1 }],
-    ["an unknown key", { version: 1, codex: { createdFile: true }, extra: 1 }],
-    ["a string switch", { version: 1, claude: { denyWrite: [], previous: { enabled: "no" } } }],
-    ["an unknown switch", { version: 1, claude: { denyWrite: [], previous: { x: true } } }],
-    ["a path outside ./", { version: 1, claude: { denyWrite: ["/x"], previous: {} } }],
-    ["a non-boolean createdFile", { version: 1, codex: { createdFile: "yes" } }],
+    ["a newer version", { version: 3, codex: { createdFile: true } }],
+    ["no agent", { version: 2 }],
+    ["an unknown key", { version: 2, codex: { createdFile: true }, extra: 1 }],
+    ["a string switch", { version: 2, claude: { denyWrite: [], previous: { enabled: "no" } } }],
+    ["an unknown switch", { version: 2, claude: { denyWrite: [], previous: { x: true } } }],
+    ["a path outside ./", { version: 2, claude: { denyWrite: ["/x"], previous: {} } }],
+    ["a non-boolean createdFile", { version: 2, codex: { createdFile: "yes" } }],
   ])("refuses a record with %s", (_name, value) => {
     expect(() => parseSandboxRecord(JSON.stringify(value))).toThrow("is malformed");
   });
+
+  it.each([undefined, 1])(
+    "sends a pre-release record (version %s) back to its version",
+    (version) => {
+      expect(() =>
+        parseSandboxRecord(JSON.stringify({ version, codex: { createdFile: true } })),
+      ).toThrow("comes from a pre-release");
+    },
+  );
 
   it("tells the user to restore invalid JSON", () => {
     expect(() => parseSandboxRecord("{")).toThrow("Restore it");
@@ -294,7 +310,7 @@ describe("Codex sandbox merge", () => {
       'permissions.od-harness.extends = ":read-only"\n',
       "already defines",
     ],
-    ["a [permissions] table", '[permissions]\nteam.extends = ":read-only"\n', "not valid TOML"],
+    ["a [permissions] table", '[permissions]\nteam.extends = ":read-only"\n', "as dotted keys"],
     ["invalid TOML", "a = \n", "not valid TOML"],
   ])("refuses a file with %s", (_name, user, message) => {
     expect(() => codexConfig(user, true, undefined, CODEX_PATHS)).toThrow(message);
@@ -330,6 +346,20 @@ describe("Codex sandbox merge", () => {
     const user = below === "" ? content : below;
     expect(() => codexConfig(`${content}\n${user}`, false, on.record, CODEX_PATHS)).toThrow(
       "cannot load without the od-harness block",
+    );
+  });
+
+  it("keeps the default it supplies while the user adds profiles without choosing one", () => {
+    const on = codexConfig("", true, undefined, CODEX_PATHS);
+    const added = `${on.content ?? ""}\n[permissions.team]\nextends = ":read-only"\n`;
+    const refreshed = codexConfig(added, true, on.record, CODEX_PATHS);
+    expect(refreshed.content).toBe(added);
+    expect(refreshed.notes).toEqual([]);
+    expect(() => codexConfig(added, false, on.record, CODEX_PATHS)).toThrow("cannot load");
+    // With a sandbox_mode of their own the user's text loads without the block.
+    const mode = `${on.content ?? ""}\nsandbox_mode = "read-only"\npermissions.team.extends = ":read-only"\n`;
+    expect(codexConfig(mode, false, on.record, CODEX_PATHS).content).toBe(
+      'sandbox_mode = "read-only"\npermissions.team.extends = ":read-only"\n',
     );
   });
 
@@ -476,25 +506,33 @@ describe("init with hooks.sandbox", () => {
     },
   );
 
-  it("refuses the Claude Code sandbox while the main checkout's local settings disable hooks", () => {
-    repo.write(".claude/settings.local.json", JSON.stringify({ disableAllHooks: true }));
-    repo.commit();
-    const linked = `${repo.dir}-linked`;
-    repo.git("worktree", "add", "-q", "--detach", linked);
-    try {
-      rmSync(path.join(linked, ".claude/settings.local.json"));
-      mkdirSync(path.join(linked, ".harness"), { recursive: true });
-      writeFileSync(
-        path.join(linked, ".harness/config.json"),
-        JSON.stringify({ hooks: { sandbox: ["claude"] } }),
-      );
-      expect(() => runInit(linked, false)).toThrow(
-        `Remove disableAllHooks from ${path.join(repo.dir, ".claude/settings.local.json")}`,
-      );
-    } finally {
-      repo.git("worktree", "remove", "--force", linked);
-    }
-  });
+  it.each(process.platform === "win32" ? ["file"] : ["file", "link"])(
+    "refuses the Claude Code sandbox while the main checkout's local settings (%s) disable hooks",
+    (kind) => {
+      const local = path.join(repo.dir, ".claude/settings.local.json");
+      if (kind === "file") {
+        repo.write(".claude/settings.local.json", JSON.stringify({ disableAllHooks: true }));
+      } else {
+        repo.write("team/local.json", JSON.stringify({ disableAllHooks: true }));
+        mkdirSync(path.dirname(local), { recursive: true });
+        symlinkSync("../team/local.json", local);
+      }
+      repo.commit();
+      const linked = `${repo.dir}-linked`;
+      repo.git("worktree", "add", "-q", "--detach", linked);
+      try {
+        rmSync(path.join(linked, ".claude/settings.local.json"));
+        mkdirSync(path.join(linked, ".harness"), { recursive: true });
+        writeFileSync(
+          path.join(linked, ".harness/config.json"),
+          JSON.stringify({ hooks: { sandbox: ["claude"] } }),
+        );
+        expect(() => runInit(linked, false)).toThrow(`Remove disableAllHooks from ${local}`);
+      } finally {
+        repo.git("worktree", "remove", "--force", linked);
+      }
+    },
+  );
 
   it("refuses to continue from a refresh that stopped between two files", () => {
     config(true, { denyFiles: ["./v1.txt"] });

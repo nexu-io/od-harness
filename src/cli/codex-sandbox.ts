@@ -18,7 +18,10 @@ function toml(content: string, what: string): Record<string, unknown> {
     // Plain objects and ISO strings, so results compare by value.
     return JSON.parse(JSON.stringify(parse(content))) as Record<string, unknown>;
   } catch (cause) {
-    throw new UsageError(`${CODEX_CONFIG} ${what} is not valid TOML: ${String(cause)}`);
+    const hint = what.startsWith("with")
+      ? ` Write a [permissions] table as dotted keys (permissions.<name>.<key> = ...) or leave "codex" out of hooks.sandbox.`
+      : "";
+    throw new UsageError(`${CODEX_CONFIG} ${what} is not valid TOML: ${String(cause)}${hint}`);
   }
 }
 
@@ -72,7 +75,7 @@ function split(content: string): Block | undefined {
   // A second block below is user text that defines the profile, which the callers refuse.
   if (sum === undefined || !body.every((line) => fixed.has(line) || PATH_LINE.test(line))) {
     throw new UsageError(
-      `${CODEX_CONFIG} has edits inside the od-harness block. Move your settings below the "${END}" line.`,
+      `${CODEX_CONFIG} has edits inside the od-harness block. Restore the block from version control, and put your settings below the "${END}" line; settings for the ${PROFILE} profile go into a profile of your own name (see docs/sandbox.md).`,
     );
   }
   // The block is followed by one empty line when the user's text follows it.
@@ -94,7 +97,12 @@ function dependency(rest: Record<string, unknown>, blockSetDefault: boolean): st
   for (const [name, profile] of Object.entries(own)) {
     if (object(profile)?.["extends"] === PROFILE) return `has profile ${name} extending ${PROFILE}`;
   }
-  if (blockSetDefault && Object.keys(own).length > 0 && rest["default_permissions"] === undefined) {
+  if (
+    blockSetDefault &&
+    Object.keys(own).length > 0 &&
+    rest["default_permissions"] === undefined &&
+    rest["sandbox_mode"] === undefined
+  ) {
     return "defines permission profiles but relies on the block for default_permissions";
   }
   return undefined;
@@ -154,6 +162,8 @@ export function codexConfig(
   const sandboxMode = settings["sandbox_mode"];
   const own = Object.keys(profiles(settings));
   // The project's own permission choice wins: init then only defines the profile.
+  // A default the block already supplies stays while the user adds profiles without choosing one.
+  const hadDefault = parts?.body.some((line) => line.startsWith("default_permissions")) ?? false;
   const choice =
     userDefault !== undefined
       ? userDefault === PROFILE
@@ -161,7 +171,7 @@ export function codexConfig(
         : `default_permissions = ${JSON.stringify(userDefault)}`
       : sandboxMode !== undefined
         ? `sandbox_mode = ${JSON.stringify(sandboxMode)}`
-        : own.length > 0
+        : own.length > 0 && !hadDefault
           ? `its own permission profiles (${own.join(", ")})`
           : undefined;
   if (choice) {
@@ -169,7 +179,8 @@ export function codexConfig(
       `${CODEX_CONFIG} keeps ${choice}. The ${PROFILE} profile is defined but not the default; see docs/sandbox.md.`,
     );
   }
-  const setDefault = userDefault === undefined && sandboxMode === undefined && own.length === 0;
+  const setDefault =
+    userDefault === undefined && sandboxMode === undefined && (own.length === 0 || hadDefault);
   const eol = user.includes("\r\n") ? "\r\n" : "\n";
   const record = { createdFile: previous?.createdFile ?? existing === undefined };
   const block = blockLines(bodyLines(paths, setDefault), record).join(eol);

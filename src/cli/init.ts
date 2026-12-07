@@ -8,6 +8,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -175,8 +176,10 @@ function readLocalSettings(
   file: string | undefined,
 ): Record<string, unknown> | undefined {
   if (file === undefined) {
-    // An absolute path outside this checkout: read it only when it is a plain file.
-    if (lstatSync(root, { throwIfNoEntry: false })?.isFile() !== true) return undefined;
+    // An absolute path outside this checkout, which Claude Code reads through links too.
+    const stat = statSync(root, { throwIfNoEntry: false });
+    if (stat === undefined) return undefined;
+    if (!stat.isFile()) throw new UsageError(`${root} must be a file`);
     return parseProjectJson(readFileSync(root, "utf8"), root);
   }
   ensureProjectPath(root, file);
@@ -320,7 +323,12 @@ export function runInit(
     const matches = mode !== undefined && expected.equals(readFileSync(path.join(root, file)));
     return { file, mode, expected, matches };
   });
-  const generatedFiles = [...files, ...skillFiles];
+  // The record goes last, so a run that stops early leaves settings the record does not match.
+  const generatedFiles = [
+    ...files.filter(({ file }) => file !== SANDBOX_RECORD),
+    ...skillFiles,
+    ...files.filter(({ file }) => file === SANDBOX_RECORD),
+  ];
   const errors: string[] = [];
   // Write nothing when a file changed since init read it: the edit makes the file the user's again,
   // and a partial write would leave settings and record apart.
@@ -344,6 +352,14 @@ export function runInit(
             ? "is no longer generated"
             : "differs from generated configuration";
       errors.push(`${file} ${state}. Run od-harness init.`);
+    } else if (
+      files.some((entry) => entry.file === file && readProjectFile(root, file) !== entry.existing)
+    ) {
+      // Saved after init read it: keep the user's file and stop before the record.
+      errors.push(
+        `${file} changed while od-harness init ran and was left as it is. The files this run wrote before it (listed above) may need restoring from version control before you run od-harness init again.`,
+      );
+      break;
     } else if (expected === undefined) {
       rmSync(path.join(root, file));
       notes.push(`Removed ${file}`);
