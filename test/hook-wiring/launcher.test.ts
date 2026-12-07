@@ -249,6 +249,10 @@ describe("hook launcher failure contract", () => {
       "export async function runHook() { setInterval(() => {}, 1000); await new Promise(() => {}); }\n",
     ],
     [
+      "answers, closes stdout and keeps running",
+      'import { closeSync } from "node:fs"; export async function runHook() { process.stdout.write(\'{"decision":"allow"}\\n\', () => closeSync(1)); setInterval(() => {}, 1000); }\n',
+    ],
+    [
       "answers but keeps running",
       'export async function runHook() { process.stdout.write(\'{"decision":"allow"}\\n\'); setInterval(() => {}, 1000); }\n',
     ],
@@ -312,6 +316,18 @@ describe("hook launcher failure contract", () => {
     expect(result.status).toBe(0);
     expect(agyDecision(result.stdout).reason).toContain("od-harness hook could not run.");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "denies once on Antigravity when the supervisor is asked to stop",
+    () => {
+      installHook(
+        'export async function runHook() { process.kill(process.ppid, "SIGTERM"); await new Promise(() => {}); }\n',
+      );
+      const result = run("agy", "pre-edit");
+      expect(result.status).toBe(0);
+      expect(agyDecision(result.stdout).reason).toContain("od-harness hook was stopped.");
+    },
+  );
 
   it("runs a nested Antigravity hook as a supervisor of its own", () => {
     const inner = mkdtempSync(path.join(tmpdir(), "od-harness-launcher-inner-"));

@@ -38,23 +38,26 @@ const AGY_WORKER = "od-harness-hook-worker";
 // Antigravity 1.5.25 lets a workspace PreToolUse hook through when it exits non-zero, times out or
 // prints no decision. Only one `{"decision":"deny"}` object on stdout with exit 0 blocks. A
 // supervisor therefore owns the agent's stdout for pre-tool events: it runs the unchanged launcher
-// in a worker process and commits only when the worker has closed its stdout and the whole output
-// is one allow or deny object. Anything else (no output, partial or several objects, a load error, a
-// stall, more than 1 MiB) gets a deny. Its own event loop only does I/O, so its deadline fires even
-// when the hook blocks. The worker gets its own process group and pipes; when it exits, the group is
-// killed, and a process left behind elsewhere cannot keep the agent's stdout or stderr open. The supervisor exits 0 only after its
-// answer is written; any other exit means nothing was written and the shell prints the deny. The
-// text must stay free of `$`, backquotes, double quotes, `%` and `!` for `sh -c` and `cmd /c`.
+// in a worker process and commits only when the worker has exited and closed its stdout and the
+// whole output is one allow or deny object. Anything else (no output, partial or several objects, a
+// load error, a stall, more than 1 MiB) gets a deny. Its own event loop only does I/O, so its
+// deadline fires even when the hook blocks. The worker gets its own process group and pipes; when
+// it exits, the group is killed, and a process left behind elsewhere cannot keep the agent's stdout
+// or stderr open. The supervisor exits 0 only after its answer is written; any other exit means
+// nothing was written and the shell prints the deny. SIGTERM, SIGINT and SIGHUP end it with exit 0,
+// after a deny if it had not answered yet. Only a SIGKILL between its answer and its exit leaves a
+// second decision to the shell. The text must stay free of `$`, backquotes, double quotes, `%` and
+// `!` for `sh -c` and `cmd /c`.
 const AGY_SUPERVISOR = [
   "const cp=require('node:child_process'),[a,e]=process.argv.slice(1),code=process.execArgv[process.execArgv.indexOf('-e')+1],win=process.platform==='win32'",
   "const deny=r=>JSON.stringify({decision:'deny',reason:r+' The tool call is blocked.'})+'\\n'",
-  "let done=false,size=0,ended=false,status,child;const out=[]",
-  "const reap=()=>{try{if(win)child.kill('SIGKILL');else process.kill(-child.pid,'SIGKILL')}catch{}}",
+  "let done=false,reaped=false,size=0,ended=false,status,child;const out=[]",
+  "const reap=()=>{if(reaped)return;reaped=true;try{if(win)child.kill('SIGKILL');else process.kill(-child.pid,'SIGKILL')}catch{}}",
   "const finish=s=>{if(done)return;done=true;clearTimeout(timer);if(child)reap();process.stdout.once('error',()=>process.exit(0));process.stdout.write(s,()=>process.exit(0))}",
-  "process.on('uncaughtException',()=>done?process.exit(0):finish(deny('od-harness hook supervisor failed.')))",
+  "const stop=r=>()=>done?process.exit(0):finish(deny(r));process.on('uncaughtException',stop('od-harness hook supervisor failed.'));for(const g of ['SIGTERM','SIGINT','SIGHUP'])process.on(g,stop('od-harness hook was stopped.'))",
   `const timer=setTimeout(()=>finish(deny('od-harness hook did not decide within ${AGY_DEADLINE_MS / 1000} seconds.')),${AGY_DEADLINE_MS})`,
   "const parse=()=>{try{const o=JSON.parse(Buffer.concat(out).toString('utf8'));if(o&&typeof o==='object'&&(o.decision==='allow'||o.decision==='deny'))return JSON.stringify(o)+'\\n'}catch{}}",
-  "const settle=()=>{if(ended===false)return;const s=parse();if(s)return finish(s);if(status===undefined)return;finish(deny(status===2?'od-harness hook could not load. Run npm ci or pnpm install --frozen-lockfile.':'od-harness hook returned no decision.'))}",
+  "const settle=()=>{if(ended===false||status===undefined)return;finish(parse()||deny(status===2?'od-harness hook could not load. Run npm ci or pnpm install --frozen-lockfile.':'od-harness hook returned no decision.'))}",
   `child=cp.spawn(process.execPath,['-e',code,a,e,'${AGY_WORKER}'],{stdio:['pipe','pipe','pipe'],detached:win===false,windowsHide:true})`,
   "child.on('error',()=>finish(deny('od-harness hook could not start.')))",
   "child.stdin.on('error',()=>{});process.stdin.on('error',()=>{});process.stdin.pipe(child.stdin)",
