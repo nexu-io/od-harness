@@ -69,6 +69,7 @@
     "knip": "catalog:",
     "oxc-parser": "catalog:",
     "semver": "catalog:",
+    "smol-toml": "catalog:",
     "yaml": "catalog:"
   },
   "devDependencies": {

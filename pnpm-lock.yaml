@@ -228,6 +228,9 @@ catalogs:
     semver:
       specifier: 7.8.6
       version: 7.8.6
+    smol-toml:
+      specifier: 1.9.1
+      version: 1.9.1
     tsdown:
       specifier: 0.23.8
       version: 0.23.8
@@ -261,6 +264,9 @@ importers:
       semver:
         specifier: 'catalog:'
         version: 7.8.6
+      smol-toml:
+        specifier: 'catalog:'
+        version: 1.9.1
       yaml:
         specifier: 'catalog:'
         version: 2.9.1

@@ -2,7 +2,6 @@ import { D_CLASS_PATTERNS } from "../hook/paths.ts";
 import { hookCommand } from "../hook/runtime/launcher.ts";
 import type { AgentKind, HookEventKind } from "../hook/types.ts";
 import { parseProjectJson, record } from "./agent-project.ts";
-import { claudeSandbox } from "./agent-sandbox.ts";
 import { UsageError } from "./git.ts";
 
 const STATUS_PREFIX = "od-harness: ";
@@ -95,16 +94,22 @@ function userHookGroups(value: unknown, field: string): unknown[] {
   });
 }
 
+/** The `sandbox` key init writes and whether the Claude Code sandbox preset is on. */
+export interface ClaudeSandboxSettings {
+  readonly value: unknown;
+  readonly enabled: boolean;
+}
+
 /**
- * Merge od-harness hooks and deny rules into `.claude/settings.json`. `sandboxPaths` turns on the
- * OS sandbox preset with those `denyWrite` paths (docs/sandbox.md).
+ * Merge od-harness hooks and deny rules into `.claude/settings.json`. With `sandbox`, the
+ * `sandbox` key becomes `sandbox.value` (removed when `undefined`); while the preset is on the two
+ * `.git` edit rules are left out (docs/sandbox.md).
  */
 export function claudeSettings(
   content: string | undefined,
   file: string,
-  sandboxPaths?: readonly string[],
+  sandbox?: ClaudeSandboxSettings,
 ): Record<string, unknown> {
-  const sandbox = sandboxPaths !== undefined;
   const existing = content === undefined ? {} : parseProjectJson(content, file);
   const hooks = record(existing["hooks"] ?? {});
   const permissions = record(existing["permissions"] ?? {});
@@ -113,19 +118,14 @@ export function claudeSettings(
   if (!Array.isArray(deny) || deny.some((entry: unknown) => typeof entry !== "string")) {
     throw new UsageError(`${file} permissions.deny must be an array of strings`);
   }
-  if (sandbox && existing["disableAllHooks"] === true) {
-    // Without hooks nothing would guard `.git` once its edit rules are gone.
-    throw new UsageError(
-      `Remove disableAllHooks from ${file} before turning on hooks.sandbox: the sandbox leaves .git to the hooks.`,
-    );
-  }
-  const sandboxSettings = claudeSandbox(existing["sandbox"], sandbox, file, sandboxPaths ?? []);
-  const managed = sandbox ? CC_DENY.filter((rule) => !CC_GIT_DENY.includes(rule)) : CC_DENY;
-  const userDeny = sandbox ? deny.filter((rule: string) => !CC_GIT_DENY.includes(rule)) : deny;
-  const { sandbox: _previous, ...rest } = existing;
+  const on = sandbox?.enabled === true;
+  const managed = on ? CC_DENY.filter((rule) => !CC_GIT_DENY.includes(rule)) : CC_DENY;
+  const userDeny = on ? deny.filter((rule: string) => !CC_GIT_DENY.includes(rule)) : deny;
+  const { sandbox: previous, ...rest } = existing;
+  const value = sandbox ? sandbox.value : previous;
   return {
     ...rest,
-    ...(sandboxSettings === undefined ? {} : { sandbox: sandboxSettings }),
+    ...(value === undefined ? {} : { sandbox: value }),
     hooks: {
       ...hooks,
       ...Object.fromEntries(

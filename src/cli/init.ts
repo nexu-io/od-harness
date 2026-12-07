@@ -11,8 +11,22 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { AGY_SETTINGS, claudeSettings, CODEX_SETTINGS } from "./agent-hooks.ts";
-import { claudePaths, CODEX_CONFIG, codexConfig, codexPaths } from "./agent-sandbox.ts";
+import {
+  AGY_SETTINGS,
+  claudeSettings,
+  type ClaudeSandboxSettings,
+  CODEX_SETTINGS,
+} from "./agent-hooks.ts";
+import {
+  checkClaudeSandboxPreconditions,
+  claudePaths,
+  claudeSandbox,
+  codexPaths,
+  parseSandboxRecord,
+  SANDBOX_RECORD,
+  sandboxRecordFile,
+} from "./agent-sandbox.ts";
+import { CODEX_CONFIG, codexConfig } from "./codex-sandbox.ts";
 import { CODEX_HOOKS, parseProjectJson, projectRoot, readProjectFile } from "./agent-project.ts";
 import { checkCodeowners } from "./codeowners.ts";
 import { CODEX_RULES } from "./codex-rules.ts";
@@ -21,6 +35,7 @@ import { readHarnessHooks } from "./config.ts";
 import { checkHarnessSource } from "./harness-source.ts";
 
 const CLAUDE_SETTINGS = ".claude/settings.json";
+const CLAUDE_LOCAL = ".claude/settings.local.json";
 const ATTRIBUTES = ".gitattributes";
 const ATTRIBUTES_MARKER = "# od-harness: generated skill copies";
 const SKILL_PATTERNS = ["/.agents/skills/od-*/**", "/.claude/skills/od-*/**"];
@@ -142,6 +157,77 @@ function bundledSkillFiles(): Map<string, Buffer> {
   return files;
 }
 
+/** A template that returns planned content, or `null` to leave the file alone. */
+function fixed(content: string | undefined | null): (() => string | undefined) | null {
+  return content === null ? null : () => content;
+}
+
+/**
+ * Plan the sandbox preset before anything is written: the Claude Code `sandbox` key, the Codex
+ * config and the record of what init added. Conflicts throw here, so init writes nothing.
+ * `null` means init leaves the file alone.
+ */
+function planSandbox(
+  root: string,
+  agents: readonly string[],
+  skills: readonly string[],
+  denyFiles: readonly string[],
+  notes: string[],
+): {
+  claude: ClaudeSandboxSettings;
+  codex: string | undefined | null;
+  record: string | undefined | null;
+} {
+  ensureProjectPath(root, SANDBOX_RECORD);
+  const recordText = readProjectFile(root, SANDBOX_RECORD);
+  const previous = parseSandboxRecord(recordText);
+  const claudeOn = agents.includes("claude");
+  const codexOn = agents.includes("codex");
+
+  ensureProjectPath(root, CLAUDE_SETTINGS);
+  const shared = readProjectFile(root, CLAUDE_SETTINGS);
+  const settings = shared === undefined ? {} : parseProjectJson(shared, CLAUDE_SETTINGS);
+  if (claudeOn) {
+    ensureProjectPath(root, CLAUDE_LOCAL);
+    const local = readProjectFile(root, CLAUDE_LOCAL);
+    checkClaudeSandboxPreconditions(
+      settings,
+      local === undefined ? undefined : parseProjectJson(local, CLAUDE_LOCAL),
+      CLAUDE_SETTINGS,
+    );
+  }
+  const claude = claudeSandbox(
+    settings["sandbox"],
+    claudeOn,
+    previous.claude,
+    claudePaths(skills, denyFiles),
+    CLAUDE_SETTINGS,
+  );
+
+  // A link or other non-file Codex config is the user's business while init has nothing there.
+  const codexStat = lstatSync(path.join(root, CODEX_CONFIG), { throwIfNoEntry: false });
+  const untouched = !codexOn && !previous.codex && codexStat !== undefined && !codexStat.isFile();
+  if (!untouched) ensureProjectPath(root, CODEX_CONFIG);
+  const codex = untouched
+    ? { content: null, record: undefined, notes: [] }
+    : codexConfig(
+        readProjectFile(root, CODEX_CONFIG),
+        codexOn,
+        previous.codex,
+        codexPaths(skills, denyFiles),
+      );
+  notes.push(...codex.notes);
+  const record = sandboxRecordFile({
+    ...(claude.record ? { claude: claude.record } : {}),
+    ...(codex.record ? { codex: codex.record } : {}),
+  });
+  return {
+    claude: { value: claude.value, enabled: claudeOn },
+    codex: codex.content,
+    record: record ?? (recordText === undefined ? null : undefined),
+  };
+}
+
 export function runInit(
   cwd: string,
   check: boolean,
@@ -154,15 +240,11 @@ export function runInit(
   const skills = [
     ...new Set([...skillFileMap.keys()].map((file) => file.split("/")[2] ?? "")),
   ].filter((name) => name.startsWith("od-"));
-  const denyFiles = harness.denyFiles ?? [];
-  // A string is the content, `undefined` removes a file init owns, `null` leaves a user's file alone.
-  const templates: Record<string, (existing: string | undefined) => string | undefined | null> = {
+  const plan = planSandbox(root, sandbox, skills, harness.denyFiles ?? [], notes);
+  // A template returns the content, or `undefined` to remove a file init owns; `null` skips a file.
+  const templates: Record<string, ((existing: string | undefined) => string | undefined) | null> = {
     [CLAUDE_SETTINGS]: (existing: string | undefined) => {
-      const settings = claudeSettings(
-        existing,
-        CLAUDE_SETTINGS,
-        sandbox.includes("claude") ? claudePaths(skills, denyFiles) : undefined,
-      );
+      const settings = claudeSettings(existing, CLAUDE_SETTINGS, plan.claude);
       if (
         existing !== undefined &&
         isDeepStrictEqual(settings, parseProjectJson(existing, CLAUDE_SETTINGS))
@@ -173,17 +255,18 @@ export function runInit(
     [CODEX_HOOKS]: () => json(CODEX_SETTINGS),
     ".codex/rules/od-harness.rules": () => CODEX_RULES,
     ".agents/hooks.json": () => json(AGY_SETTINGS),
-    [CODEX_CONFIG]: (existing: string | undefined) =>
-      codexConfig(existing, sandbox.includes("codex"), codexPaths(skills, denyFiles)),
+    [CODEX_CONFIG]: fixed(plan.codex),
+    [SANDBOX_RECORD]: fixed(plan.record),
     "CLAUDE.md": () => "@AGENTS.md\n",
     [ATTRIBUTES]: (existing: string | undefined) => gitAttributes(existing ?? "", notes),
   };
   const files = Object.entries(templates).flatMap(([file, template]) => {
+    if (template === null) return [];
     const mode = ensureProjectPath(root, file);
     const existing = readProjectFile(root, file);
     const expected = template(existing);
-    // An optional file (the Codex sandbox config) that init neither needs nor owns.
-    if (expected === null || (expected === undefined && existing === undefined)) return [];
+    // An optional file (sandbox preset) that is neither needed nor present.
+    if (expected === undefined && existing === undefined) return [];
     return [
       {
         file,
