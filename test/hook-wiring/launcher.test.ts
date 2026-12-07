@@ -220,7 +220,8 @@ describe("hook launcher failure contract", () => {
         ]),
     [
       "leaves a detached process behind that holds stderr",
-      'import { spawn } from "node:child_process"; export async function runHook() { spawn(process.execPath, ["-e", "setTimeout(() => {}, 12500)"], { stdio: ["ignore", "ignore", "inherit"], detached: true }).unref(); process.stdout.write(\'{"decision":"allow"}\\n\'); }\n',
+      // Outside the fixture, so Windows can delete it while the process still runs.
+      'import { spawn } from "node:child_process"; import { tmpdir } from "node:os"; export async function runHook() { spawn(process.execPath, ["-e", "setTimeout(() => {}, 12500)"], { stdio: ["ignore", "ignore", "inherit"], detached: true, cwd: tmpdir() }).unref(); process.stdout.write(\'{"decision":"allow"}\\n\'); }\n',
     ],
   ])("forwards exactly one decision on Antigravity when the hook %s", (_name, source) => {
     installHook(source);
