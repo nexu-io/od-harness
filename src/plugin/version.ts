@@ -1,4 +1,4 @@
 // The version of @opendesignai/harness, for the plugin's meta and `od-harness --version`.
 
 /** Kept in sync with package.json by test/plugin.test.ts. */
-export const VERSION = "0.6.0-alpha.0";
+export const VERSION = "0.7.0-alpha.0";
