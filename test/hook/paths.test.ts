@@ -96,6 +96,7 @@ describe("hook path utilities and protected-file classification", () => {
       ".gitattributes",
       ".claude/settings.json",
       ".claude/settings.local.json",
+      ".codex/config.toml",
       ".agents/plugins/marketplace.json",
     ]) {
       expect(classifyProtectedPath(gPath).kind, gPath).toBe("G");
@@ -176,6 +177,7 @@ describe("hook path utilities and protected-file classification", () => {
     [".gitattributes", "ask", "`od-harness init` to refresh managed entries"],
     [".claude/settings.json", "ask", "`od-harness init` to regenerate the managed hook"],
     [".claude/settings.local.json", "ask", "Use an edit tool for local Claude settings"],
+    [".codex/config.toml", "ask", "Use an edit tool for project Codex settings"],
     [
       ".agents/plugins/marketplace.json",
       "ask",

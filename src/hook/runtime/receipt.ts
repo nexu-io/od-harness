@@ -6,7 +6,7 @@ import { parseVerifyArgs, verifyOptions, type LocalVerifyMode } from "../../cli/
 import { VERSION } from "../../plugin/version.ts";
 import { changesFingerprint } from "./fingerprints.ts";
 import { HookIO, readOptional } from "./io.ts";
-import { stateDirectory } from "./state.ts";
+import { sandboxTempDirectories, stateDirectory } from "./state.ts";
 
 const RECEIPT_BUDGET_MS = 2_000;
 const SKIP = "lint-scope";
@@ -36,9 +36,25 @@ interface LocalStopVerify {
   skipLintScope: boolean;
 }
 
+function receiptName(root: string): string {
+  return `verify-${createHash("sha256").update(root).digest("hex")}.json`;
+}
+
 function receiptFile(root: string, create: boolean): string {
-  const key = createHash("sha256").update(root).digest("hex");
-  return path.join(stateDirectory(create), `verify-${key}.json`);
+  return path.join(stateDirectory(create), receiptName(root));
+}
+
+/** The host receipt, then receipts written by a verify inside Claude Code's sandbox. */
+function receiptCandidates(root: string): string[] {
+  const files = [receiptFile(root, false)];
+  for (const temp of sandboxTempDirectories()) {
+    try {
+      files.push(path.join(stateDirectory(false, temp), receiptName(root)));
+    } catch {
+      // fail-open: A missing or unsafe sandbox directory holds no usable receipt.
+    }
+  }
+  return [...new Set(files)];
 }
 
 export function snapshotForVerifyReceipt(
@@ -155,9 +171,25 @@ export function canReuseVerifyReceipt(
   const options = localStopVerify(root, command);
   if (!options) return false;
   try {
-    const contents = readOptional(receiptFile(root, false));
-    if (contents === undefined) return false;
-    const receipt = JSON.parse(contents) as Partial<VerifyReceipt> | null;
+    const receipt = receiptCandidates(root)
+      .map((file) => {
+        try {
+          const contents = readOptional(file);
+          return contents === undefined
+            ? null
+            : (JSON.parse(contents) as Partial<VerifyReceipt> | null);
+        } catch {
+          // fail-open: an unreadable or corrupt receipt only means Stop runs its check.
+          return null;
+        }
+      })
+      .reduce<Partial<VerifyReceipt> | null>(
+        (newest, item) =>
+          item !== null && (newest === null || (item.completedAt ?? 0) > (newest.completedAt ?? 0))
+            ? item
+            : newest,
+        null,
+      );
     if (
       receipt?.schema !== 1 ||
       receipt.version !== VERSION ||

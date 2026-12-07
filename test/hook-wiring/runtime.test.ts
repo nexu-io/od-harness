@@ -675,6 +675,41 @@ describe("post-tool feedback and Stop gate", () => {
     expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe("checked\n");
   });
 
+  it.skipIf(process.platform === "win32")(
+    "reuses a receipt written by a verify inside Claude Code's sandbox",
+    () => {
+      verifyForStop(["--quick"]);
+      writeFileSync(path.join(root, "src/example.ts"), "export const version = 2;\n");
+      // Claude Code gives sandboxed commands TMPDIR=$CLAUDE_CODE_TMPDIR; its hooks keep the host's.
+      const sandboxTmp = path.join(sandbox, "claude-tmp");
+      mkdirSync(sandboxTmp, { mode: 0o700 });
+      const { options } = invocation("cc", "stop");
+      const verify = spawnSync(process.execPath, [fileURLToPath(cliEntry), "verify", "--quick"], {
+        ...options,
+        env: { ...options.env, TMPDIR: sandboxTmp },
+        encoding: "utf8",
+      });
+      expect(verify.status, verify.stderr).toBe(0);
+      expect(existsSync(receiptPath())).toBe(false);
+      const stopRun = spawnSync(
+        invocation("cc", "stop").executable,
+        invocation("cc", "stop").args,
+        {
+          ...options,
+          env: { ...options.env, CLAUDE_CODE_TMPDIR: sandboxTmp },
+          input: JSON.stringify(stop("cc")),
+          encoding: "utf8",
+        },
+      );
+      expect(stopRun.status, stopRun.stderr).toBe(0);
+      expect(JSON.parse(stopRun.stdout)["systemMessage"]).toBe(
+        "Reused the od-harness verify receipt for this worktree.",
+      );
+      // Only the verify run executed the configured check; Stop did not run it again.
+      expect(readFileSync(path.join(root, "node_modules/checks"), "utf8")).toBe("checked\n");
+    },
+  );
+
   it("reuses a receipt written by the pnpm verify package script", () => {
     const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
     write(

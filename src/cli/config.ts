@@ -20,6 +20,8 @@ export interface HarnessConfig {
 
 export interface HarnessHooks extends HookConfig {
   readonly independentReview?: boolean;
+  /** Generate OS sandbox rules for shell commands on Claude Code and Codex (docs/sandbox.md). */
+  readonly sandbox?: boolean;
   readonly stopCommand?: readonly [string, ...string[]];
   readonly base?: string;
 }
@@ -105,6 +107,7 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     gateFiles?: string[];
     denyFiles?: string[];
     independentReview?: boolean;
+    sandbox?: boolean;
     stopCommand?: [string, ...string[]];
     base?: string;
   } = {};
@@ -116,13 +119,12 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     for (const key of ["integrationBranches", "gateFiles", "denyFiles"] as const) {
       if (fields[key] !== undefined) result[key] = strings(fields[key], key);
     }
-    if (fields.independentReview !== undefined) {
-      if (typeof fields.independentReview !== "boolean") {
-        throw new HarnessConfigError(
-          `${HARNESS_CONFIG}: hooks.independentReview must be a boolean`,
-        );
+    for (const key of ["independentReview", "sandbox"] as const) {
+      if (fields[key] === undefined) continue;
+      if (typeof fields[key] !== "boolean") {
+        throw new HarnessConfigError(`${HARNESS_CONFIG}: hooks.${key} must be a boolean`);
       }
-      result.independentReview = fields.independentReview;
+      result[key] = fields[key];
     }
     if (fields.stopCommand !== undefined) {
       const command: unknown = fields.stopCommand;

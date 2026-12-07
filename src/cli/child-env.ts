@@ -164,9 +164,14 @@ export function verifyThrottleEnv(
   );
 }
 
-export function hookEnv(): { claudeProjectDir: string | undefined } {
+export function hookEnv(): {
+  claudeProjectDir: string | undefined;
+  claudeCodeTmpdir: string | undefined;
+} {
   return {
     claudeProjectDir: process.env["CLAUDE_PROJECT_DIR"],
+    // Temporary directory Claude Code gives sandboxed shell commands (docs/sandbox.md).
+    claudeCodeTmpdir: process.env["CLAUDE_CODE_TMPDIR"],
   };
 }
 

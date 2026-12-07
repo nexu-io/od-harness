@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { hookEnv } from "../../cli/child-env.ts";
 import { repositoryRoot } from "../../cli/git.ts";
 import type { AgentKind } from "../types.ts";
 import type { FileStamp, ShellReviewSnapshot } from "./fingerprints.ts";
@@ -91,9 +92,9 @@ function checkedTempDirectory(dir: string, uid: number): string {
   return parent;
 }
 
-export function stateDirectory(create = true): string {
+export function stateDirectory(create = true, temp: string = tmpdir()): string {
   const uid = process.getuid?.();
-  const parent = uid === undefined ? tmpdir() : checkedTempDirectory(tmpdir(), uid);
+  const parent = uid === undefined ? temp : checkedTempDirectory(temp, uid);
   const dir = path.join(parent, uid === undefined ? "od-harness" : `od-harness-${uid}`);
   if (create) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = lstatSync(dir);
@@ -104,6 +105,22 @@ export function stateDirectory(create = true): string {
     throw new Error("Hook state directory must be owned by the current user and private");
   }
   return dir;
+}
+
+/**
+ * Temporary directories that Claude Code gives sandboxed shell commands instead of the host's
+ * TMPDIR (`/tmp/claude-<uid>`, or `CLAUDE_CODE_TMPDIR`). A verify run inside the sandbox stores
+ * its receipt there, while hooks run on the host.
+ */
+export function sandboxTempDirectories(): string[] {
+  const uid = process.getuid?.();
+  if (uid === undefined) return [];
+  const configured = hookEnv().claudeCodeTmpdir;
+  const candidates = [path.join("/tmp", `claude-${uid}`)];
+  if (configured && path.isAbsolute(configured)) {
+    candidates.push(configured, path.join(configured, `claude-${uid}`));
+  }
+  return [...new Set(candidates)];
 }
 
 function stateFile(agent: AgentKind, session: string): string {

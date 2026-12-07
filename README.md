@@ -108,7 +108,7 @@ Manage and check agent instructions with [the `agents` commands](docs/agents.md)
 
 File-based checks support `--format text|json|github`. Consumer scripts can reuse the reporter from `@opendesignai/harness/report`. [CLI diagnostics](docs/diagnostics.md)
 
-Generate and check repository hook configuration with [the agent setup commands](docs/agent-setup.md).
+Generate and check repository hook configuration with [the agent setup commands](docs/agent-setup.md). An opt-in [OS sandbox](docs/sandbox.md) can make the protected files read-only for shell commands on Claude Code and Codex.
 
 Run `od-harness verify` to check a change locally. It includes the lint scope gate by default and can run the agent reference check when configured. [Verify guide](docs/verify.md)
 

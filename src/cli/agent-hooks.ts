@@ -2,6 +2,7 @@ import { D_CLASS_PATTERNS } from "../hook/paths.ts";
 import { hookCommand } from "../hook/runtime/launcher.ts";
 import type { AgentKind, HookEventKind } from "../hook/types.ts";
 import { parseProjectJson, record } from "./agent-project.ts";
+import { claudeSandbox } from "./agent-sandbox.ts";
 import { UsageError } from "./git.ts";
 
 const STATUS_PREFIX = "od-harness: ";
@@ -19,6 +20,11 @@ const CC_DENY = [
   "Bash(gh pr merge * --admin)",
   "Bash(gh pr merge * --admin *)",
 ];
+
+// Claude Code turns `Edit(...)` deny rules into sandbox write denials for shell commands too. With
+// the sandbox on, a `.git` rule would stop Git itself from writing its index and objects, so the
+// sandbox preset leaves `.git` to the pre-edit and pre-bash hooks (docs/sandbox.md).
+const CC_GIT_DENY = CC_DENY.filter((rule) => /^Edit\(\/\.git(?:\/|\))/.test(rule));
 
 type HookCommand = ReturnType<typeof hookCommand> & { statusMessage?: string };
 
@@ -89,7 +95,11 @@ function userHookGroups(value: unknown, field: string): unknown[] {
   });
 }
 
-export function claudeSettings(content: string | undefined, file: string): Record<string, unknown> {
+export function claudeSettings(
+  content: string | undefined,
+  file: string,
+  sandbox = false,
+): Record<string, unknown> {
   const existing = content === undefined ? {} : parseProjectJson(content, file);
   const hooks = record(existing["hooks"] ?? {});
   const permissions = record(existing["permissions"] ?? {});
@@ -98,8 +108,13 @@ export function claudeSettings(content: string | undefined, file: string): Recor
   if (!Array.isArray(deny) || deny.some((entry: unknown) => typeof entry !== "string")) {
     throw new UsageError(`${file} permissions.deny must be an array of strings`);
   }
+  const sandboxSettings = claudeSandbox(existing["sandbox"], sandbox, file);
+  const managed = sandbox ? CC_DENY.filter((rule) => !CC_GIT_DENY.includes(rule)) : CC_DENY;
+  const userDeny = sandbox ? deny.filter((rule: string) => !CC_GIT_DENY.includes(rule)) : deny;
+  const { sandbox: _previous, ...rest } = existing;
   return {
-    ...existing,
+    ...rest,
+    ...(sandboxSettings === undefined ? {} : { sandbox: sandboxSettings }),
     hooks: {
       ...hooks,
       ...Object.fromEntries(
@@ -111,7 +126,7 @@ export function claudeSettings(content: string | undefined, file: string): Recor
     },
     permissions: {
       ...permissions,
-      deny: [...deny, ...CC_DENY.filter((rule) => !deny.includes(rule))],
+      deny: [...userDeny, ...managed.filter((rule) => !userDeny.includes(rule))],
     },
   };
 }

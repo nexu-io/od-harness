@@ -12,10 +12,12 @@ import {
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AGY_SETTINGS, claudeSettings, CODEX_SETTINGS } from "./agent-hooks.ts";
+import { CODEX_CONFIG, codexConfig } from "./agent-sandbox.ts";
 import { CODEX_HOOKS, parseProjectJson, projectRoot, readProjectFile } from "./agent-project.ts";
 import { checkCodeowners } from "./codeowners.ts";
 import { CODEX_RULES } from "./codex-rules.ts";
 import { UsageError } from "./git.ts";
+import { readHarnessHooks } from "./config.ts";
 import { checkHarnessSource } from "./harness-source.ts";
 
 const CLAUDE_SETTINGS = ".claude/settings.json";
@@ -146,9 +148,14 @@ export function runInit(
 ): { ok: boolean; errors: string[]; notes: string[] } {
   const root = projectRoot(cwd);
   const notes: string[] = [];
-  const templates = {
+  const sandbox = readHarnessHooks(root).sandbox === true;
+  const skillFileMap = bundledSkillFiles();
+  const skills = [
+    ...new Set([...skillFileMap.keys()].map((file) => file.split("/")[2] ?? "")),
+  ].filter((name) => name.startsWith("od-"));
+  const templates: Record<string, (existing: string | undefined) => string | undefined> = {
     [CLAUDE_SETTINGS]: (existing: string | undefined) => {
-      const settings = claudeSettings(existing, CLAUDE_SETTINGS);
+      const settings = claudeSettings(existing, CLAUDE_SETTINGS, sandbox);
       if (
         existing !== undefined &&
         isDeepStrictEqual(settings, parseProjectJson(existing, CLAUDE_SETTINGS))
@@ -159,21 +166,28 @@ export function runInit(
     [CODEX_HOOKS]: () => json(CODEX_SETTINGS),
     ".codex/rules/od-harness.rules": () => CODEX_RULES,
     ".agents/hooks.json": () => json(AGY_SETTINGS),
+    [CODEX_CONFIG]: (existing: string | undefined) => codexConfig(existing, sandbox, skills),
     "CLAUDE.md": () => "@AGENTS.md\n",
     [ATTRIBUTES]: (existing: string | undefined) => gitAttributes(existing ?? "", notes),
   };
-  const files = Object.entries(templates).map(([file, template]) => {
+  const files = Object.entries(templates).flatMap(([file, template]) => {
     const mode = ensureProjectPath(root, file);
     const existing = readProjectFile(root, file);
     const expected = template(existing);
-    return {
-      file,
-      mode,
-      expected,
-      matches: existing?.replaceAll("\r\n", "\n") === expected.replaceAll("\r\n", "\n"),
-    };
+    // An optional file (the Codex sandbox config) that init neither needs nor owns.
+    if (expected === undefined && existing === undefined) return [];
+    return [
+      {
+        file,
+        mode,
+        expected,
+        matches:
+          expected !== undefined &&
+          existing?.replaceAll("\r\n", "\n") === expected.replaceAll("\r\n", "\n"),
+      },
+    ];
   });
-  const skillFiles = Array.from(bundledSkillFiles(), ([file, expected]) => {
+  const skillFiles = Array.from(skillFileMap, ([file, expected]) => {
     const mode = ensureProjectPath(root, file);
     const matches = mode !== undefined && expected.equals(readFileSync(path.join(root, file)));
     return { file, mode, expected, matches };
@@ -183,9 +197,16 @@ export function runInit(
   for (const { file, mode, expected, matches } of generatedFiles) {
     if (matches) continue;
     if (check) {
-      errors.push(
-        `${file} ${mode === undefined ? "is missing" : "differs from generated configuration"}. Run od-harness init.`,
-      );
+      const state =
+        mode === undefined
+          ? "is missing"
+          : expected === undefined
+            ? "is no longer generated"
+            : "differs from generated configuration";
+      errors.push(`${file} ${state}. Run od-harness init.`);
+    } else if (expected === undefined) {
+      rmSync(path.join(root, file));
+      notes.push(`Removed ${file}`);
     } else {
       replaceFile(path.join(root, file), expected, mode);
       notes.push(`Wrote ${file}`);
@@ -196,7 +217,9 @@ export function runInit(
     errors.push(`Remove disableAllHooks from ${CLAUDE_SETTINGS} to enable Claude Code hooks.`);
   }
   if (check) {
-    const generated = generatedFiles.map(({ file }) => file);
+    const generated = generatedFiles
+      .filter(({ expected }) => expected !== undefined)
+      .map(({ file }) => file);
     errors.push(...checkCodeowners(root, generated), ...checkHarnessSource(root));
   }
   return { ok: errors.length === 0, errors, notes };
