@@ -33,7 +33,7 @@ The runtime reads `.harness/config.json` at the resolved repository root.
     "integrationBranches": ["pilot/mfe"],
     "gateFiles": ["scripts/check-*.mjs"],
     "denyFiles": [".harness/generated/**"],
-    "stopCommand": ["pnpm", "run", "check"]
+    "stopCommand": ["pnpm", "exec", "od-harness", "verify", "--quick"]
   },
   "verify": {
     "base": "origin/main"
@@ -42,7 +42,12 @@ The runtime reads `.harness/config.json` at the resolved repository root.
 ```
 
 `hooks.stopCommand` is optional. It runs as an executable and argv from the repository
-root. On Windows, Stop resolves commands using `PATH` and `PATHEXT`, starts `.exe` and
+root. Prefer a quick verify command as above: it scopes the checks to the change
+([verify](verify.md)), and Stop can reuse a receipt from the agent's own passing
+`od-harness verify` instead of rerunning
+([Reusing a local verification](#reusing-a-local-verification)). A composite script such as
+`pnpm run check` cannot use a receipt, so it reruns the whole chain whenever Stop checks
+the change. On Windows, Stop resolves commands using `PATH` and `PATHEXT`, starts `.exe` and
 `.com` files directly, and runs `.cmd` and `.bat` shims such as `pnpm` through `cmd.exe`.
 Stop quotes each batch argument and rejects batch paths or arguments containing double
 quotes, `%`, `!`, or control characters. If you need those arguments, invoke a native
