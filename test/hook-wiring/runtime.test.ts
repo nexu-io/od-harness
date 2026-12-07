@@ -221,10 +221,15 @@ describe("node hook launcher", () => {
         "node_modules/@opendesignai/harness/package.json",
         JSON.stringify({ exports: { "./hook": "./hook.mjs" } }),
       );
-      expect(invoke(agent, "pre-bash", "{}").status).toBe(2);
+      // Antigravity lets a non-zero exit through; only an explicit decision blocks there.
+      const blocked = (result: ReturnType<typeof invoke>) =>
+        agent === "agy"
+          ? result.status === 0 && decision(result) === "deny"
+          : result.status === 2 && decision(result) === "allow";
+      expect(blocked(invoke(agent, "pre-bash", "{}"))).toBe(true);
       write("node_modules/@opendesignai/harness/hook.mjs", 'throw new Error("load failure");\n');
       const broken = invoke(agent, "pre-bash", "{}");
-      expect(broken.status).toBe(2);
+      expect(blocked(broken)).toBe(true);
       expect(broken.stderr).toContain("hook could not load");
       expect(invoke(agent, "stop", "{}").status).toBe(0);
     },

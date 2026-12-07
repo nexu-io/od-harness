@@ -501,8 +501,9 @@ function runGeneratedHook(agent: AgentKind, hook: Hook) {
     });
     return [{ launcher: "exec", result }];
   }
-  const shells =
-    process.platform === "win32" ? (["cmd", "powershell"] as const) : (["sh"] as const);
+  // Antigravity runs hooks with `cmd /c` on Windows; Codex commands must also parse in PowerShell.
+  const windows = agent === "agy" ? (["cmd"] as const) : (["cmd", "powershell"] as const);
+  const shells = process.platform === "win32" ? windows : (["sh"] as const);
   return shells.map((launcher) => ({ launcher, result: shellRun(hook.command, launcher) }));
 }
 
@@ -543,13 +544,15 @@ it.each(["cc", "codex", "agy"] as const)("passes the generated %s arguments to N
   });
   repo.write(
     `node_modules/${PACKAGE}/hook.cjs`,
-    "exports.runHook = (...args) => console.log(JSON.stringify(args));\n",
+    // Antigravity's pre-tool supervisor forwards only a decision, so the arguments ride in one.
+    "exports.runHook = (...args) => console.log(JSON.stringify(args[0] === 'agy' ? { decision: 'allow', reason: JSON.stringify(args) } : args));\n",
   );
   const config = agentHooks(agent).pre[0]?.hooks[0];
   if (!config) throw new Error("missing generated command");
   for (const { launcher, result } of runGeneratedHook(agent, config)) {
     expect(result.status, `${launcher}: ${result.stderr}`).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual([agent, "pre-bash"]);
+    const output = JSON.parse(result.stdout);
+    expect(agent === "agy" ? JSON.parse(output.reason) : output).toEqual([agent, "pre-bash"]);
   }
 });
 
@@ -582,8 +585,16 @@ it.each(["cc", "codex", "agy"] as const)(
     const { pre, stop } = agentHooks(agent);
     for (const hook of [...pre.flatMap((group) => group.hooks), stop]) {
       for (const { launcher, result } of runGeneratedHook(agent, hook)) {
-        expect(result.status, `${launcher}: ${result.stderr}`).toBe(hook === stop ? 0 : 2);
+        // Antigravity 1.5.25 lets a non-zero exit through; only an explicit decision blocks.
+        const blocks = agent === "agy" ? 0 : 2;
+        expect(result.status, `${launcher}: ${result.stderr}`).toBe(hook === stop ? 0 : blocks);
         expect(result.stderr).toContain("od-harness hook could not load");
+        if (agent === "agy" && hook !== stop) {
+          expect(JSON.parse(result.stdout)).toEqual({
+            decision: "deny",
+            reason: expect.stringContaining("od-harness hook could not load"),
+          });
+        }
       }
     }
   },
