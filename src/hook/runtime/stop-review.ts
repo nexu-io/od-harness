@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import { verifyBase } from "../../cli/verify-config.ts";
@@ -8,7 +9,7 @@ import { HookIO } from "./io.ts";
 import type { Repository } from "./repository.ts";
 import { reviewPatches, type ReviewPatch } from "./review-diff.ts";
 import { runReviewer } from "./reviewer.ts";
-import { setStopUnverified, stateDirectory, updateState } from "./state.ts";
+import { setStopUnverified, stateDirectory, updateState, type ReviewReservation } from "./state.ts";
 
 type ReviewOutcome = Extract<HookOutcome, { decision: "allow" | "allow-with-notice" | "block" }>;
 
@@ -20,6 +21,27 @@ function unverified(detail: string): ReviewOutcome {
     ruleId: "independent-review",
     notice: `NOT VERIFIED: ${detail}`,
   };
+}
+
+// Called under the session lock. A killed owner may already have sent the request.
+export function settleInterruptedReview(
+  agent: AgentKind,
+  review: ReviewReservation,
+  newRound: boolean,
+): void {
+  if (review.notice !== undefined) return;
+  const owner = review.owner;
+  if (!newRound && owner && owner.expiresAt > Date.now()) {
+    try {
+      process.kill(owner.pid, 0);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return;
+    }
+  }
+  review.notice = "Independent review ended without a verdict. Check the contract manually.";
+  setStopUnverified(review.root, true);
+  recordReview(agent, review.root, "unavailable", "allow-with-notice");
 }
 
 interface VerifiedChange {
@@ -47,11 +69,13 @@ export async function reviewVerifiedChange(
   } catch (error) {
     detail = error instanceof Error ? error.message : "Could not collect the review diff.";
   }
+  const claimId = randomUUID();
   const claim = await updateState(io, agent, session, (state): ReviewOutcome | "claimed" => {
     const progress = state.stopProgress[repo.projectRoot];
     const entry = state.repositories[root];
     if (!progress || progress.round !== round || !entry || entry.revision !== revision)
       return unverified("The worktree changed before independent review.");
+    if (!entry.dirty) return ALLOW;
     if (!patches.length && !detail) {
       entry.dirty = false;
       return ALLOW;
@@ -59,7 +83,11 @@ export async function reviewVerifiedChange(
     const previous = progress.review;
     if (!previous) {
       // Reserve before starting the CLI so concurrent Stop deliveries share one attempt.
-      progress.review = { root, fingerprint };
+      progress.review = {
+        root,
+        fingerprint,
+        owner: { id: claimId, pid: process.pid, expiresAt: Date.now() + io.remaining() },
+      };
       return "claimed";
     }
     if (previous.notice === undefined)
@@ -114,16 +142,19 @@ export async function reviewVerifiedChange(
       detail = error instanceof Error ? error.message : "Independent review could not complete.";
     }
   }
-  const outcome = await updateState(io, agent, session, (state): ReviewOutcome => {
+  const outcome = await updateState(io, agent, session, (state): ReviewOutcome | undefined => {
     const progress = state.stopProgress[repo.projectRoot];
     const entry = state.repositories[root];
-    if (progress?.round !== round || !progress?.review) {
-      result = "unavailable";
-      return unverified("The review round changed.");
-    }
+    if (
+      progress?.round !== round ||
+      progress?.review?.owner?.id !== claimId ||
+      progress.review.notice !== undefined
+    )
+      return undefined;
     if (!entry || entry.revision !== revision) {
       result = "unavailable";
       progress.review.notice = "The worktree changed during independent review.";
+      setStopUnverified(root, true);
       return unverified(progress.review.notice);
     }
     progress.review.notice = detail;
@@ -136,7 +167,7 @@ export async function reviewVerifiedChange(
     }
     return detail ? unverified(detail) : ALLOW;
   });
-  const final = outcome ?? unverified("The change moved during independent review.");
-  recordReview(agent, root, outcome ? result : "unavailable", final.decision);
-  return final;
+  if (!outcome) return unverified("The review reservation changed.");
+  recordReview(agent, root, result, outcome.decision);
+  return outcome;
 }

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -79,7 +79,11 @@ function finish(agent: AgentKind, round = "first", active = false, timeout = 800
           lastUserInput: round,
           executionNum: Number(active),
         }
-      : { session_id: "session", stop_hook_active: active, turn_id: round, prompt_id: round };
+      : {
+          session_id: "session",
+          stop_hook_active: active,
+          ...(round && { turn_id: round, prompt_id: round }),
+        };
   const input = normalizeHookPayload(agent, "stop", { ...payload, cwd: repo.dir });
   const project = { root: repo.dir, projectRoot: repo.dir, config: readHarnessHooks(repo.dir) };
   return stop(new HookIO(timeout), input, project, [project], "linux");
@@ -408,3 +412,71 @@ it.each(["\r", "\u2028", "\u2029"])(
     expect(selected[0]?.diff).toContain(separator + "diff --git ");
   },
 );
+
+it.each([
+  ["cc", ""],
+  ["codex", ""],
+  ["agy", "same prompt"],
+] as const)(
+  "releases a clean review for %s when successive rounds have the same identifier",
+  async (agent, round) => {
+    const review = vi.spyOn(reviewer, "runReviewer").mockResolvedValue([]);
+    for (const edit of [modified, modified.replace("null", "undefined")]) {
+      repo.write(file, edit);
+      await dirty(agent);
+      expect(await finish(agent, round)).toEqual({ decision: "allow" });
+    }
+    expect(review).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(["owner exited", "deadline expired", "legacy"])(
+  "settles an interrupted reservation once (%s)",
+  async (scenario) => {
+    const review = vi.spyOn(reviewer, "runReviewer").mockResolvedValue([]);
+    repo.write(file, modified);
+    await dirty("cc");
+    // Seed the same persisted state a Stop owner leaves behind before writing its verdict.
+    const pid =
+      scenario === "owner exited" ? spawnSync(process.execPath, ["-e", ""]).pid : process.pid;
+    await updateState(new HookIO(5000), "cc", "session", (state) => {
+      state.stopProgress[repo.dir] = {
+        blocks: 0,
+        review: {
+          root: repo.dir,
+          fingerprint: "older change",
+        },
+      };
+      if (scenario !== "legacy")
+        state.stopProgress[repo.dir]!.review!.owner = {
+          id: "old",
+          pid,
+          expiresAt: Date.now() + (scenario === "deadline expired" ? -1 : 60000),
+        };
+    });
+    expect((await finish("cc", "")).decision).toBe("allow-with-notice");
+    expect(hasUnverifiedStop(repo.dir)).toBe(true);
+    expect(report().independentReview).toEqual({ triggered: 1, blocked: 0 });
+    expect(await finish("cc", "")).toEqual({ decision: "allow" });
+    expect(review).not.toHaveBeenCalled();
+    expect(report().independentReview.triggered).toBe(1);
+    await dirty("cc");
+    expect(await finish("cc", "")).toEqual({ decision: "allow" });
+    expect(review).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("marks an unavailable Stop when the session revision changes during review", async () => {
+  repo.write(file, modified);
+  await dirty("cc");
+  vi.spyOn(reviewer, "runReviewer").mockImplementation(async () => {
+    await dirty("cc");
+    return [];
+  });
+  expect(await finish("cc")).toMatchObject({
+    decision: "allow-with-notice",
+    notice: expect.stringContaining("worktree changed during"),
+  });
+  expect(hasUnverifiedStop(repo.dir)).toBe(true);
+  expect(report().independentReview).toEqual({ triggered: 1, blocked: 0 });
+});

@@ -38,10 +38,17 @@ export interface RepositoryState {
   checked?: { fingerprint: string | null; status: 0 | 1 | 2; notice: string };
 }
 
+export interface ReviewReservation {
+  root: string;
+  fingerprint: string;
+  owner?: { id: string; pid: number; expiresAt: number };
+  notice?: string;
+}
+
 interface StopProgress {
   blocks: number;
   round?: string;
-  review?: { root: string; fingerprint: string; notice?: string };
+  review?: ReviewReservation;
 }
 
 export interface SessionState {

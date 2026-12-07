@@ -12,7 +12,7 @@ import { lintEditedFile } from "./lint.ts";
 import { changedProtected, protectedSnapshot } from "./protected.ts";
 import { canReuseVerifyReceipt } from "./receipt.ts";
 import { eligibleReviewFile } from "./review-diff.ts";
-import { reviewVerifiedChange } from "./stop-review.ts";
+import { reviewVerifiedChange, settleInterruptedReview } from "./stop-review.ts";
 import { canonicalFile, inside, knownWorktree, type Repository } from "./repository.ts";
 import {
   repoState,
@@ -302,7 +302,9 @@ export async function stop(
     session,
     (state) => {
       const progress = (state.stopProgress[project.root] ??= { blocks: 0 });
-      if (!input.stopHookActive && round && progress.round !== round) {
+      const newRound = !input.stopHookActive && round !== undefined && progress.round !== round;
+      if (progress.review) settleInterruptedReview(input.agent, progress.review, newRound);
+      if (newRound) {
         delete progress.review;
         progress.round = round;
         progress.blocks = 0;
@@ -441,8 +443,18 @@ export async function stop(
   if (messages.length === 0) {
     await updateState(io, input.agent, session, (state) => {
       const progress = state.stopProgress[project.root];
-      if (progress && progress.round === snapshot.round && progress.blocks === snapshot.blocks)
+      if (progress && progress.round === snapshot.round && progress.blocks === snapshot.blocks) {
         progress.blocks = 0;
+        if (
+          progress.review?.notice !== undefined &&
+          Object.values(state.repositories).every(
+            (entry) =>
+              entry.projectRoot !== project.root ||
+              (!entry.dirty && !Object.keys(entry.protectedChanges).length),
+          )
+        )
+          delete progress.review;
+      }
     });
   }
   if (reusedReceipt) messages.push("Reused the od-harness verify receipt for this worktree.");
