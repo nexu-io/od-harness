@@ -279,7 +279,7 @@ export default { rules: {
   expect(text.stderr).toContain('"other.ts":1:18 [od/other-storage] Violation: localStorage');
   expect(text.stderr.match(/Fix: Use the repository's storage wrapper/g)).toHaveLength(3);
   expect(text.stderr.match(/^  "repeat\.ts":\d+:\d+$/gm)).toHaveLength(9);
-  expect(text.stderr).toContain("10 more locations.");
+  expect(text.stderr).toContain('  10 more locations in "repeat.ts". Use --format json');
 
   const json = run([...args, "--format", "json"], true);
   expect(json.status).toBe(1);

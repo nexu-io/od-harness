@@ -88,12 +88,22 @@ const G_CLASS_NEXT_STEPS: Readonly<Record<string, string>> = {
 export const D_CLASS_PATTERNS: readonly string[] = Object.keys(D_CLASS_NEXT_STEPS);
 export const G_CLASS_PATTERNS: readonly string[] = Object.keys(G_CLASS_NEXT_STEPS);
 
-export function protectedPathNextStep(kind: "D" | "G", pattern: string | null): string {
+export function protectedPathNextStep(
+  kind: "D" | "G",
+  pattern: string | null,
+  channel: "shell" | "edit" = "shell",
+): string {
   const steps = kind === "D" ? D_CLASS_NEXT_STEPS : G_CLASS_NEXT_STEPS;
-  if (pattern && Object.hasOwn(steps, pattern)) return steps[pattern] ?? OWNER_REVIEW;
-  return kind === "D"
-    ? OWNER_REVIEW
-    : "Use an edit tool and explain the change in the PR for code owner review.";
+  const step =
+    pattern && Object.hasOwn(steps, pattern)
+      ? (steps[pattern] ?? OWNER_REVIEW)
+      : kind === "D"
+        ? OWNER_REVIEW
+        : "Use an edit tool and explain the change in the PR for code owner review.";
+  // An edit tool is already in use: keep only the review guidance.
+  return channel === "edit" && step.startsWith("Use an edit tool")
+    ? "Keep the change targeted and request code owner review in the PR."
+    : step;
 }
 
 /** Parent directories whose recursive removal/move would destroy D-class files. */

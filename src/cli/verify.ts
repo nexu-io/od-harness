@@ -499,10 +499,15 @@ function printLintDiagnostics(diagnostics: Diagnostic[]): void {
     }
     console.error(`${lintLocation(first)} [${first.rule}] ${diagnosticMessage(first)}`);
     for (const item of group.slice(1, MAX_LINT_LOCATIONS)) console.error(`  ${lintLocation(item)}`);
-    if (group.length > MAX_LINT_LOCATIONS)
+    if (group.length > MAX_LINT_LOCATIONS) {
+      const files = [...new Set(group.slice(MAX_LINT_LOCATIONS).map((item) => item.file))];
+      const shown = files.slice(0, 5).map((file) => JSON.stringify(file));
+      const rest =
+        files.length > shown.length ? ` and ${files.length - shown.length} more files` : "";
       console.error(
-        `  ${group.length - MAX_LINT_LOCATIONS} more locations. Use --format json for all diagnostics.`,
+        `  ${group.length - MAX_LINT_LOCATIONS} more locations in ${shown.join(", ")}${rest}. Use --format json for all diagnostics.`,
       );
+    }
   }
   if (omitted > 0)
     console.error(`  ${omitted} more diagnostics. Use --format json for all diagnostics.`);

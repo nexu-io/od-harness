@@ -246,7 +246,7 @@ export function evaluateEditTool(
         makeVerdict(
           "edit-gate-file",
           ctx,
-          `Editing gate file '${resolved.relPath}' affects CI or harness checks. ${protectedPathNextStep("G", cls.pattern)}`,
+          `Editing gate file '${resolved.relPath}' affects CI or harness checks. ${protectedPathNextStep("G", cls.pattern, "edit")}`,
         ),
       );
     }

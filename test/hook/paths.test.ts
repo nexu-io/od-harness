@@ -188,10 +188,22 @@ describe("hook path utilities and protected-file classification", () => {
     const { verdict: shell } = evaluateShellCommand(`echo content > '${file}'`, context);
     expect(edit.decision).toBe(decision);
     expect(shell.decision).toBe("deny");
-    for (const verdict of [edit, shell]) {
-      const nextStep = verdict.reason.split(". ").at(-1);
-      expect(nextStep).toContain(hint);
-      expect(nextStep?.length).toBeLessThanOrEqual(160);
+    const shellStep = shell.reason.split(". ").at(-1);
+    expect(shellStep).toContain(hint);
+    expect(shellStep?.length).toBeLessThanOrEqual(160);
+    const editStep = edit.reason.split(". ").at(-1);
+    if (shellStep?.startsWith("Use an edit tool")) {
+      // The edit tool is already in use, so only the review guidance remains.
+      expect(editStep).toBe("Keep the change targeted and request code owner review in the PR.");
+    } else {
+      expect(editStep).toContain(hint);
     }
+    expect(editStep?.length).toBeLessThanOrEqual(160);
+  });
+
+  it("keeps the explicit-files hint for shell globs that reach protected paths", () => {
+    const { verdict } = evaluateShellCommand("rm *.json", context);
+    expect(verdict.decision).toBe("deny");
+    expect(verdict.reason).toContain("Name the files explicitly.");
   });
 });

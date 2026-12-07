@@ -600,7 +600,7 @@ export function evaluateWriteTargets(
           makeVerdict(
             "shell-write-protected",
             ctx,
-            `Shell write target '${wt.raw}' can expand to ${cls.kind}-class protected path '${cls.pattern ?? ""}' and is denied. ${protectedPathNextStep(cls.kind, cls.pattern)}`,
+            `Shell write target '${wt.raw}' can expand to ${cls.kind}-class protected path '${cls.pattern ?? ""}' and is denied. Name the files explicitly. ${protectedPathNextStep(cls.kind, cls.pattern)}`,
           ),
         );
       }
