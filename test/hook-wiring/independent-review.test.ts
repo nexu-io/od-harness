@@ -480,3 +480,34 @@ it("marks an unavailable Stop when the session revision changes during review", 
   expect(hasUnverifiedStop(repo.dir)).toBe(true);
   expect(report().independentReview).toEqual({ triggered: 1, blocked: 0 });
 });
+
+it("selects rejection callbacks, JVM and e2e tests, and dedicated gate configuration edits", () => {
+  const files = [
+    "src/read.ts",
+    "src/FooTest.java",
+    "src/FooSpec.kt",
+    "src/tests.ts",
+    "e2e/login.ts",
+    "tsconfig.build.json",
+    "knip.json",
+    "knip.config.ts",
+    ".oxlintrc.jsonc",
+    "oxlint.config.ts",
+  ];
+  for (const name of files)
+    repo.write(name, name === "src/read.ts" ? "load().then(ok, fallback);\n" : "updated\n");
+  repo.write("src/plain.ts", "load().then(ok);\n");
+  expect(
+    patches()
+      .map((p) => p.path)
+      .toSorted(),
+  ).toEqual(files.toSorted());
+});
+
+it("selects edits in a catch context without treating inline header text as a new hunk", () => {
+  const before = "try { work(); } catch (err) {\n  // tag\u2028@@ -1 +1 @@\n  pending = true;\n}\n";
+  repo.write(file, before);
+  base = repo.commit();
+  repo.write(file, before.replace("pending = true", "pending = false"));
+  expect(patches().map((p) => p.path)).toEqual([file]);
+});

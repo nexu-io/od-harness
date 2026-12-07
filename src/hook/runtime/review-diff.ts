@@ -14,13 +14,16 @@ export const hunkHeader: RegExp = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const MAX_PATCH_BYTES = 16 * 1024;
 const source = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt)$/i;
 const gateConfig =
-  /(?:^|\/)(?:\.oxlintrc\.json|\.harness\/config\.json|(?:vitest|jest|eslint)\.config\.\w+|codecov\.ya?ml|package\.json)$/i;
-const testPath = /(?:^|\/)(?:__tests__|tests?|specs?)\/|(?:^|[./_])(?:test|spec)[._]/i;
+  /(?:^|\/)(?:\.harness\/config\.json|(?:vitest|jest|eslint)\.config\.\w+|codecov\.ya?ml|package\.json)$/i;
+const dedicatedGate =
+  /(?:^|\/)(?:tsconfig[^/]*\.json|knip\.jsonc?|\.oxlintrc\.jsonc?|(?:oxlint|knip)\.config\.\w+)$/i;
+const testPath = /(?:^|\/)(?:__tests__|tests?|specs?|e2e)\/|(?:^|[./_])(?:tests?|specs?)[._]/i;
+const jvmTest = /(?:Test|Spec)\.(?:java|kt)$/;
 const riskLine =
   /\b(?:catch|throw|throws|except|raise|expect|assert\w*|\w*threshold\w*|coverage\w*|max[_-]?(?:warnings|errors|lines)|min[_-]?coverage)\b|(?:eslint|oxlint)-disable|@ts-(?:ignore|expect-error)|fail-open:/i;
 
 export function eligibleReviewFile(file: string): boolean {
-  return source.test(file) || gateConfig.test(file);
+  return source.test(file) || gateConfig.test(file) || dedicatedGate.test(file);
 }
 
 // Git prefixes every content record. Only LF can introduce another header.
@@ -36,15 +39,19 @@ function* sections(lines: string[], starts: (line: string) => boolean): Generato
 
 function riskyPatch(file: string, diff: string): boolean {
   const gate = gateConfig.test(file);
+  const reviewAllEdits = testPath.test(file) || jvmTest.test(file) || dedicatedGate.test(file);
   for (const hunk of sections(diff.split("\n"), (line) => hunkHeader.test(line))) {
-    const handler = hunk.some((line) => /\bcatch\b|@throws\b/.test(line));
+    const catchContext = hunk.some((line) => /\bcatch\b/.test(line));
+    const throwsContract = hunk.some((line) => /@throws\b/.test(line));
     if (
       hunk.some(
         (line) =>
           /^[+-]/.test(line) &&
-          (testPath.test(file) ||
+          (reviewAllEdits ||
+            catchContext ||
             riskLine.test(line) ||
-            (handler && /\breturn\b|\b(?:console|logger)\.(?:error|warn)\b/.test(line)) ||
+            /\.then\s*\([^,)]*,/.test(line) ||
+            (throwsContract && /\breturn\b|\b(?:console|logger)\.(?:error|warn)\b/.test(line)) ||
             (gate && /\b(?:branches|functions|lines|statements)\b.*\d/i.test(line))),
       )
     )
