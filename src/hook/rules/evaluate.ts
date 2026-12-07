@@ -3,6 +3,7 @@ import {
   classifyProtectedPath,
   detectsManagedBlockTouch,
   isCaseInsensitivePlatform,
+  protectedPathNextStep,
   resolveRepoRelative,
 } from "../paths.ts";
 import { analyzeShellCommand } from "../shell/expand.ts";
@@ -245,7 +246,7 @@ export function evaluateEditTool(
         makeVerdict(
           "edit-gate-file",
           ctx,
-          `Editing gate file '${resolved.relPath}' affects CI or harness checks and requires code owner review.`,
+          `Editing gate file '${resolved.relPath}' affects CI or harness checks. ${protectedPathNextStep("G", cls.pattern, "edit")}`,
         ),
       );
     }

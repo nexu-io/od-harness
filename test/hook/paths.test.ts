@@ -7,6 +7,8 @@ import {
   PROTECTED_LITERAL_FRAGMENTS,
   classifyProtectedPath,
   detectsManagedBlockTouch,
+  evaluateEditTool,
+  evaluateShellCommand,
   findProtectedLiteralMention,
   isAbsolutePath,
   isCaseInsensitivePlatform,
@@ -16,6 +18,7 @@ import {
   pathBasename,
   resolveRepoRelative,
 } from "../../src/hook/index.ts";
+import type { HookEvalContext } from "../../src/hook/types.ts";
 
 describe("hook path utilities and protected-file classification", () => {
   it("normalizes POSIX and Windows paths cleanly without I/O", () => {
@@ -136,5 +139,71 @@ describe("hook path utilities and protected-file classification", () => {
       "oxlint-suppressions.json",
     );
     expect(findProtectedLiteralMention("console.log('hello world')")).toBeNull();
+  });
+
+  const context: HookEvalContext = {
+    agent: "cc",
+    cwd: "/repo",
+    repoRoot: "/repo",
+    platform: "linux",
+    config: { denyFiles: ["policies/*.json"], gateFiles: ["scripts/check.ts"] },
+  };
+
+  it.each([
+    ["oxlint-suppressions.json", "deny", "`od-harness baseline move <from> <to>`"],
+    [".harness/size-baseline.json", "deny", "base commit's size budget, run `git mv`"],
+    [".codex/hooks.json", "deny", "`od-harness init`"],
+    [".codex/rules/od-harness.rules", "deny", "regenerate the managed Codex rules"],
+    [".agents/hooks.json", "deny", "`od-harness init`"],
+    [".agents/rules/od-example.md", "deny", "owner to update the protected agent rules"],
+    [".agents/skills/od-example/SKILL.md", "deny", "refresh the managed skills"],
+    [".claude/skills/od-example/SKILL.md", "deny", "refresh the managed skills"],
+    [".git/config", "deny", "Use the supported Git command"],
+    ["node_modules/@opendesignai/harness/package.json", "deny", "`npm ci`"],
+    ["app/node_modules/.pnpm/@opendesignai+harness@1.2.3/package.json", "deny", "`npm ci`"],
+    [
+      "policies/lock.json",
+      "deny",
+      "owner to make the change and explain why it is needed in the PR",
+    ],
+    [".oxlintrc.json", "ask", "Use an edit tool for a targeted lint config change"],
+    [".harness/config.json", "ask", "Use an edit tool to update the harness checks"],
+    ["knip.config.ts", "ask", "Use an edit tool for a targeted Knip config change"],
+    [".github/workflows/ci.yml", "ask", "Use an edit tool to change the workflow configuration"],
+    ["package.json", "ask", "Use an edit tool for scripts or the package manager for dependencies"],
+    ["pnpm-lock.yaml", "ask", "Regenerate the lockfile with the repository's package manager"],
+    ["pnpm-workspace.yaml", "ask", "run `pnpm install`"],
+    [".gitattributes", "ask", "`od-harness init` to refresh managed entries"],
+    [".claude/settings.json", "ask", "`od-harness init` to regenerate the managed hook"],
+    [".claude/settings.local.json", "ask", "Use an edit tool for local Claude settings"],
+    [
+      ".agents/plugins/marketplace.json",
+      "ask",
+      "Use an edit tool to update repository plugin settings",
+    ],
+    ["AGENTS.md", "ask", "`od-harness agents sync`"],
+    ["scripts/check.ts", "ask", "explain the change in the PR for code owner review"],
+  ])("gives a next step for %s in edit and shell feedback", (file, decision, hint) => {
+    const edit = evaluateEditTool([{ path: file, fullOverwrite: true }], context);
+    const { verdict: shell } = evaluateShellCommand(`echo content > '${file}'`, context);
+    expect(edit.decision).toBe(decision);
+    expect(shell.decision).toBe("deny");
+    const shellStep = shell.reason.split(". ").at(-1);
+    expect(shellStep).toContain(hint);
+    expect(shellStep?.length).toBeLessThanOrEqual(160);
+    const editStep = edit.reason.split(". ").at(-1);
+    if (shellStep?.startsWith("Use an edit tool")) {
+      // The edit tool is already in use, so only the review guidance remains.
+      expect(editStep).toBe("Keep the change targeted and request code owner review in the PR.");
+    } else {
+      expect(editStep).toContain(hint);
+    }
+    expect(editStep?.length).toBeLessThanOrEqual(160);
+  });
+
+  it("keeps the explicit-files hint for shell globs that reach protected paths", () => {
+    const { verdict } = evaluateShellCommand("rm *.json", context);
+    expect(verdict.decision).toBe("deny");
+    expect(verdict.reason).toContain("Name the files explicitly.");
   });
 });

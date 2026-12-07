@@ -87,7 +87,7 @@ Set repository-specific checks in the owner-reviewed `.harness/config.json`. A r
 
 ## Output
 
-Verify uses the [shared CLI diagnostic formats](diagnostics.md). Text is the default and shows up to 20 diagnostics per check. `--format github` prints annotations and check status. Text also emits annotations when `GITHUB_ACTIONS=true`. In CI mode, Oxlint annotations use Oxlint's GitHub formatter, matching the workflow.
+Verify uses the [shared CLI diagnostic formats](diagnostics.md). Text is the default and shows up to 20 diagnostic entries per check. Verify groups lint diagnostics that share a rule and identical diagnostic text, including the fix and exemption. A group shows the first location with the full diagnostic, up to nine additional locations, and a count of any further locations. Use `--format json` to see every diagnostic. `--format github` prints an annotation for each diagnostic and the check status. Text also emits complete annotations when `GITHUB_ACTIONS=true`. In CI mode, Oxlint annotations use Oxlint's GitHub formatter, matching the workflow.
 
 `--format json` writes one `VerifyReport` on stdout. `--json` is an alias and can be used with `--format json`. The report has the shared `ok`, `diagnostics` and `summary` fields, plus `mode`, `base` (commit SHA), `changedFiles`, `checks`, `exitCode` and `durationMs`. `changedFiles` lists changed files still present on disk. Each check includes the shared diagnostic fields plus `id`, `status` and `durationMs`. The top-level `diagnostics` includes every check's diagnostics in check order. The lint check can include `column` and `isNew` for a known source location and changed-line status. Diagnostics without a file use an empty `file` and line 1.
 

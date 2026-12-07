@@ -6,6 +6,7 @@ import {
   isAbsolutePath,
   isCaseInsensitivePlatform,
   normalizePath,
+  protectedPathNextStep,
   resolveRepoRelative,
 } from "../paths.ts";
 import { inlineCodeWrites, literalInlineWriteTargets } from "../shell/inline-code.ts";
@@ -482,7 +483,7 @@ function evaluateTarExtract(
         makeVerdict(
           "shell-write-protected",
           ctx,
-          `\`tar -x\` extracts archive entries into protected path '${protectedPath.pattern}'.`,
+          `\`tar -x\` extracts archive entries into protected path '${protectedPath.pattern}'. ${protectedPathNextStep(protectedPath.kind, protectedPath.pattern)}`,
         ),
       );
       return;
@@ -599,7 +600,7 @@ export function evaluateWriteTargets(
           makeVerdict(
             "shell-write-protected",
             ctx,
-            `Shell write target '${wt.raw}' can expand to ${cls.kind}-class protected path '${cls.pattern ?? ""}' and is denied. Name the files explicitly.`,
+            `Shell write target '${wt.raw}' can expand to ${cls.kind}-class protected path '${cls.pattern ?? ""}' and is denied. Name the files explicitly. ${protectedPathNextStep(cls.kind, cls.pattern)}`,
           ),
         );
       }
@@ -661,15 +662,11 @@ export function evaluateWriteTargets(
         ...(wt.recursiveRemovalOrMove ? { recursiveRemovalOrMove: true } : {}),
       });
       if (cls.kind === "D" || cls.kind === "G") {
-        const guidance =
-          cls.kind === "G"
-            ? "Gate files cannot be written via shell; use an edit tool instead."
-            : "Baselines may only shrink via `oxlint --prune-suppressions` or `od-harness baseline move`; generated agent files and `.git` cannot be modified via shell.";
         verdicts.push(
           makeVerdict(
             "shell-write-protected",
             ctx,
-            `Shell write to ${cls.kind}-class protected path '${resolved.relPath}' is denied. ${guidance}`,
+            `Shell write to ${cls.kind}-class protected path '${resolved.relPath}' is denied. ${protectedPathNextStep(cls.kind, cls.pattern)}`,
           ),
         );
       }

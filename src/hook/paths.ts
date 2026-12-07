@@ -1,61 +1,110 @@
 // Pure path normalization, glob matching, and protected-file classification (Plan 2.1.1 & 2.1.3).
 import type { HookConfig, PathClassification, PlatformKind, ResolvedTargetPath } from "./types.ts";
 
-export const D_CLASS_PATTERNS: readonly string[] = [
-  "oxlint-suppressions.json",
-  ".harness/size-baseline.json",
-  ".codex/hooks.json",
-  ".codex/rules/od-harness.rules",
-  ".agents/hooks.json",
-  ".agents/rules/od-*.md",
-  ".agents/skills/od-*/**",
-  ".agents/skills/od-*",
-  ".claude/skills/od-*/**",
-  ".claude/skills/od-*",
-  ".git/**",
-  ".git",
-  "node_modules/@opendesignai/harness/**",
-  "node_modules/@opendesignai/harness",
-  "**/node_modules/@opendesignai/harness/**",
-  "**/node_modules/@opendesignai/harness",
-  // pnpm keeps the package itself in its virtual store; `node_modules/@opendesignai/harness` links to it.
-  "node_modules/.pnpm/@opendesignai+harness@*/**",
-  "node_modules/.pnpm/@opendesignai+harness@*",
-  "**/node_modules/.pnpm/@opendesignai+harness@*/**",
-  "**/node_modules/.pnpm/@opendesignai+harness@*",
-];
+const REGENERATE_HOOKS = "Run `od-harness init` to regenerate the managed hook configuration.";
+const REGENERATE_SKILLS =
+  "Run `od-harness init` to refresh the managed skills from the installed package.";
+const GIT_METADATA =
+  "Use the supported Git command for the operation or ask the repository owner to repair the metadata.";
+const REINSTALL_HARNESS =
+  "Reinstall the pinned package with `pnpm install --frozen-lockfile` or `npm ci`.";
+const OWNER_REVIEW =
+  "Ask the repository owner to make the change and explain why it is needed in the PR.";
 
-export const G_CLASS_PATTERNS: readonly string[] = [
-  ".oxlintrc.json",
-  ".harness/config.json",
-  "knip.json",
-  "knip.jsonc",
-  "knip.ts",
-  "knip.js",
-  "knip.mjs",
-  "knip.cjs",
-  "knip.config.ts",
-  "knip.config.js",
-  "knip.config.mjs",
-  "knip.config.cjs",
-  ".knip.json",
-  ".knip.jsonc",
-  ".github/**",
-  ".github",
-  "package.json",
-  "package-lock.json",
-  "pnpm-lock.yaml",
-  "yarn.lock",
-  "bun.lock",
-  "bun.lockb",
-  "pnpm-workspace.yaml",
-  ".gitattributes",
-  ".claude/settings.json",
-  ".claude/settings.local.json",
-  ".agents/plugins/**",
-  ".agents/plugins",
-  "AGENTS.md",
-];
+const D_CLASS_NEXT_STEPS: Readonly<Record<string, string>> = {
+  "oxlint-suppressions.json":
+    "Fix lint violations, run `oxlint --prune-suppressions` for stale entries, or use `od-harness baseline move <from> <to>` after `git mv`.",
+  ".harness/size-baseline.json":
+    "Split files over the base commit's size budget, run `git mv` for source renames, or ask the repository owner to review any increase.",
+  ".codex/hooks.json": REGENERATE_HOOKS,
+  ".codex/rules/od-harness.rules": "Run `od-harness init` to regenerate the managed Codex rules.",
+  ".agents/hooks.json": REGENERATE_HOOKS,
+  ".agents/rules/od-*.md":
+    "Ask the repository owner to update the protected agent rules and document the change in the PR.",
+  ".agents/skills/od-*/**": REGENERATE_SKILLS,
+  ".agents/skills/od-*": REGENERATE_SKILLS,
+  ".claude/skills/od-*/**": REGENERATE_SKILLS,
+  ".claude/skills/od-*": REGENERATE_SKILLS,
+  ".git/**": GIT_METADATA,
+  ".git": GIT_METADATA,
+  "node_modules/@opendesignai/harness/**": REINSTALL_HARNESS,
+  "node_modules/@opendesignai/harness": REINSTALL_HARNESS,
+  "**/node_modules/@opendesignai/harness/**": REINSTALL_HARNESS,
+  "**/node_modules/@opendesignai/harness": REINSTALL_HARNESS,
+  // pnpm keeps the package itself in its virtual store; `node_modules/@opendesignai/harness` links to it.
+  "node_modules/.pnpm/@opendesignai+harness@*/**": REINSTALL_HARNESS,
+  "node_modules/.pnpm/@opendesignai+harness@*": REINSTALL_HARNESS,
+  "**/node_modules/.pnpm/@opendesignai+harness@*/**": REINSTALL_HARNESS,
+  "**/node_modules/.pnpm/@opendesignai+harness@*": REINSTALL_HARNESS,
+};
+
+const KNIP_CONFIG =
+  "Use an edit tool for a targeted Knip config change and request code owner review in the PR.";
+const WORKFLOW_CONFIG =
+  "Use an edit tool to change the workflow configuration and request code owner review in the PR.";
+const LOCKFILE =
+  "Regenerate the lockfile with the repository's package manager and request code owner review in the PR.";
+const AGENT_PLUGINS =
+  "Use an edit tool to update repository plugin settings and request code owner review in the PR.";
+
+const G_CLASS_NEXT_STEPS: Readonly<Record<string, string>> = {
+  ".oxlintrc.json":
+    "Use an edit tool for a targeted lint config change and request code owner review in the PR.",
+  ".harness/config.json":
+    "Use an edit tool to update the harness checks and request code owner review in the PR.",
+  "knip.json": KNIP_CONFIG,
+  "knip.jsonc": KNIP_CONFIG,
+  "knip.ts": KNIP_CONFIG,
+  "knip.js": KNIP_CONFIG,
+  "knip.mjs": KNIP_CONFIG,
+  "knip.cjs": KNIP_CONFIG,
+  "knip.config.ts": KNIP_CONFIG,
+  "knip.config.js": KNIP_CONFIG,
+  "knip.config.mjs": KNIP_CONFIG,
+  "knip.config.cjs": KNIP_CONFIG,
+  ".knip.json": KNIP_CONFIG,
+  ".knip.jsonc": KNIP_CONFIG,
+  ".github/**": WORKFLOW_CONFIG,
+  ".github": WORKFLOW_CONFIG,
+  "package.json":
+    "Use an edit tool for scripts or the package manager for dependencies and request code owner review in the PR.",
+  "package-lock.json": LOCKFILE,
+  "pnpm-lock.yaml": LOCKFILE,
+  "yarn.lock": LOCKFILE,
+  "bun.lock": LOCKFILE,
+  "bun.lockb": LOCKFILE,
+  "pnpm-workspace.yaml":
+    "Use an edit tool for workspace changes, run `pnpm install` to refresh the lockfile, and request code owner review in the PR.",
+  ".gitattributes":
+    "Run `od-harness init` to refresh managed entries or use an edit tool for owner-reviewed repository attributes.",
+  ".claude/settings.json": REGENERATE_HOOKS,
+  ".claude/settings.local.json":
+    "Use an edit tool for local Claude settings or run `od-harness init` to refresh repository hook settings.",
+  ".agents/plugins/**": AGENT_PLUGINS,
+  ".agents/plugins": AGENT_PLUGINS,
+  "AGENTS.md": "Run `od-harness agents sync` to refresh the managed AGENTS.md block.",
+};
+
+export const D_CLASS_PATTERNS: readonly string[] = Object.keys(D_CLASS_NEXT_STEPS);
+export const G_CLASS_PATTERNS: readonly string[] = Object.keys(G_CLASS_NEXT_STEPS);
+
+export function protectedPathNextStep(
+  kind: "D" | "G",
+  pattern: string | null,
+  channel: "shell" | "edit" = "shell",
+): string {
+  const steps = kind === "D" ? D_CLASS_NEXT_STEPS : G_CLASS_NEXT_STEPS;
+  const step =
+    pattern && Object.hasOwn(steps, pattern)
+      ? (steps[pattern] ?? OWNER_REVIEW)
+      : kind === "D"
+        ? OWNER_REVIEW
+        : "Use an edit tool and explain the change in the PR for code owner review.";
+  // An edit tool is already in use: keep only the review guidance.
+  return channel === "edit" && step.startsWith("Use an edit tool")
+    ? "Keep the change targeted and request code owner review in the PR."
+    : step;
+}
 
 /** Parent directories whose recursive removal/move would destroy D-class files. */
 export const D_CLASS_ANCESTOR_DIRS: readonly string[] = [
@@ -309,7 +358,7 @@ export function classifyProtectedPath(
       return {
         kind: "D",
         pattern: pat,
-        reason: `Protected file (${normRel}) matches D-class pattern '${pat}' and cannot be modified or deleted by an agent.`,
+        reason: `Protected file (${normRel}) matches D-class pattern '${pat}' and cannot be modified or deleted by an agent. ${protectedPathNextStep("D", pat)}`,
       };
     }
   }
@@ -320,7 +369,7 @@ export function classifyProtectedPath(
         return {
           kind: "D",
           pattern: pat,
-          reason: `Protected file (${normRel}) matches repository D-class pattern '${pat}' and cannot be modified or deleted by an agent.`,
+          reason: `Protected file (${normRel}) matches repository D-class pattern '${pat}' and cannot be modified or deleted by an agent. ${OWNER_REVIEW}`,
         };
       }
     }
@@ -332,7 +381,7 @@ export function classifyProtectedPath(
         return {
           kind: "D",
           pattern: dir,
-          reason: `Removing or moving '${normRel}' would destroy protected D-class files under '${dir}'.`,
+          reason: `Removing or moving '${normRel}' would destroy protected D-class files under '${dir}'. ${protectedPathNextStep("D", dir)}`,
         };
       }
     }
@@ -346,7 +395,7 @@ export function classifyProtectedPath(
       return {
         kind: "G",
         pattern: pat,
-        reason: `Gate file (${normRel}) matches G-class pattern '${pat}'.`,
+        reason: `Gate file (${normRel}) matches G-class pattern '${pat}'. ${protectedPathNextStep("G", pat)}`,
       };
     }
   }
@@ -357,7 +406,7 @@ export function classifyProtectedPath(
         return {
           kind: "G",
           pattern: pat,
-          reason: `Gate file (${normRel}) matches repository gateFiles pattern '${pat}'.`,
+          reason: `Gate file (${normRel}) matches repository gateFiles pattern '${pat}'. ${protectedPathNextStep("G", pat)}`,
         };
       }
     }

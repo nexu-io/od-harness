@@ -6,7 +6,13 @@ import { hasUnverifiedStop } from "../hook/runtime/state.ts";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
 import { agentDiagnostics, instructionPathsChanged, runAgentsDocs } from "./agents/docs.ts";
 import { isGitHubActions, verifyThrottleEnv } from "./child-env.ts";
-import type { DiagnosticReport, VerifyCheck, VerifyReport } from "./diagnostic.ts";
+import {
+  diagnosticMessage,
+  type Diagnostic,
+  type DiagnosticReport,
+  type VerifyCheck,
+  type VerifyReport,
+} from "./diagnostic.ts";
 import { type Format, printReport } from "./gate-output.ts";
 import { EnvironmentError, changedFiles, listFiles, repositoryPrefix, resolveRef } from "./git.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
@@ -33,6 +39,8 @@ import { selectTests, testCandidates } from "./verify-tests.ts";
 
 const DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/verify.md";
 const NO_TESTS = /^(?:\s*(?:ℹ|#) tests 0\s*$|\s*No (?:test files|tests) found\b)/im;
+const MAX_TEXT_DIAGNOSTICS = 20;
+const MAX_LINT_LOCATIONS = 10;
 
 type Options = VerifyOptions & { cwd: string; cli: string };
 
@@ -439,12 +447,16 @@ function printVerify(
     write(`${check.id}: ${check.status} (${check.durationMs} ms)`);
     if (format !== "github") {
       for (const note of check.notes ?? []) write(`  ${note}`);
-      for (const item of check.diagnostics.slice(0, 20))
-        reportDiagnostic(item, { annotate: false });
-      if (check.diagnostics.length > 20)
-        write(
-          `  ${check.diagnostics.length - 20} more diagnostics. Use --format json for all diagnostics.`,
-        );
+      if (format === "text" && check.id === "lint") {
+        printLintDiagnostics(check.diagnostics);
+      } else {
+        for (const item of check.diagnostics.slice(0, MAX_TEXT_DIAGNOSTICS))
+          reportDiagnostic(item, { annotate: false });
+        if (check.diagnostics.length > MAX_TEXT_DIAGNOSTICS)
+          write(
+            `  ${check.diagnostics.length - MAX_TEXT_DIAGNOSTICS} more diagnostics. Use --format json for all diagnostics.`,
+          );
+      }
     }
     if (annotate) {
       if (check.annotations) {
@@ -456,4 +468,47 @@ function printVerify(
   }
   const write = exitCode === 0 ? console.log : console.error;
   write(`od-harness verify: ${exitCode === 0 ? "OK" : "FAILED"} (${durationMs} ms)`);
+}
+
+function lintLocation({ file, line, column }: Diagnostic): string {
+  return `${JSON.stringify(file)}:${line ?? 1}${column === undefined ? "" : `:${column}`}`;
+}
+
+function printLintDiagnostics(diagnostics: Diagnostic[]): void {
+  const groups = new Map<string | symbol, Diagnostic[]>();
+  for (const item of diagnostics) {
+    const key =
+      item.rule && item.file ? JSON.stringify([item.rule, diagnosticMessage(item)]) : Symbol();
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  let omitted = 0;
+  let displayed = 0;
+  for (const group of groups.values()) {
+    if (displayed >= MAX_TEXT_DIAGNOSTICS) {
+      omitted += group.length;
+      continue;
+    }
+    displayed++;
+    const [first] = group;
+    if (!first) continue;
+    if (!first.rule || !first.file) {
+      reportDiagnostic(first, { annotate: false });
+      continue;
+    }
+    console.error(`${lintLocation(first)} [${first.rule}] ${diagnosticMessage(first)}`);
+    for (const item of group.slice(1, MAX_LINT_LOCATIONS)) console.error(`  ${lintLocation(item)}`);
+    if (group.length > MAX_LINT_LOCATIONS) {
+      const files = [...new Set(group.slice(MAX_LINT_LOCATIONS).map((item) => item.file))];
+      const shown = files.slice(0, 5).map((file) => JSON.stringify(file));
+      const rest =
+        files.length > shown.length ? ` and ${files.length - shown.length} more files` : "";
+      console.error(
+        `  ${group.length - MAX_LINT_LOCATIONS} more locations in ${shown.join(", ")}${rest}. Use --format json for all diagnostics.`,
+      );
+    }
+  }
+  if (omitted > 0)
+    console.error(`  ${omitted} more diagnostics. Use --format json for all diagnostics.`);
 }
