@@ -17,8 +17,14 @@ export function tokenizeInlineCode(code: string, interpreter: string): InlineTok
   const node = interpreter === "node" || interpreter === "deno" || interpreter === "bun";
   const comments = node ? /\/\*[^]*?\*\/|\/\/[^\r\n]*/.source : /#[^\r\n]*/.source;
   const quoted = /("""|'''|['"`])(?:\\[^]|(?!\1)[^\\])*\1/.source;
+  const decimal = /\d(?:_?\d)*\.(?:\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?/.source;
   const matcher = new RegExp(
-    [quoted, comments, /[A-Za-z_$][\w$]*|\r?\n|\+\+|--|[^\s]/.source].join("|"),
+    [
+      quoted,
+      comments,
+      ...(node ? [decimal] : []),
+      /[A-Za-z_$][\w$]*|\r?\n|\+\+|--|[^\s]/.source,
+    ].join("|"),
     "g",
   );
   const regexLiteral = /\/(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/([a-z]*)/iy;
@@ -70,18 +76,55 @@ export function tokenizeInlineCode(code: string, interpreter: string): InlineTok
       ...(quote === undefined ? {} : { literal: text.slice(quote.length, -quote.length) }),
     });
     if (!node || isLineBreak(text)) continue;
+    const member = previous === ".";
     if (text === "(") controlParens.push(!previousWasMember && CONTROL_PAREN.test(previous));
     if (text === "{") {
       blockBraces.push(BLOCK_PREFIX.test(previous) || (previous === ")" && regexpMayStart));
     }
     if (text === ")") regexpMayStart = controlParens.pop() ?? false;
     else if (text === "}") regexpMayStart = blockBraces.pop() ?? false;
-    else regexpMayStart = REGEXP_PREFIX.test(text);
-    previousWasMember = previous === ".";
+    else regexpMayStart = !member && REGEXP_PREFIX.test(text);
+    previousWasMember = member;
     previous = text;
     previousEnd = matcher.lastIndex;
   }
   return tokens;
+}
+
+export function literalInlineMember(
+  tokens: readonly InlineToken[],
+  index: number,
+  python: boolean,
+): { name: string; receiver: number; end: number } | undefined {
+  const name = tokens[index]?.literal;
+  if (name === undefined) return undefined;
+  const before = (offset: number) => tokens[index - offset]?.text;
+  const after = tokens[index + 1]?.text;
+  const bracket = before(1) === "[" && after === "]";
+  const end = index + 1;
+  if (!python) {
+    if (!bracket) return undefined;
+    const receiver = before(2) === "." && before(3) === "?" ? index - 4 : index - 2;
+    return /^(?:[\w$]+|[)\]])$/.test(tokens[receiver]?.text ?? "")
+      ? { name, receiver, end }
+      : undefined;
+  }
+
+  const get = before(1) === "(" && before(2) === "get" && before(3) === "." && after === ")";
+  if (!bracket && !get) return undefined;
+  const dictionary = bracket ? 2 : 4;
+  if (before(dictionary) === "__dict__" && before(dictionary + 1) === ".") {
+    return { name, receiver: index - dictionary - 2, end };
+  }
+  if (
+    before(dictionary) === ")" &&
+    /^[A-Za-z_]\w*$/.test(before(dictionary + 1) ?? "") &&
+    before(dictionary + 2) === "(" &&
+    before(dictionary + 3) === "vars"
+  ) {
+    return { name, receiver: index - dictionary - 1, end };
+  }
+  return undefined;
 }
 
 function isLineBreak(text: string): boolean {
