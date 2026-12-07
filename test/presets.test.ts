@@ -77,6 +77,7 @@ const GUARDED: [string, string, string, string][] = [
     "",
     'export const p = (id: string) => id === "opengame";',
   ],
+  ["od/no-product-token", "od(no-product-token)", "", 'export const p = "OpenMotion";'],
   [
     "od/no-shell-imports-product",
     "od(no-shell-imports-product)",
@@ -169,6 +170,20 @@ const CJK_FILES: [string, boolean][] = [
   ["studio/src/__tests__/helpers.ts", false],
   ["studio/src/__fixtures__/copy.ts", false],
   ["studio/src/fixtures/copy.ts", false],
+];
+
+const PRODUCT_TOKEN_FILES: [string, boolean][] = [
+  ["studio/src/product-token.ts", true],
+  ["studio/src/fixtures-tools/product-token.ts", true],
+  ["studio/src/product-token.stories.tsx", true],
+  ["studio/product-token.test.ts", false],
+  ["studio/src/product-token.spec.tsx", false],
+  ["studio/src/product-token.fixture.ts", false],
+  ["studio/src/__tests__/product-token.ts", false],
+  ["studio/src/__fixtures__/product-token.ts", false],
+  ["studio/src/__mocks__/product-token.ts", false],
+  ["studio/src/fixtures/product-token.ts", false],
+  ["studio/src/e2e/product-token.ts", false],
 ];
 
 // One component per React Compiler-derived rule; each is reported only with the react-compiler preset.
@@ -435,7 +450,7 @@ interface Diagnostic {
   labels?: { span: { line: number } }[];
 }
 
-let dir = "";
+let temp = "";
 let diagnostics: Diagnostic[] = [];
 let exitCode = 0;
 let compilerDiagnostics: Diagnostic[] = [];
@@ -452,7 +467,8 @@ const inFile = (file: string): string[] =>
 
 beforeAll(() => {
   // Oxlint resolves `extends` from the real path (macOS: /tmp -> /private/tmp).
-  dir = realpathSync(mkdtempSync(path.join(tmpdir(), "od-harness-presets-")));
+  temp = realpathSync(mkdtempSync(path.join(tmpdir(), "od-harness-presets-")));
+  const dir = path.join(temp, "fixtures", "consumer");
   mkdirSync(path.join(dir, "studio/src/motion"), { recursive: true });
   mkdirSync(path.join(dir, "studio/src/rule-less"), { recursive: true });
   writeFileSync(path.join(dir, "studio/src/motion/Shell.tsx"), SOURCE);
@@ -462,6 +478,10 @@ beforeAll(() => {
   for (const [file] of CJK_FILES) {
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     writeFileSync(path.join(dir, file), CJK);
+  }
+  for (const [file] of PRODUCT_TOKEN_FILES) {
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    writeFileSync(path.join(dir, file), 'export const product = "motion";\n');
   }
   mkdirSync(path.join(dir, path.dirname(COMPILER_FILE)), { recursive: true });
   writeFileSync(path.join(dir, COMPILER_FILE), COMPILER_SOURCE);
@@ -505,6 +525,10 @@ beforeAll(() => {
         { name: "eslint-comments", specifier: path.join(root, "src/eslint-comments/index.ts") },
       ],
       rules: {
+        "od/no-product-token": [
+          "error",
+          { products: ["opengame", "openmotion", "game", "motion"] },
+        ],
         "od/no-shell-imports-product": [
           "error",
           { shell: ["studio/src/"], product: ["studio/src/motion/game/"] },
@@ -572,7 +596,7 @@ beforeAll(() => {
 }, 60_000);
 
 afterAll(() => {
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  if (temp) rmSync(temp, { recursive: true, force: true });
 });
 
 const shell = (): string[] => inFile("studio/src/motion/Shell.tsx");
@@ -611,6 +635,12 @@ describe("presets under Oxlint", () => {
 describe("od/no-cjk-literal in tests and fixtures", () => {
   it.each(CJK_FILES)("%s reported: %s", (file, reported) => {
     expect(inFile(file)).toEqual(reported ? ["1 od(no-cjk-literal)"] : []);
+  });
+});
+
+describe("od/no-product-token in a consumer checked out under fixtures", () => {
+  it.each(PRODUCT_TOKEN_FILES)("%s reported with root products options: %s", (file, reported) => {
+    expect(inFile(file)).toEqual(reported ? ["1 od(no-product-token)"] : []);
   });
 });
 
@@ -660,8 +690,8 @@ describe("disable comments that name no rule", () => {
 describe("protected rules cannot be disabled inline under any name", () => {
   it("the cases cover every od rule, rules-of-hooks and both guards", () => {
     const rules = new Set(DISABLE_CASES.map((c) => c.rule));
-    expect(rules.size).toBe(15);
-    expect(DISABLE_CASES).toHaveLength(15 * 3 * 2);
+    expect(rules.size).toBe(16);
+    expect(DISABLE_CASES).toHaveLength(16 * 3 * 2);
   });
 
   it.each(DISABLE_CASES.map((c) => [c.directive, c.rule, c] as const))(

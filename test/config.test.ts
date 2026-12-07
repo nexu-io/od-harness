@@ -31,6 +31,7 @@ const optionFields = {
   "no-locale-branch": { trackAliases: "boolean", aliasPattern: "string" },
   "no-process-env": { registry: "string" },
   "no-product-literal": { products: "stringArray", accessors: "stringArray" },
+  "no-product-token": { products: "stringArray", allow: "stringArray" },
   "no-raw-fetch": { client: "string" },
   "no-raw-storage": { wrapper: "string" },
   "no-shell-imports-product": {

@@ -51,7 +51,18 @@ Create `.oxlintrc.json` at the repository root:
 ```
 
 - Presets: always `base`; add `platform-boundary` where shell and product code share the repository (od-platform, the openmotion pilot branch, opengame); add `product` in product packages.
-- `od/no-product-literal` defaults to the full product names (`opengame`, `openmotion`), because the short ids `game` and `motion` are also ordinary words in product code. Platform repositories, where the short ids are product identities (manifest `name`, `/api/<name>/`), list them explicitly: `"od/no-product-literal": ["error", { "products": ["opengame", "openmotion", "game", "motion"] }]`.
+- `od/no-product-literal` and `od/no-product-token` default to the full product names (`opengame`, `openmotion`), because the short IDs `game` and `motion` are also ordinary words in product code. Platform repositories that use the short IDs as product identities (manifest `name`, `/api/<name>/`) configure both rules under `rules` in the root lint config.
+
+  ```json
+  {
+    "od/no-product-literal": [
+      "error",
+      { "products": ["opengame", "openmotion", "game", "motion"] }
+    ],
+    "od/no-product-token": ["error", { "products": ["opengame", "openmotion", "game", "motion"] }]
+  }
+  ```
+
 - `react-compiler`: add `./node_modules/@opendesignai/harness/presets/react-compiler.json` after `base` in `extends`. od-platform extends it from the start. A product repository adds it in the change that turns React Compiler on. The preset enables the eight compiler correctness rules that `base` disables, plus `react/unsupported-syntax`. See [ADR 0002](decisions/0002-react-compiler-rules.md).
 - With `categories.suspicious: "error"`, `base` keeps `react/exhaustive-effect-dependencies`, `react/hooks`, and `react/memo-dependencies` off. That category still enables `react/capitalized-calls`. For direct opt-in and factory exceptions, see [optional `react/capitalized-calls`](decisions/0002-react-compiler-rules.md#optional-reactcapitalized-calls).
 - `type-aware`: opt in after `base` once lint can resolve your project's types. See [Type-aware linting](#type-aware-linting).
