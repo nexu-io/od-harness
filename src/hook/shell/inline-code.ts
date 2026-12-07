@@ -1,5 +1,10 @@
 import { isAbsolutePath } from "../paths.ts";
-import { inlineGroup, tokenizeInlineCode, type InlineToken } from "./inline-tokens.ts";
+import {
+  inlineGroup,
+  literalInlineMember,
+  tokenizeInlineCode,
+  type InlineToken,
+} from "./inline-tokens.ts";
 
 // Inline interpreter code (`node -e`, `python -c`, here-docs fed to interpreters): does it write
 // files, does it start processes, and which command strings does it pass to them (review I1, I5).
@@ -36,7 +41,7 @@ const WRITE_API_PATTERNS: readonly RegExp[] = [
 
 /** File-opening calls with a string-literal path: callee, path, and the rest of the arguments. */
 const OPEN_CALL =
-  /\b([A-Za-z_][\w.]*)(?=\s*\(\s*(['"])((?:\\.|(?!\2)[^\\])*)\2\s*(?:,([^)]*))?\))/g;
+  /\b([A-Za-z_][\w.]*)(?=\s*\(\s*(?:(?:file|filename|path)\s*=\s*)?(['"])((?:\\.|(?!\2)[^\\])*)\2\s*(?:,([^)]*))?\))/g;
 const RUBY_OPEN = /\bFile\.(?:new|open)\s+(['"])([^'"]*)\1\s*,\s*([^\s,;]+)/g;
 const PERL_SYSOPEN = /\bsysopen\s*\(?\s*[^,;]+,\s*(['"])([^'"]*)\1\s*,\s*([^,);]+)/g;
 const READ_ONLY_MODE =
@@ -113,10 +118,10 @@ function writesNamedFile(code: string, isProtected: (path: string) => boolean): 
  */
 export function inlineCodeWrites(code: string, isProtected?: (path: string) => boolean): boolean {
   if (WRITE_API_PATTERNS.some((re) => re.test(code))) return true;
-  return (
-    isProtected !== undefined &&
-    (opensProtectedForWrite(code, isProtected) || writesNamedFile(code, isProtected))
-  );
+  if (isProtected === undefined) return false;
+  if (opensProtectedForWrite(code, isProtected) || writesNamedFile(code, isProtected)) return true;
+  const tokens = /\bPath\s*\(/.test(code) ? tokenizeInlineCode(code, "python") : null;
+  return tokens !== null && opensProtectedPathForWrite(tokens, isProtected);
 }
 
 const NODE_WRITES = /^(?:writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream)$/;
@@ -141,6 +146,34 @@ function pathConstructor(tokens: readonly InlineToken[], index: number): string 
   return group?.args.length === 1 && group.end === tokens.length - 1
     ? literalPath(group.args[0])
     : undefined;
+}
+
+function pythonKeyword(arg: readonly InlineToken[] | undefined): string | undefined {
+  const name = arg?.[0]?.text;
+  return name && IDENTIFIER.test(name) && arg?.[1]?.text === "=" && arg[2]?.text !== "="
+    ? name
+    : undefined;
+}
+
+function opensProtectedPathForWrite(
+  tokens: readonly InlineToken[],
+  isProtected: (path: string) => boolean,
+): boolean {
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i]?.text !== "Path") continue;
+    const constructor = inlineGroup(tokens, i + 1);
+    const path = constructor?.args.length === 1 ? literalPath(constructor.args[0]) : undefined;
+    if (constructor === null || path === undefined || !isProtected(path)) continue;
+    const end = constructor.end;
+    if (tokens[end + 1]?.text !== "." || tokens[end + 2]?.text !== "open") continue;
+    const call = inlineGroup(tokens, end + 3);
+    const positional = call?.args[0];
+    const mode =
+      call?.args.find((arg) => pythonKeyword(arg) === "mode")?.slice(2) ??
+      (pythonKeyword(positional) === undefined ? positional : undefined);
+    if (mode !== undefined && !READ_ONLY_MODE.test(`'${literalPath(mode) ?? ""}'`)) return true;
+  }
+  return false;
 }
 
 function boundPythonPath(
@@ -231,13 +264,8 @@ export function literalInlineWriteTargets(
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     if (!token) continue;
-    const { text, literal } = token;
-    const indexedMember =
-      !python &&
-      tokens[i - 1]?.text === "[" &&
-      tokens[i + 1]?.text === "]" &&
-      /^(?:[\w$]+|[)\]])$/.test(tokens[i - 2]?.text ?? "");
-    cwdMayChange ||= CHANGE_DIRECTORY.test(indexedMember ? (literal ?? text) : text);
+    const { text } = token;
+    cwdMayChange ||= CHANGE_DIRECTORY.test(literalInlineMember(tokens, i, python)?.name ?? text);
     if (tokens[i + 1]?.text !== "(") continue;
     if (/^(?:eval|exec)$/.test(text)) return null;
     if (python && text === "Path") {
@@ -248,26 +276,28 @@ export function literalInlineWriteTargets(
     if (python && text === "open") {
       const group = inlineGroup(tokens, i + 1);
       if (!group || (tokens[i - 1]?.text === "." && tokens[i - 2]?.text !== "io")) continue;
-      if (group.args.length > 7 || group.args.some((arg) => arg[0]?.text === "opener")) return null;
-      const mode = group.args[1];
-      const writes =
-        mode !== undefined &&
-        !isReadOnlyMode(
-          mode
-            .map((part) => part.text)
-            .join("")
-            .replace(/^mode=/, ""),
-        );
+      const keywordMode = group.args.find((arg) => pythonKeyword(arg) === "mode");
+      if (
+        group.args.length > 7 ||
+        group.args.some(([arg]) => arg?.text === "opener" || arg?.text === "*")
+      ) {
+        return null;
+      }
+      const second = group.args[1];
+      const positionalMode = pythonKeyword(second) === undefined ? second : undefined;
+      const mode = keywordMode?.slice(2) ?? positionalMode;
+      const literalMode = literalPath(mode) !== undefined;
+      const writes = mode !== undefined && !isReadOnlyMode(mode.map((part) => part.text).join(""));
       const chained =
         tokens[group.end + 1]?.text === "." &&
         FILE_WRITE_METHOD.test(tokens[group.end + 2]?.text ?? "");
-      const contextMode =
-        mode?.[0]?.text === "mode" && mode[1]?.text === "=" ? mode.slice(2) : mode;
       const contextWrites =
         firstStatement === i - 1 &&
         tokens[firstStatement]?.text === "with" &&
-        group.args.length === 2 &&
-        literalPath(contextMode) !== undefined
+        literalMode &&
+        group.args
+          .slice(1)
+          .every((arg) => arg === positionalMode || pythonKeyword(arg) !== undefined)
           ? pythonContextWrites(tokens, group.end + 2)
           : [];
       if (!writes && !chained && contextWrites.length === 0) continue;
@@ -275,6 +305,7 @@ export function literalInlineWriteTargets(
       if (path === undefined) return null;
       targets.push(path);
       modeled.add(i);
+      if (literalMode && keywordMode?.[0]) modeled.add(tokens.indexOf(keywordMode[0], i + 2));
       if (chained) modeled.add(group.end + 2);
       for (const write of contextWrites) modeled.add(write);
     } else if (python && /^(?:write_text|write_bytes)$/.test(text)) {
@@ -308,6 +339,7 @@ export function literalInlineWriteTargets(
     .join(" ");
   return WRITE_API_PATTERNS.some((re) => re.test(syntax)) ||
     opensProtectedForWrite(remaining.replace(/\s+\.\s+/g, "."), isProtected) ||
+    (python && opensProtectedPathForWrite(tokens, isProtected)) ||
     writesNamedFile(code, isProtected)
     ? null
     : targets;

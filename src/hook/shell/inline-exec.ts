@@ -1,6 +1,7 @@
 import {
   inlineGroup,
   inlineStatement,
+  literalInlineMember,
   REGEXP_TOKEN,
   tokenizeInlineCode,
   type InlineToken,
@@ -8,12 +9,13 @@ import {
 
 const EXEC_CALLS =
   /^(?:system|popen|spawn(?:Sync|l|le|lp|lpe|v|ve|vp|vpe)?|exec(?:Sync|File|FileSync|l|le|lp|lpe|v|ve|vp|vpe)?|fork|Popen|check_call|check_output|capture2e?|capture3|pipeline(?:_r|_rw|_start|_w)?)$/;
+const RUBY_OPEN3_CALLS = /^(?:capture|popen)(?:2e?|3)$/;
 const EXEC_MODULE_CALLS = new Map([
   ["subprocess", /^(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput)$/],
   ["commands", /^get(?:output|statusoutput)$/],
   ["Deno", /^(?:run|Command)$/],
   ["IO", /^popen[234]$/],
-  ["Open3", /^popen(?:2e?|3)$/],
+  ["Open3", RUBY_OPEN3_CALLS],
 ]);
 const OS_EXEC = /^(?:spawn|exec)([lv])(?:e|p|pe)?$/;
 const BARE_EXEC = /^(?:system|spawn|exec)$/;
@@ -57,13 +59,6 @@ function commandArgument(
 ): InlineCommand | null {
   const operand = args[0];
   if (!operand?.length) return null;
-  if (interpreter === "ruby" && BARE_EXEC.test(name) && operand[0]?.text === "[") {
-    const pair = inlineGroup(operand, 0);
-    const program = pair?.args[0];
-    if (program && pair?.args.length === 2 && pair.end === operand.length - 1) {
-      return positionalCommand([program, ...args.slice(1)], code);
-    }
-  }
   const python = interpreter.startsWith("python");
   const program = staticString(operand);
   const list = argv(operand, python);
@@ -191,6 +186,20 @@ function pythonStarOwner(starModules: ReadonlySet<string> | undefined, name: str
   return undefined;
 }
 
+function includesOpen3(tokens: readonly InlineToken[]): boolean {
+  return tokens.some((token, index) => {
+    if (token.text !== "include") return false;
+    const start = index + 1;
+    const group =
+      tokens[start]?.text === "(" ? inlineGroup(tokens, start) : inlineStatement(tokens, start);
+    return group?.args.some(
+      (arg) =>
+        arg.at(-1)?.text === "Open3" &&
+        (arg.length === 1 || (arg.length === 3 && arg[0]?.text === ":" && arg[1]?.text === ":")),
+    );
+  });
+}
+
 function callCommands(
   args: readonly InlineToken[][],
   name: string,
@@ -221,6 +230,17 @@ function callCommands(
       (arg, index) => index > 0 && (arg[0]?.text === "{" || arg[1]?.text === ":"),
     );
     if (option !== -1) operands = operands.slice(0, option);
+    const first = operands[0];
+    if (
+      first?.[0]?.text === "[" &&
+      (BARE_EXEC.test(name) || (owner === "Open3" && RUBY_OPEN3_CALLS.test(name)))
+    ) {
+      const pair = inlineGroup(first, 0);
+      const program = pair?.args[0];
+      if (program && pair?.args.length === 2 && pair.end === first.length - 1) {
+        return [positionalCommand([program, ...operands.slice(1)], code)];
+      }
+    }
   }
   return [commandArgument(operands, name, code, interpreter)];
 }
@@ -236,6 +256,7 @@ export function extractInlineCommands(code: string, interpreter: string): Inline
       : [];
   }
   const imports = python ? pythonImports(tokens) : undefined;
+  const includedOpen3 = ruby && includesOpen3(tokens);
   const result: InlineCommand[] = [];
   for (let i = 0; i < tokens.length && result.length < MAX_COMMANDS; i++) {
     const token: InlineToken | undefined = tokens[i];
@@ -266,29 +287,31 @@ export function extractInlineCommands(code: string, interpreter: string): Inline
       if (hint !== undefined) result.push({ script: script ?? null, hint });
       continue;
     }
-    const member = tokens[i - 1]?.text === ".";
-    const bracketName: string | undefined =
-      !python &&
-      !ruby &&
-      !perl &&
-      tokens[i - 1]?.text === "[" &&
-      tokens[i + 1]?.text === "]" &&
-      /^(?:[\w$]+|[)\]])$/.test(tokens[i - 2]?.text ?? "")
-        ? literal
-        : undefined;
-    const open = bracketName === undefined ? i + 1 : i + 2;
-    const receiver = member ? tokens[i - 2]?.text : undefined;
+    const indexed: ReturnType<typeof literalInlineMember> =
+      ruby || perl ? undefined : literalInlineMember(tokens, i, python);
+    const doubleColon = ruby && tokens[i - 1]?.text === ":" && tokens[i - 2]?.text === ":";
+    const receiverIndex = indexed?.receiver ?? (doubleColon ? i - 3 : i - 2);
+    const member = indexed !== undefined || doubleColon || tokens[i - 1]?.text === ".";
+    const receiver = member ? tokens[receiverIndex]?.text : undefined;
+    const open = (indexed?.end ?? i) + 1;
     const imported = member ? undefined : imports?.bindings.get(text)?.split(".");
     const owner = member
       ? (imports?.bindings.get(receiver ?? "") ?? receiver)
-      : (imported?.[0] ?? pythonStarOwner(imports?.starModules, text));
-    const name = bracketName ?? imported?.[1] ?? text;
+      : (imported?.[0] ??
+        pythonStarOwner(imports?.starModules, text) ??
+        (includedOpen3 && RUBY_OPEN3_CALLS.test(text) ? "Open3" : undefined));
+    const name = indexed?.name ?? imported?.[1] ?? text;
     if (owner === REGEXP_TOKEN && name === "exec") continue;
     if (!EXEC_CALLS.test(name) && !EXEC_MODULE_CALLS.get(owner ?? "")?.test(name)) continue;
     const parenthesized = tokens[open]?.text === "(";
+    const open3Bare =
+      ruby &&
+      owner === "Open3" &&
+      RUBY_OPEN3_CALLS.test(name) &&
+      (tokens[open]?.start ?? 0) > token.end;
     const bare =
       (ruby || perl) &&
-      BARE_EXEC.test(name) &&
+      (BARE_EXEC.test(name) || open3Bare) &&
       (tokens[open]?.literal !== undefined ||
         /^[{$]/.test(tokens[open]?.text ?? "") ||
         (ruby && tokens[open]?.text === "["));
