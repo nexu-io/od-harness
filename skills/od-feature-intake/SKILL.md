@@ -1,6 +1,8 @@
 ---
 name: od-feature-intake
 description: Prepare a user-visible feature or changes to entry points, routes, navigation, tracking events, or environment variables in an OpenDesign repository. Use before editing and record the decisions in the PR's Feature intake section.
+metadata:
+  generated-by: od-harness
 ---
 
 # Feature intake

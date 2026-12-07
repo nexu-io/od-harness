@@ -509,6 +509,18 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
   );
   const init = run(cli, ["init"], app);
   check(
+    `the packed CLI installs byte-identical skill copies (${manager})`,
+    init.status === 0 &&
+      ["od-feature-intake", "od-pre-pr-review"].every((skill) => {
+        const file = path.join("skills", skill, "SKILL.md");
+        const bundled = readFileSync(path.join(root, file));
+        return [".agents", ".claude"].every((directory) =>
+          bundled.equals(readFileSync(path.join(app, directory, file))),
+        );
+      }),
+    init.stderr.trim(),
+  );
+  check(
     `the packed CLI installs the review skill reference (${manager})`,
     init.status === 0 &&
       readFileSync(path.join(app, ".agents", skillReference), "utf8") ===

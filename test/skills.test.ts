@@ -15,6 +15,15 @@ const allowedFields = new Set([
   "allowed-tools",
 ]);
 
+it("keeps every packaged skill file LF-only", () => {
+  // `/skills/** -text` disables Git normalization, so a CRLF edit would ship as is.
+  for (const file of globSync("**/*", { cwd: root, withFileTypes: true })) {
+    if (!file.isFile()) continue;
+    const full = path.join(file.parentPath, file.name);
+    expect(readFileSync(full, "utf8").includes("\r\n"), full).toBe(false);
+  }
+});
+
 it("ships both OpenDesign skills", () => {
   expect(files).toContain(path.join("od-feature-intake", "SKILL.md"));
   expect(files).toContain(path.join("od-pre-pr-review", "SKILL.md"));
@@ -52,5 +61,6 @@ describe.each(files)("%s", (file) => {
     );
     expect([...description].length).toBeLessThanOrEqual(300);
     expect(Object.keys(metadata).filter((key) => !allowedFields.has(key))).toEqual([]);
+    expect(metadata.metadata).toMatchObject({ "generated-by": "od-harness" });
   });
 });
