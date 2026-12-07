@@ -19,6 +19,8 @@ catalog:
   # it together with knip, to the version the new knip depends on (test/cli/unused.test.ts checks).
   oxc-parser: 0.160.0
   semver: 7.8.6
+  # The version knip depends on; parses the project Codex configuration (src/cli/codex-sandbox.ts).
+  smol-toml: 1.9.1
   "@types/node": 26.6.11
   "@types/semver": 7.8.0
   eslint: 10.16.0

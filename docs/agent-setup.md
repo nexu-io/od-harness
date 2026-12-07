@@ -10,6 +10,8 @@ Commit the bundled skills that `init` writes to `.agents/skills/od-*/`, includin
 
 Give each generated path an owner in CODEOWNERS. `od-harness init --check` checks the generated configuration and skill files, the last matching CODEOWNERS rule for each generated file, and the harness pin and registry resolution. It reads files without writing them.
 
+To also run shell commands in Claude Code's or Codex's OS sandbox with the D-class paths read-only, set `hooks.sandbox` in `.harness/config.json` before `init`. It is off by default; see [the sandbox page](sandbox.md) for the cost and how to turn it off.
+
 If either command reports `disableAllHooks`, remove the setting from `.claude/settings.json` to enable the Claude Code hooks.
 
 ## Trust each checkout

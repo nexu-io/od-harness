@@ -20,6 +20,8 @@ export interface HarnessConfig {
 
 export interface HarnessHooks extends HookConfig {
   readonly independentReview?: boolean;
+  /** Agents whose OS sandbox `od-harness init` configures for shell commands (docs/sandbox.md). */
+  readonly sandbox?: readonly SandboxAgent[];
   readonly stopCommand?: readonly [string, ...string[]];
   readonly base?: string;
 }
@@ -98,6 +100,23 @@ function strings(value: unknown, field: string): string[] {
   return value as string[];
 }
 
+const SANDBOX_AGENTS = ["claude", "codex"] as const;
+type SandboxAgent = (typeof SANDBOX_AGENTS)[number];
+
+function sandboxAgents(value: unknown): SandboxAgent[] {
+  if (value === true) return [...SANDBOX_AGENTS];
+  if (value === false) return [];
+  if (
+    Array.isArray(value) &&
+    value.every((agent) => SANDBOX_AGENTS.includes(agent as SandboxAgent))
+  ) {
+    return SANDBOX_AGENTS.filter((agent) => value.includes(agent));
+  }
+  throw new HarnessConfigError(
+    `${HARNESS_CONFIG}: hooks.sandbox must be a boolean or a list of "claude" and "codex"`,
+  );
+}
+
 export function readHarnessHooks(cwd: string): HarnessHooks {
   const { hooks, verify } = readHarnessSettings(cwd);
   const result: {
@@ -105,6 +124,7 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     gateFiles?: string[];
     denyFiles?: string[];
     independentReview?: boolean;
+    sandbox?: SandboxAgent[];
     stopCommand?: [string, ...string[]];
     base?: string;
   } = {};
@@ -124,6 +144,7 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
       }
       result.independentReview = fields.independentReview;
     }
+    if (fields.sandbox !== undefined) result.sandbox = sandboxAgents(fields.sandbox);
     if (fields.stopCommand !== undefined) {
       const command: unknown = fields.stopCommand;
       if (

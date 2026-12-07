@@ -212,7 +212,7 @@ Paths are normalized (POSIX `/` and Windows `\` separators, `.` and `..` resolut
 - `.github/**`
 - `package.json`, lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`), `pnpm-workspace.yaml`
 - `.gitattributes`
-- `.claude/settings.json`, `.claude/settings.local.json`, `.agents/plugins/**`
+- `.claude/settings.json`, `.claude/settings.local.json`, `.codex/config.toml`, `.agents/plugins/**`
 - `AGENTS.md` (for edit tools, gated **only** when the edit touches `<!-- od-harness:begin … -->` / `<!-- od-harness:end -->` or overwrites the whole file; shell writes to `AGENTS.md` are always denied)
 - Repository additions in `hooks.gateFiles`
 
@@ -312,6 +312,7 @@ What backstops them:
 - **Branch rulesets** on GitHub guard the integration branches, `pilot/*` and the `v*` release tags (pushes, force pushes, deletions, and merges without the required code owner review), whatever command sent them.
 - **npm publish environment approval:** packages are published only by the release workflow through npm trusted publishing in the `npm` environment, and approval on that environment gates each publish.
 - **CI gates (`harness-gates`):** `od-harness ratchet` checks lint suppressions and `od-harness size` compares source with the base commit, and changes to protected files (gate files, baselines, generated agent configuration, `package.json` and the lockfile) need code owner review ([ADR 0003](decisions/0003-agent-harness.md)).
+- **OS sandbox (opt-in):** on Claude Code and Codex, `hooks.sandbox` makes the D-class paths read-only for shell commands, whatever program writes them ([sandbox](sandbox.md)).
 
 ### Other interpreters and pass-through channels (review I3)
 
