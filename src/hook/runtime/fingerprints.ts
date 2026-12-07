@@ -7,6 +7,7 @@ import {
   openSync,
   readlinkSync,
   readSync,
+  type Stats,
 } from "node:fs";
 import path from "node:path";
 import { type HookIO, missing } from "./io.ts";
@@ -17,10 +18,10 @@ export interface FileStamp {
   readonly hash: string;
 }
 
-export function stamp(io: HookIO, file: string): FileStamp | null {
+export function stamp(io: HookIO, file: string, stat?: Stats): FileStamp | null {
   io.remaining();
   try {
-    const stat = lstatSync(file);
+    stat ??= lstatSync(file);
     const hash = createHash("sha256").update(String(stat.mode)).update("\0");
     if (stat.isSymbolicLink()) hash.update(readlinkSync(file));
     if (stat.isFile()) {
