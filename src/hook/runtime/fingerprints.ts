@@ -10,6 +10,7 @@ import {
   type Stats,
 } from "node:fs";
 import path from "node:path";
+import { eligibleReviewFile } from "./review-diff.ts";
 import { type HookIO, missing } from "./io.ts";
 
 export interface FileStamp {
@@ -53,20 +54,66 @@ function filesFingerprint(io: HookIO, root: string, files: readonly string[]): s
   );
 }
 
-export function worktreeFingerprint(io: HookIO, root: string): string {
+export interface ShellReviewSnapshot {
+  head: string | null;
+  files: Record<string, string>;
+}
+
+export function worktreeSnapshot(
+  io: HookIO,
+  root: string,
+  review = false,
+): {
+  worktree: string;
+  reviewSnapshot?: ShellReviewSnapshot;
+} {
   const head = io.git(root, ["rev-parse", "--verify", "HEAD"], 128);
   const status =
     io.git(root, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames"]) ?? "";
-  const dirty = status.split("\0").flatMap((record) => {
-    if (record.startsWith("? ")) return [record.slice(2)];
-    const matched = /^(?:1 (?:\S+ ){7}|u (?:\S+ ){9})(.+)$/s.exec(record);
-    return matched?.[1] ? [matched[1]] : [];
-  });
-  return createHash("sha256")
+  const records: [string, string][] = [];
+  const dirty: [string, string | null][] = [];
+  for (const record of status.split("\0")) {
+    const file = record.startsWith("? ")
+      ? record.slice(2)
+      : /^(?:1 (?:\S+ ){7}|u (?:\S+ ){9})(.+)$/s.exec(record)?.[1];
+    if (!file) continue;
+    const hash = stamp(io, path.join(root, file))?.hash ?? null;
+    dirty.push([file, hash]);
+    if (review && eligibleReviewFile(file)) records.push([file, JSON.stringify([record, hash])]);
+  }
+  const worktree = createHash("sha256")
     .update(head ?? "")
     .update(status)
-    .update(filesFingerprint(io, root, dirty))
+    .update(JSON.stringify(dirty))
     .digest("hex");
+  return review
+    ? {
+        worktree,
+        reviewSnapshot: { head: head?.trim() ?? null, files: Object.fromEntries(records) },
+      }
+    : { worktree };
+}
+
+export function shellReviewPaths(
+  io: HookIO,
+  root: string,
+  before?: ShellReviewSnapshot,
+  after?: ShellReviewSnapshot,
+): string[] | undefined {
+  if (!before || !after) return undefined;
+  const paths = new Set([...Object.keys(before.files), ...Object.keys(after.files)]);
+  const changed = [...paths].filter((file) => before.files[file] !== after.files[file]);
+  if (before.head !== after.head) {
+    if (!before.head || !after.head) return undefined;
+    const commits = io.git(
+      root,
+      ["diff", "--no-renames", "--name-only", "-z", before.head, after.head, "--"],
+      128,
+    );
+    if (commits === null) return undefined;
+    changed.push(...commits.split("\0").filter(eligibleReviewFile));
+  }
+  return changed;
 }
 
 export function changesFingerprint(io: HookIO, root: string, commit: string): string | null {

@@ -6,11 +6,13 @@ import { parse } from "yaml";
 import { verifyBase } from "../../cli/verify-config.ts";
 import type { HookOutcome, NormalizedHookInput, PlatformKind } from "../types.ts";
 import { analyzeShellCommand } from "../shell/expand.ts";
-import { changesFingerprint, worktreeFingerprint } from "./fingerprints.ts";
+import { changesFingerprint, shellReviewPaths, worktreeSnapshot } from "./fingerprints.ts";
 import { HookIO, readOptional } from "./io.ts";
 import { lintEditedFile } from "./lint.ts";
 import { changedProtected, protectedSnapshot } from "./protected.ts";
 import { canReuseVerifyReceipt } from "./receipt.ts";
+import { eligibleReviewFile } from "./review-diff.ts";
+import { reviewVerifiedChange, settleInterruptedReview } from "./stop-review.ts";
 import { canonicalFile, inside, knownWorktree, type Repository } from "./repository.ts";
 import {
   repoState,
@@ -21,7 +23,7 @@ import {
 } from "./state.ts";
 
 const ALLOW: HookOutcome = { decision: "allow" };
-type StopResult = HookOutcome | "reused-receipt";
+type StopResult = HookOutcome | "reused-receipt" | "verified";
 
 export function advisory(notice: string): HookOutcome {
   return { decision: "allow-with-notice", notice, ruleId: "hook-runtime" };
@@ -44,7 +46,7 @@ export async function beforeShell(
     await updateState(io, input.agent, input.sessionId, (state) => {
       state.pending[pendingKey(input)] = repos.map((repo) => ({
         root: repo.root,
-        worktree: worktreeFingerprint(io, repo.root),
+        ...worktreeSnapshot(io, repo.root, repo.config.independentReview),
         files: protectedSnapshot(io, repo, platform),
       }));
     });
@@ -93,6 +95,13 @@ function isPostToolError(input: NormalizedHookInput): boolean {
   return input.toolError !== null && input.toolError.length > 0;
 }
 
+function markDirty(entry: RepositoryState, paths: string[] | undefined): void {
+  if (!paths) delete entry.reviewPaths;
+  else if (!entry.dirty) entry.reviewPaths = paths;
+  else if (entry.reviewPaths) entry.reviewPaths = [...new Set([...entry.reviewPaths, ...paths])];
+  entry.dirty = true;
+}
+
 export async function afterTool(
   io: HookIO,
   input: NormalizedHookInput,
@@ -138,8 +147,13 @@ export async function afterTool(
         }
         touched.push(...changed.filter((file) => Object.hasOwn(entry.protectedChanges, file)));
         if (Object.keys(entry.protectedChanges).length === 0) entry.protectionBlocked = false;
-        const dirty = before.worktree !== worktreeFingerprint(io, repo.root);
-        entry.dirty ||= dirty;
+        const current = worktreeSnapshot(io, repo.root, repo.config.independentReview);
+        const dirty = before.worktree !== current.worktree;
+        if (dirty)
+          markDirty(
+            entry,
+            shellReviewPaths(io, repo.root, before.reviewSnapshot, current.reviewSnapshot),
+          );
         if (dirty || changed.some((file) => !managed.has(file))) {
           entry.revision = (entry.revision ?? 0) + 1;
         }
@@ -157,7 +171,10 @@ export async function afterTool(
         );
         if (files.size === 0) continue;
         const entry = repoState(state, repo.root, repo.projectRoot);
-        entry.dirty = true;
+        markDirty(
+          entry,
+          repo.config.independentReview ? [...files].filter(eligibleReviewFile) : undefined,
+        );
         entry.revision = (entry.revision ?? 0) + 1;
         for (const file of files) {
           for (
@@ -183,7 +200,7 @@ export async function afterTool(
         "Shell pre-tool snapshot is missing. Protected file changes could not be checked.",
       );
       const entry = repoState(state, active.root, active.projectRoot);
-      entry.dirty = true;
+      markDirty(entry, undefined);
       entry.revision = (entry.revision ?? 0) + 1;
     }
   });
@@ -248,7 +265,7 @@ async function checkChangesForStop(
         : undefined;
     const stillCurrent =
       !checked || changesFingerprint(checkIO, repo.root, resolveBase()) === fingerprint;
-    return { fingerprint, checked, stillCurrent, reused };
+    return { base, fingerprint, checked, stillCurrent, reused };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const checked = {
@@ -285,7 +302,10 @@ export async function stop(
     session,
     (state) => {
       const progress = (state.stopProgress[project.root] ??= { blocks: 0 });
-      if (!input.stopHookActive && round && progress.round !== round) {
+      const newRound = !input.stopHookActive && round !== undefined && progress.round !== round;
+      if (progress.review) settleInterruptedReview(input.agent, progress.review, newRound);
+      if (newRound) {
+        delete progress.review;
         progress.round = round;
         progress.blocks = 0;
       }
@@ -342,15 +362,20 @@ export async function stop(
       if (protection?.decision === "allow-with-notice") messages.push(protection.notice);
     }
     const command = repo.config.stopCommand;
-    if (!original.dirty || !command) continue;
+    if (!original.dirty) continue;
+    if (!command) {
+      if (repo.config.independentReview)
+        messages.push("NOT VERIFIED: Independent review requires a configured hooks.stopCommand.");
+      continue;
+    }
 
-    const { fingerprint, checked, stillCurrent, reused } = await checkChangesForStop(
+    const { base, fingerprint, checked, stillCurrent, reused } = await checkChangesForStop(
       io,
       repo,
       command,
       original.checked,
     );
-    const result = await updateState(io, input.agent, session, (state): StopResult => {
+    let result = await updateState(io, input.agent, session, (state): StopResult => {
       const entry = state.repositories[repo.root];
       const progress = state.stopProgress[project.root];
       if (
@@ -368,12 +393,13 @@ export async function stop(
       }
       const prior = entry.checked;
       if (prior?.fingerprint === fingerprint && prior.status !== 2) {
-        if (prior.status === 0) entry.dirty = false;
-        return prior.status === 0 ? ALLOW : advisory(prior.notice);
+        if (prior.status !== 0) return advisory(prior.notice);
+        entry.dirty = repo.config.independentReview === true;
+        return "verified";
       }
       if (reused) {
         setStopUnverified(repo.root, false);
-        entry.dirty = false;
+        entry.dirty = repo.config.independentReview === true;
         delete entry.checked;
         return "reused-receipt";
       }
@@ -383,8 +409,9 @@ export async function stop(
         if (checked.status !== 2) setStopUnverified(repo.root, false);
       }
       if (checked.status === 0) {
-        if (stillCurrent) entry.dirty = false;
-        return ALLOW;
+        if (!stillCurrent) return ALLOW;
+        entry.dirty = repo.config.independentReview === true;
+        return "verified";
       }
       if (progress && progress.blocks < 2) {
         progress.blocks++;
@@ -397,14 +424,37 @@ export async function stop(
       return advisory(checked.notice);
     });
     if (result === "reused-receipt") reusedReceipt = true;
-    else if (result?.decision === "block") return result;
-    else if (result?.decision === "allow-with-notice") messages.push(result.notice);
+    if (result === "verified" || result === "reused-receipt") {
+      if (!repo.config.independentReview || !fingerprint || !base) continue;
+      result = await reviewVerifiedChange(io, {
+        agent: input.agent,
+        session,
+        round: snapshot.round,
+        revision: original.revision,
+        paths: original.reviewPaths,
+        repo,
+        base,
+        fingerprint,
+      });
+    }
+    if (result?.decision === "block") return result;
+    if (result?.decision === "allow-with-notice") messages.push(result.notice);
   }
   if (messages.length === 0) {
     await updateState(io, input.agent, session, (state) => {
       const progress = state.stopProgress[project.root];
-      if (progress && progress.round === snapshot.round && progress.blocks === snapshot.blocks)
+      if (progress && progress.round === snapshot.round && progress.blocks === snapshot.blocks) {
         progress.blocks = 0;
+        if (
+          progress.review?.notice !== undefined &&
+          Object.values(state.repositories).every(
+            (entry) =>
+              entry.projectRoot !== project.root ||
+              (!entry.dirty && !Object.keys(entry.protectedChanges).length),
+          )
+        )
+          delete progress.review;
+      }
     });
   }
   if (reusedReceipt) messages.push("Reused the od-harness verify receipt for this worktree.");

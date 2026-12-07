@@ -77,7 +77,7 @@ it("generates byte-identical Codex hooks in two clones and gives each a clean re
     const clones = [path.join(holder.dir, "first clone"), path.join(holder.dir, "second clone")];
     for (const dir of clones) {
       holder.git("clone", "-q", repo.dir, dir);
-      expect(runInit(dir, false).notes).toHaveLength(11);
+      expect(runInit(dir, false).notes).toHaveLength(12);
       holder.git("-C", dir, "add", "-A");
       expect(runInit(dir, false).notes).toEqual([]);
       expect(holder.git("-C", dir, "diff", "--exit-code")).toBe("");
@@ -342,6 +342,7 @@ it("requires a CODEOWNERS entry for bundled references as well as skill files", 
     "* @platform/owners\n/.agents/skills/od-*/**\n/.agents/skills/od-*/SKILL.md @platform/owners\n",
   );
   expect(runInit(repo.dir, true).errors).toEqual([
+    ".github/CODEOWNERS has no effective owner for .agents/skills/od-pre-pr-review/references/contract-review.md.",
     ".github/CODEOWNERS has no effective owner for .agents/skills/od-pre-pr-review/references/rule-intents.md.",
   ]);
 });

@@ -5,6 +5,122 @@ export function childEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   return { ...process.env, ...extra };
 }
 
+// Platform runtime: executable lookup, user/config discovery, temp files and locale.
+// List actual locale categories so arbitrary LC_-prefixed secrets stay in the parent.
+const reviewerKeys = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "LC_MESSAGES",
+  "LC_COLLATE",
+  "LC_MONETARY",
+  "LC_NUMERIC",
+  "LC_TIME",
+  "LC_ADDRESS",
+  "LC_IDENTIFICATION",
+  "LC_MEASUREMENT",
+  "LC_NAME",
+  "LC_PAPER",
+  "LC_TELEPHONE",
+  // API key, bearer/OAuth login, credential directory, and API/gateway routing:
+  // https://code.claude.com/docs/en/env-vars
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CONFIG_DIR",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_CUSTOM_HEADERS",
+  // Maps the reviewer's `--model sonnet` alias on gateways and cloud providers.
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  // Network routing, CA trust and client TLS identity:
+  // https://code.claude.com/docs/en/network-config
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "CLAUDE_CODE_CERT_STORE",
+  "CLAUDE_CODE_CLIENT_CERT",
+  "CLAUDE_CODE_CLIENT_KEY",
+  "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+];
+
+// Each provider switch enables only its endpoint, account/region selection and Claude credentials.
+// Cloud SDKs can use the user's configured profile or workload identity.
+// https://code.claude.com/docs/en/env-vars
+const reviewerProviders = {
+  CLAUDE_CODE_USE_BEDROCK: [
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "AWS_PROFILE",
+    "AWS_REGION",
+    "AWS_BEARER_TOKEN_BEDROCK",
+  ],
+  CLAUDE_CODE_USE_MANTLE: [
+    "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+    "CLAUDE_CODE_SKIP_MANTLE_AUTH",
+    "AWS_REGION",
+    "AWS_PROFILE",
+    "AWS_BEARER_TOKEN_BEDROCK",
+  ],
+  CLAUDE_CODE_USE_VERTEX: [
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "CLOUD_ML_REGION",
+    "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+  ],
+  CLAUDE_CODE_USE_FOUNDRY: [
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+  ],
+  CLAUDE_CODE_USE_ANTHROPIC_AWS: [
+    "ANTHROPIC_AWS_BASE_URL",
+    "ANTHROPIC_AWS_WORKSPACE_ID",
+    "ANTHROPIC_AWS_API_KEY",
+    "AWS_PROFILE",
+    "AWS_REGION",
+  ],
+  CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: [
+    "ANTHROPIC_GOOGLE_CLOUD_BASE_URL",
+    "ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID",
+    "ANTHROPIC_GOOGLE_CLOUD_LOCATION",
+    "ANTHROPIC_GOOGLE_CLOUD_PROJECT",
+  ],
+};
+
+export function reviewerEnv(): NodeJS.ProcessEnv {
+  const keys = [...reviewerKeys];
+  if (process.platform === "win32") {
+    // Windows command/shim lookup, system libraries and per-user config directories.
+    keys.push("SystemRoot", "ComSpec", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA");
+  }
+  for (const [selector, providerKeys] of Object.entries(reviewerProviders)) {
+    keys.push(selector);
+    if (/^(?:1|true|yes|on)$/i.test(process.env[selector] ?? "")) keys.push(...providerKeys);
+  }
+  // Node automatically copies the parent's coverage directory unless this is an own property.
+  const env: NodeJS.ProcessEnv = { NODE_V8_COVERAGE: undefined };
+  for (const key of keys) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
 export function isGitHubActions(): boolean {
   return process.env.GITHUB_ACTIONS === "true";
 }

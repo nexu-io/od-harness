@@ -10,6 +10,7 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
+import { hookLogMode } from "../../cli/child-env.ts";
 import { RULE_TABLE } from "../rules/data.ts";
 import type { AgentKind, HookOutcome, NormalizedHookInput, PreToolDecision } from "../types.ts";
 import { missing } from "./io.ts";
@@ -123,6 +124,28 @@ export function recordDecision(
   outcome: HookOutcome | undefined,
   full: boolean,
 ): void {
+  appendRecord(() => {
+    const command = input?.command ?? null;
+    const paths = input?.editTargets.map((target) => target.path) ?? [];
+    const target = command ?? (paths.length > 1 ? JSON.stringify(paths) : paths[0]);
+    return {
+      agent,
+      event,
+      ...decisionDetails(outcome),
+      repoHash: repoRoot === undefined ? null : repositoryDigest(repoRoot),
+      targetHash: target === undefined ? null : sha256(target),
+      ...(full && command !== null
+        ? {
+            command: Array.from(command.slice(0, MAX_COMMAND_CHARS * 2))
+              .slice(0, MAX_COMMAND_CHARS)
+              .join(""),
+          }
+        : {}),
+    };
+  });
+}
+
+function appendRecord(record: () => object): void {
   try {
     const now = Date.now();
     const dir = stateDirectory();
@@ -136,25 +159,9 @@ export function recordDecision(
         }
       }
       if (size >= MAX_LOG_BYTES) return;
-      const command = input?.command ?? null;
-      const paths = input?.editTargets.map((target) => target.path) ?? [];
-      const target = command ?? (paths.length > 1 ? JSON.stringify(paths) : paths[0]);
-      const record = {
-        time: new Date(now).toISOString(),
-        agent,
-        event,
-        ...decisionDetails(outcome),
-        repoHash: repoRoot === undefined ? null : repositoryDigest(repoRoot),
-        targetHash: target === undefined ? null : sha256(target),
-        ...(full && command !== null
-          ? {
-              command: Array.from(command.slice(0, MAX_COMMAND_CHARS * 2))
-                .slice(0, MAX_COMMAND_CHARS)
-                .join(""),
-            }
-          : {}),
-      };
-      const line = Buffer.from(`${JSON.stringify(record)}\n`);
+      const line = Buffer.from(
+        `${JSON.stringify({ time: new Date(now).toISOString(), ...record() })}\n`,
+      );
       if (size + line.length <= MAX_LOG_BYTES) writeSync(fd, line);
     } finally {
       closeSync(fd);
@@ -162,4 +169,29 @@ export function recordDecision(
   } catch {
     // fail-open: A local log write must not affect the hook result.
   }
+}
+
+export type ReviewLogResult = "clean" | "finding" | "unavailable";
+
+export function recordReview(
+  agent: AgentKind,
+  root: string,
+  result: ReviewLogResult,
+  decision: "allow" | "allow-with-notice" | "block",
+): void {
+  if (hookLogMode() === "0") return;
+  appendRecord(() => ({
+    agent,
+    event: "stop",
+    decision,
+    ruleId: "independent-review",
+    reviewResult: result,
+    reason: {
+      clean: "Independent review returned no findings.",
+      finding: "Independent review reported a contract violation.",
+      unavailable: "Independent review could not reach a verdict.",
+    }[result],
+    repoHash: repositoryDigest(root),
+    targetHash: null,
+  }));
 }

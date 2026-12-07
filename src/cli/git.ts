@@ -322,7 +322,7 @@ function unquote(quoted: string): string {
  * The path of a `--- ` or `+++ ` diff header: C-quoted when it has special characters; otherwise
  * as is, except for the TAB git appends to a path that contains a space.
  */
-function headerPath(text: string): string {
+export function headerPath(text: string): string {
   if (text.startsWith('"')) return unquote(text);
   return text.endsWith("\t") ? text.slice(0, -1) : text;
 }
