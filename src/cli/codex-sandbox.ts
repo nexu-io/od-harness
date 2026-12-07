@@ -128,7 +128,7 @@ export function codexConfig(
     (parts && previous && parts.digest !== digest(previous, parts.body))
   ) {
     throw new UsageError(
-      `${SANDBOX_RECORD} does not match the od-harness block in ${CODEX_CONFIG}: the block was edited, or the record comes from another commit. ${RESTORE}`,
+      `${SANDBOX_RECORD} does not match the od-harness block in ${CODEX_CONFIG}: the block was edited, or the record comes from another commit. ${RESTORE} Save any paths or keys you added inside the block first and move them to a profile of your own (docs/sandbox.md).`,
     );
   }
   if (!enabled) {
