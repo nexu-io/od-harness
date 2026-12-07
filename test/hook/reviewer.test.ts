@@ -109,3 +109,15 @@ it.each(["\r", "\u2028", "\u2029"])(
     await expect(runReviewer(scratch, [patch], 5000)).rejects.toThrow("invalid verdict");
   },
 );
+
+it.each([
+  ["check\x1b[31m.ts", "Verify this."],
+  ["check.ts", "a".repeat(401)],
+  ["check.ts", "control\u0085text"],
+  ["check.ts", "override\u202etext"],
+  ["check.ts", "line\u2028break"],
+])("rejects unsafe finding text (case %#)", async (file, reason) => {
+  const patch = { path: file, view: "worktree" as const, diff: "@@ -1 +1 @@\n-old\n+new" };
+  stub("", JSON.stringify([{ path: file, line: 1, reason }]));
+  await expect(runReviewer(scratch, [patch], 5000)).rejects.toThrow("invalid verdict");
+});

@@ -28,6 +28,9 @@ function inHunk(patch: ReviewPatch, line: number): boolean {
   return false;
 }
 
+// Keep terminal escapes, line separators and bidirectional overrides out of Stop text.
+const unsafeText = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u;
+
 function findings(output: string, patches: readonly ReviewPatch[]): string[] {
   const invalid = new Error("Reviewer returned an invalid verdict.");
   let verdict: unknown;
@@ -46,10 +49,12 @@ function findings(output: string, patches: readonly ReviewPatch[]): string[] {
       typeof row.line !== "number" ||
       !Number.isSafeInteger(row.line) ||
       row.line < 1 ||
+      typeof row.path !== "string" ||
+      unsafeText.test(row.path) ||
       typeof row.reason !== "string" ||
       !row.reason.trim() ||
-      row.reason.length > 1000 ||
-      /[\x00-\x1f\x7f]/.test(row.reason)
+      row.reason.length > 400 ||
+      unsafeText.test(row.reason)
     )
       throw invalid;
     const { line } = row;

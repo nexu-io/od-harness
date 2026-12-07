@@ -27,7 +27,7 @@ Stop uses the paths the session edited since its last check and the resolved mer
 
 The trusted instructions come from the installed package's [contract review](../../skills/od-pre-pr-review/references/contract-review.md) and [rule intents](../../skills/od-pre-pr-review/references/rule-intents.md). The process starts in an empty temporary directory with safe mode, no built-in tools, strict MCP configuration, slash commands disabled and session persistence off. Only the selected hunks go to stdin. The reviewer receives neither the Stop payload nor the writer's transcript. Enabling the feature authorizes sending selected code to the configured Claude provider. Organization-managed Claude policies still apply. [Claude CLI reference](https://code.claude.com/docs/en/cli-reference)
 
-The hook accepts up to three findings with a path, a line in a supplied hunk and a reason. A malformed answer, an unknown location, a changed fingerprint or a nonzero CLI exit cannot establish a violation. The private decision log records the verdict category. The writer receives the actionable detail.
+The hook accepts up to three findings with a path, a line in a supplied hunk and a single-line reason of up to 400 characters. Paths and reasons containing control characters, line separators or bidi controls invalidate the verdict. The Stop message asks the writer to verify each suggestion against the code. A malformed answer, an unknown location, a changed fingerprint or a nonzero CLI exit cannot establish a violation. The private decision log records the verdict category. The writer receives the actionable detail.
 
 ## Reviewer environment
 

@@ -139,6 +139,7 @@ it.each(["cc", "codex", "agy"] as const)(
       decision: agent === "agy" ? "continue" : "block",
       reason: expect.stringContaining(reason),
     });
+    expect(JSON.parse(blocked.stdout).reason).toContain("Verify each against the code");
     const allowed = renderHookOutput(agent, "stop", await finish(agent, "first", true));
     expect(allowed.stderr + allowed.stdout).toContain("NOT VERIFIED:");
     expect(hasUnverifiedStop(repo.dir)).toBe(true);
