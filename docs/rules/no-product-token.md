@@ -78,3 +78,6 @@ upgrade. See [Versioning](../../README.md#versioning) for the upgrade and ratche
 - `allow` defaults to an empty array. Entries match the complete value of a string literal,
   quoted JSX attribute value or static template segment exactly, including case. Identifiers,
   JSX attribute names and JSX text are still checked.
+- An `overrides` entry replaces the rule's configuration instead of merging with the root
+  options. An override that re-enables the rule or adds `allow` entries must repeat `products`,
+  or it falls back to the default list.
