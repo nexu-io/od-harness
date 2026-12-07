@@ -322,6 +322,18 @@ export function runInit(
   });
   const generatedFiles = [...files, ...skillFiles];
   const errors: string[] = [];
+  // Write nothing when a file changed since init read it: the edit makes the file the user's again,
+  // and a partial write would leave settings and record apart.
+  const changed = check
+    ? []
+    : files.filter(
+        ({ file, existing, matches }) => !matches && readProjectFile(root, file) !== existing,
+      );
+  if (changed.length > 0) {
+    throw new UsageError(
+      `${changed.map(({ file }) => file).join(", ")} changed while od-harness init ran. Nothing was written; run od-harness init again.`,
+    );
+  }
   for (const { file, mode, expected, matches } of generatedFiles) {
     if (matches) continue;
     if (check) {
@@ -332,11 +344,6 @@ export function runInit(
             ? "is no longer generated"
             : "differs from generated configuration";
       errors.push(`${file} ${state}. Run od-harness init.`);
-    } else if (
-      files.some((entry) => entry.file === file && readProjectFile(root, file) !== entry.existing)
-    ) {
-      // Write or remove only what init read: a concurrent edit makes the file the user's again.
-      errors.push(`${file} changed while od-harness init ran. Run od-harness init again.`);
     } else if (expected === undefined) {
       rmSync(path.join(root, file));
       notes.push(`Removed ${file}`);

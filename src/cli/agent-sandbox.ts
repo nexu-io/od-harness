@@ -8,6 +8,7 @@
 //
 // init records what it added in SANDBOX_RECORD. Turning the option off removes exactly that and
 // restores the switches it changed; settings it did not add are never removed or rewritten.
+import { createHash } from "node:crypto";
 import { D_CLASS_PATTERNS, normalizePath } from "../hook/paths.ts";
 import { record } from "./agent-project.ts";
 import { UsageError } from "./git.ts";
@@ -35,10 +36,16 @@ export interface SandboxRecord {
 
 const SWITCHES = { enabled: true, allowUnsandboxedCommands: false } as const;
 /**
- * First `denyWrite` entry init adds. It names no file; it shows that init merged into the key, so a
- * missing or mismatched record is noticed instead of guessed around.
+ * Prefix of the first `denyWrite` entry init adds, followed by the digest of the Claude part of the
+ * record. It names no file. It ties the settings to the record that says how to undo them, so a
+ * missing record, or a valid record from another commit, is noticed instead of guessed around.
  */
-export const CLAUDE_MARKER = "./.od-harness-sandbox-preset";
+export const CLAUDE_MARKER = "./.od-harness-sandbox-preset-";
+
+/** Short digest that ties generated settings to the record and content they were made from. */
+export function digest(...parts: unknown[]): string {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
+}
 
 function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry: unknown) => typeof entry === "string");
@@ -180,8 +187,9 @@ export function claudeSandbox(
 ): { value: unknown; record: ClaudeSandboxRecord | undefined } {
   const sandbox = existing === undefined ? {} : record(existing);
   const deny = record(sandbox?.["filesystem"])?.["denyWrite"];
-  const marked = strings(deny) && deny.includes(CLAUDE_MARKER);
-  if (marked !== (previous !== undefined)) {
+  const markers = strings(deny) ? deny.filter((entry) => entry.startsWith(CLAUDE_MARKER)) : [];
+  const expected = previous && `${CLAUDE_MARKER}${digest(previous)}`;
+  if (markers.length !== (expected ? 1 : 0) || (expected && markers[0] !== expected)) {
     throw new UsageError(
       `${SANDBOX_RECORD} does not match the sandbox settings in ${file}. ${RESTORE}`,
     );
@@ -198,7 +206,9 @@ export function claudeSandbox(
     }
     const filesystem = record(rest["filesystem"]);
     if (filesystem && strings(deny)) {
-      const kept = deny.filter((entry) => !previous.denyWrite.includes(entry));
+      const kept = deny.filter(
+        (entry) => entry !== expected && !previous.denyWrite.includes(entry),
+      );
       const nextFilesystem: Record<string, unknown> = {
         ...filesystem,
         denyWrite: kept,
@@ -215,15 +225,20 @@ export function claudeSandbox(
   if (!sandbox) throw new UsageError(`${file} sandbox must be an object`);
   const filesystem = sandbox["filesystem"] === undefined ? {} : record(sandbox["filesystem"]);
   if (!filesystem) throw new UsageError(`${file} sandbox.filesystem must be an object`);
-  const current = filesystem["denyWrite"] ?? [];
-  if (!strings(current)) {
+  const stored = filesystem["denyWrite"] ?? [];
+  if (!strings(stored)) {
     throw new UsageError(`${file} sandbox.filesystem.denyWrite must be an array of strings`);
   }
-  const wanted = [CLAUDE_MARKER, ...paths];
+  for (const key of Object.keys(SWITCHES)) {
+    if (sandbox[key] !== undefined && typeof sandbox[key] !== "boolean") {
+      throw new UsageError(`${file} sandbox.${key} must be true or false`);
+    }
+  }
+  const current = stored.filter((entry) => entry !== expected);
   const ours = new Set(previous?.denyWrite ?? []);
   // Entries an earlier init added that are no longer D-class paths.
-  const base = current.filter((entry) => !ours.has(entry) || wanted.includes(entry));
-  const added = wanted.filter((entry) => ours.has(entry) || !base.includes(entry));
+  const base = current.filter((entry) => !ours.has(entry) || paths.includes(entry));
+  const added = paths.filter((entry) => ours.has(entry) || !base.includes(entry));
   const previousSwitches =
     previous?.previous ??
     Object.fromEntries(
@@ -231,15 +246,21 @@ export function claudeSandbox(
         .filter((key) => sandbox[key] !== undefined)
         .map((key) => [key, sandbox[key]]),
     );
+  const next: ClaudeSandboxRecord = { denyWrite: added, previous: previousSwitches };
   return {
     value: {
       ...sandbox,
       ...SWITCHES,
       filesystem: {
         ...filesystem,
-        denyWrite: [...base, ...wanted.filter((entry) => !base.includes(entry))],
+        // The user's entries, the marker, then the entries init added.
+        denyWrite: [
+          ...base.filter((entry) => !added.includes(entry)),
+          `${CLAUDE_MARKER}${digest(next)}`,
+          ...added,
+        ],
       },
     },
-    record: { denyWrite: added, previous: previousSwitches },
+    record: next,
   };
 }

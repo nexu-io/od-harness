@@ -4,7 +4,8 @@
 // user's settings mean the same as before.
 import { isDeepStrictEqual } from "node:util";
 import { parse } from "smol-toml";
-import { SANDBOX_RECORD, type CodexSandboxRecord } from "./agent-sandbox.ts";
+import { digest, SANDBOX_RECORD, type CodexSandboxRecord } from "./agent-sandbox.ts";
+import { record as object } from "./agent-project.ts";
 import { UsageError } from "./git.ts";
 
 export const CODEX_CONFIG = ".codex/config.toml";
@@ -21,33 +22,42 @@ function toml(content: string, what: string): Record<string, unknown> {
   }
 }
 
-function blockLines(paths: readonly string[], setDefault: boolean): string[] {
+const BOM = "\uFEFF";
+const DIGEST = /^# digest ([0-9a-f]{16})$/;
+const PATH_LINE = new RegExp(
+  `^permissions\\.${PROFILE}\\.filesystem\\.":workspace_roots"\\.("(?:[^"\\\\]|\\\\.)*") = "read"$`,
+);
+const RESTORE = `Restore both from the same commit, or remove what hooks.sandbox added by hand.`;
+
+function bodyLines(paths: readonly string[], setDefault: boolean): string[] {
   const prefix = `permissions.${PROFILE}`;
   return [
-    BEGIN,
     ...(setDefault ? [`default_permissions = ${JSON.stringify(PROFILE)}`] : []),
     `${prefix}.description = "od-harness: workspace writes except D-class protected files"`,
     `${prefix}.extends = ":workspace"`,
     ...paths.map(
       (entry) => `${prefix}.filesystem.":workspace_roots".${JSON.stringify(entry)} = "read"`,
     ),
-    END,
   ];
 }
 
-const BOM = "\uFEFF";
-const PATH_LINE = new RegExp(
-  `^permissions\\.${PROFILE}\\.filesystem\\.":workspace_roots"\\.("(?:[^"\\\\]|\\\\.)*") = "read"$`,
-);
+/**
+ * The block's digest line covers the record and the lines below it, so an edit inside the block
+ * or a record from another commit is noticed before init removes anything.
+ */
+function blockLines(body: readonly string[], record: CodexSandboxRecord): string[] {
+  return [BEGIN, `# digest ${digest(record, body)}`, ...body, END];
+}
 
-/** Exactly the lines blockLines() writes, for any path list. */
-function isGeneratedBlock(block: readonly string[]): boolean {
-  const fixed = new Set(blockLines([], true).slice(1, -1));
-  return block.slice(1, -1).every((line) => fixed.has(line) || PATH_LINE.test(line));
+interface Block {
+  readonly bom: string;
+  readonly digest: string;
+  readonly body: readonly string[];
+  readonly rest: string;
 }
 
 /** The managed block at the top of the file and the user's text after it, or `undefined`. */
-function split(content: string): { bom: string; rest: string } | undefined {
+function split(content: string): Block | undefined {
   const bom = content.startsWith(BOM) ? BOM : "";
   const lines = content.slice(bom.length).split("\n");
   const plain = lines.map((line) => line.replace(/\r$/, ""));
@@ -56,8 +66,11 @@ function split(content: string): { bom: string; rest: string } | undefined {
   if (end === -1) {
     throw new UsageError(`${CODEX_CONFIG} has an od-harness block without its end line`);
   }
+  const fixed = new Set(bodyLines([], true));
+  const sum = DIGEST.exec(plain[1] ?? "")?.[1];
+  const body = plain.slice(2, end);
   // A second block below is user text that defines the profile, which the callers refuse.
-  if (!isGeneratedBlock(plain.slice(0, end + 1))) {
+  if (sum === undefined || !body.every((line) => fixed.has(line) || PATH_LINE.test(line))) {
     throw new UsageError(
       `${CODEX_CONFIG} has edits inside the od-harness block. Move your settings below the "${END}" line.`,
     );
@@ -66,14 +79,25 @@ function split(content: string): { bom: string; rest: string } | undefined {
   let rest = lines.slice(end + 1).join("\n");
   if (rest.startsWith("\r\n")) rest = rest.slice(2);
   else if (rest.startsWith("\n")) rest = rest.slice(1);
-  return { bom, rest };
+  return { bom, digest: sum, body, rest };
 }
 
 function profiles(settings: Record<string, unknown>): Record<string, unknown> {
-  const permissions = settings["permissions"];
-  return typeof permissions === "object" && permissions !== null
-    ? (permissions as Record<string, unknown>)
-    : {};
+  return object(settings["permissions"]) ?? {};
+}
+
+/** Why the user's settings need the block, or `undefined` when they load without it. */
+function dependency(rest: Record<string, unknown>, blockSetDefault: boolean): string | undefined {
+  const own = profiles(rest);
+  if (rest["default_permissions"] === PROFILE) return `sets default_permissions = "${PROFILE}"`;
+  if (PROFILE in own) return `defines permissions.${PROFILE} outside the block`;
+  for (const [name, profile] of Object.entries(own)) {
+    if (object(profile)?.["extends"] === PROFILE) return `has profile ${name} extending ${PROFILE}`;
+  }
+  if (blockSetDefault && Object.keys(own).length > 0 && rest["default_permissions"] === undefined) {
+    return "defines permission profiles but relies on the block for default_permissions";
+  }
+  return undefined;
 }
 
 /**
@@ -91,18 +115,24 @@ export function codexConfig(
   notes: string[];
 } {
   const parts = existing === undefined ? undefined : split(existing);
-  if ((parts !== undefined) !== (previous !== undefined)) {
+  if (
+    (parts !== undefined) !== (previous !== undefined) ||
+    (parts && previous && parts.digest !== digest(previous, parts.body))
+  ) {
     throw new UsageError(
-      `${SANDBOX_RECORD} does not match the od-harness block in ${CODEX_CONFIG}. Restore both from the same commit, or remove what hooks.sandbox added by hand.`,
+      `${SANDBOX_RECORD} does not match the od-harness block in ${CODEX_CONFIG}: the block was edited, or the record comes from another commit. ${RESTORE}`,
     );
   }
   if (!enabled) {
     if (!parts) return { content: null, record: undefined, notes: [] };
-    // Without the block, nothing may still refer to its profile.
-    const rest = toml(parts.rest, "outside the od-harness block");
-    if (rest["default_permissions"] === PROFILE || PROFILE in profiles(rest)) {
+    // What is left must load on its own.
+    const problem = dependency(
+      toml(parts.rest, "outside the od-harness block"),
+      parts.body.some((line) => line.startsWith("default_permissions")),
+    );
+    if (problem) {
       throw new UsageError(
-        `${CODEX_CONFIG} refers to the ${PROFILE} profile outside the od-harness block. Choose another default_permissions and move permissions.${PROFILE} settings away before turning the option off.`,
+        `${CODEX_CONFIG} ${problem}, which Codex cannot load without the od-harness block. Make your own profile self-contained and choose it with default_permissions before turning the option off.`,
       );
     }
     return {
@@ -116,25 +146,33 @@ export function codexConfig(
   const settings = toml(user, "outside the od-harness block");
   if (PROFILE in profiles(settings)) {
     throw new UsageError(
-      `${CODEX_CONFIG} already defines permissions.${PROFILE}. Rename that profile or leave "codex" out of hooks.sandbox.`,
+      `${CODEX_CONFIG} already defines permissions.${PROFILE} outside the od-harness block. Rename that profile (and default_permissions or extends that name it) to a name of your own, or leave "codex" out of hooks.sandbox.`,
     );
   }
   const notes: string[] = [];
   const userDefault = settings["default_permissions"];
   const sandboxMode = settings["sandbox_mode"];
+  const own = Object.keys(profiles(settings));
   // The project's own permission choice wins: init then only defines the profile.
-  if (userDefault !== undefined && userDefault !== PROFILE) {
+  const choice =
+    userDefault !== undefined
+      ? userDefault === PROFILE
+        ? undefined
+        : `default_permissions = ${JSON.stringify(userDefault)}`
+      : sandboxMode !== undefined
+        ? `sandbox_mode = ${JSON.stringify(sandboxMode)}`
+        : own.length > 0
+          ? `its own permission profiles (${own.join(", ")})`
+          : undefined;
+  if (choice) {
     notes.push(
-      `${CODEX_CONFIG} keeps default_permissions = ${JSON.stringify(userDefault)}. The ${PROFILE} profile is defined but not the default; see docs/sandbox.md.`,
-    );
-  } else if (userDefault === undefined && sandboxMode !== undefined) {
-    notes.push(
-      `${CODEX_CONFIG} keeps sandbox_mode = ${JSON.stringify(sandboxMode)}. The ${PROFILE} profile is defined but not the default; see docs/sandbox.md.`,
+      `${CODEX_CONFIG} keeps ${choice}. The ${PROFILE} profile is defined but not the default; see docs/sandbox.md.`,
     );
   }
-  const setDefault = userDefault === undefined && sandboxMode === undefined;
+  const setDefault = userDefault === undefined && sandboxMode === undefined && own.length === 0;
   const eol = user.includes("\r\n") ? "\r\n" : "\n";
-  const block = blockLines(paths, setDefault).join(eol);
+  const record = { createdFile: previous?.createdFile ?? existing === undefined };
+  const block = blockLines(bodyLines(paths, setDefault), record).join(eol);
   const content = `${bom}${block}${eol}${user === "" ? "" : `${eol}${user}`}`;
   // The merged file must parse, and without the block it must mean what the user's text meant.
   const merged = toml(content.slice(bom.length), "with the od-harness block");
@@ -148,9 +186,5 @@ export function codexConfig(
       `${CODEX_CONFIG} cannot take the od-harness block without changing your settings. Write a [permissions] table as dotted keys (permissions.<name>.<key> = ...) or leave "codex" out of hooks.sandbox.`,
     );
   }
-  return {
-    content,
-    record: { createdFile: previous?.createdFile ?? existing === undefined },
-    notes,
-  };
+  return { content, record, notes };
 }
