@@ -349,6 +349,13 @@ describe("Codex sandbox merge", () => {
     );
   });
 
+  it("says that a file selecting its profile gets workspace writes", () => {
+    const user = 'default_permissions = "od-harness"\nsandbox_mode = "read-only"\n';
+    const on = codexConfig(user, true, undefined, CODEX_PATHS);
+    expect(on.notes.join("\n")).toContain("selects the od-harness profile");
+    expect(tomlValue(on.content ?? "")).toMatchObject({ default_permissions: "od-harness" });
+  });
+
   it("keeps the default it supplies while the user adds profiles without choosing one", () => {
     const on = codexConfig("", true, undefined, CODEX_PATHS);
     const added = `${on.content ?? ""}\n[permissions.team]\nextends = ":read-only"\n`;

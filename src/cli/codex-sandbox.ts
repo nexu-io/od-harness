@@ -174,6 +174,11 @@ export function codexConfig(
         : own.length > 0 && !hadDefault
           ? `its own permission profiles (${own.join(", ")})`
           : undefined;
+  if (userDefault === PROFILE) {
+    notes.push(
+      `${CODEX_CONFIG} selects the ${PROFILE} profile, which the block defines: workspace writes except the D-class paths. It replaces a personal profile of that name; see docs/sandbox.md.`,
+    );
+  }
   if (choice) {
     notes.push(
       `${CODEX_CONFIG} keeps ${choice}. The ${PROFILE} profile is defined but not the default; see docs/sandbox.md.`,
