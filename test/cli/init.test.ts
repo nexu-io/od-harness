@@ -501,8 +501,9 @@ function runGeneratedHook(agent: AgentKind, hook: Hook) {
     });
     return [{ launcher: "exec", result }];
   }
-  const shells =
-    process.platform === "win32" ? (["cmd", "powershell"] as const) : (["sh"] as const);
+  // Antigravity runs hooks with `cmd /c` on Windows; Codex commands must also parse in PowerShell.
+  const windows = agent === "agy" ? (["cmd"] as const) : (["cmd", "powershell"] as const);
+  const shells = process.platform === "win32" ? windows : (["sh"] as const);
   return shells.map((launcher) => ({ launcher, result: shellRun(hook.command, launcher) }));
 }
 
@@ -582,8 +583,16 @@ it.each(["cc", "codex", "agy"] as const)(
     const { pre, stop } = agentHooks(agent);
     for (const hook of [...pre.flatMap((group) => group.hooks), stop]) {
       for (const { launcher, result } of runGeneratedHook(agent, hook)) {
-        expect(result.status, `${launcher}: ${result.stderr}`).toBe(hook === stop ? 0 : 2);
+        // Antigravity 1.5.25 lets a non-zero exit through; only an explicit decision blocks.
+        const blocks = agent === "agy" ? 0 : 2;
+        expect(result.status, `${launcher}: ${result.stderr}`).toBe(hook === stop ? 0 : blocks);
         expect(result.stderr).toContain("od-harness hook could not load");
+        if (agent === "agy" && hook !== stop) {
+          expect(JSON.parse(result.stdout)).toEqual({
+            decision: "deny",
+            reason: expect.stringContaining("od-harness hook could not load"),
+          });
+        }
       }
     }
   },
