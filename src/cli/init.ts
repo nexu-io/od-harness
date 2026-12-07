@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -30,7 +31,7 @@ import { CODEX_CONFIG, codexConfig } from "./codex-sandbox.ts";
 import { CODEX_HOOKS, parseProjectJson, projectRoot, readProjectFile } from "./agent-project.ts";
 import { checkCodeowners } from "./codeowners.ts";
 import { CODEX_RULES } from "./codex-rules.ts";
-import { UsageError } from "./git.ts";
+import { UsageError, commonGitDir, repositoryRoot } from "./git.ts";
 import { readHarnessHooks } from "./config.ts";
 import { checkHarnessSource } from "./harness-source.ts";
 
@@ -144,7 +145,9 @@ function bundledSkillFiles(): Map<string, Buffer> {
     const skill = readFileSync(path.join(source, "SKILL.md"));
     files.set(`.agents/skills/${name}/SKILL.md`, skill);
     files.set(`.claude/skills/${name}/SKILL.md`, skill);
-    for (const reference of globSync("references/**/*", { cwd: source }).toSorted()) {
+    for (const reference of globSync("references/**/*", {
+      cwd: source,
+    }).toSorted()) {
       const file = path.join(source, reference);
       if (lstatSync(file).isFile()) {
         files.set(
@@ -167,6 +170,30 @@ function fixed(content: string | undefined | null): (() => string | undefined) |
  * config and the record of what init added. Conflicts throw here, so init writes nothing.
  * `null` means init leaves the file alone.
  */
+function readLocalSettings(
+  root: string,
+  file: string | undefined,
+): Record<string, unknown> | undefined {
+  if (file === undefined) {
+    // An absolute path outside this checkout: read it only when it is a plain file.
+    if (lstatSync(root, { throwIfNoEntry: false })?.isFile() !== true) return undefined;
+    return parseProjectJson(readFileSync(root, "utf8"), root);
+  }
+  ensureProjectPath(root, file);
+  const text = readProjectFile(root, file);
+  return text === undefined ? undefined : parseProjectJson(text, file);
+}
+
+/** In a linked worktree, the main checkout's local settings, which Claude Code also reads. */
+function mainCheckoutLocal(root: string): string | undefined {
+  const common = commonGitDir(root);
+  if (path.basename(common) !== ".git") return undefined;
+  const main = path.dirname(common);
+  const top = repositoryRoot(root);
+  if (realpathSync(main) === realpathSync(top)) return undefined;
+  return path.join(main, path.relative(top, root), CLAUDE_LOCAL);
+}
+
 function planSandbox(
   root: string,
   agents: readonly string[],
@@ -177,6 +204,8 @@ function planSandbox(
   claude: ClaudeSandboxSettings;
   codex: string | undefined | null;
   record: string | undefined | null;
+  /** The files the plan was computed from, as read. */
+  read: Map<string, string | undefined>;
 } {
   ensureProjectPath(root, SANDBOX_RECORD);
   const recordText = readProjectFile(root, SANDBOX_RECORD);
@@ -186,15 +215,19 @@ function planSandbox(
 
   ensureProjectPath(root, CLAUDE_SETTINGS);
   const shared = readProjectFile(root, CLAUDE_SETTINGS);
+  const read = new Map([
+    [SANDBOX_RECORD, recordText],
+    [CLAUDE_SETTINGS, shared],
+  ]);
   const settings = shared === undefined ? {} : parseProjectJson(shared, CLAUDE_SETTINGS);
   if (claudeOn) {
-    ensureProjectPath(root, CLAUDE_LOCAL);
-    const local = readProjectFile(root, CLAUDE_LOCAL);
-    checkClaudeSandboxPreconditions(
-      settings,
-      local === undefined ? undefined : parseProjectJson(local, CLAUDE_LOCAL),
-      CLAUDE_SETTINGS,
-    );
+    const local: [string, Record<string, unknown> | undefined][] = [
+      [CLAUDE_SETTINGS, settings],
+      [CLAUDE_LOCAL, readLocalSettings(root, CLAUDE_LOCAL)],
+    ];
+    const main = mainCheckoutLocal(root);
+    if (main !== undefined) local.push([main, readLocalSettings(main, undefined)]);
+    notes.push(...checkClaudeSandboxPreconditions(local));
   }
   const claude = claudeSandbox(
     settings["sandbox"],
@@ -205,17 +238,16 @@ function planSandbox(
   );
 
   // A link or other non-file Codex config is the user's business while init has nothing there.
-  const codexStat = lstatSync(path.join(root, CODEX_CONFIG), { throwIfNoEntry: false });
+  const codexStat = lstatSync(path.join(root, CODEX_CONFIG), {
+    throwIfNoEntry: false,
+  });
   const untouched = !codexOn && !previous.codex && codexStat !== undefined && !codexStat.isFile();
   if (!untouched) ensureProjectPath(root, CODEX_CONFIG);
+  const codexText = untouched ? undefined : readProjectFile(root, CODEX_CONFIG);
+  if (!untouched) read.set(CODEX_CONFIG, codexText);
   const codex = untouched
     ? { content: null, record: undefined, notes: [] }
-    : codexConfig(
-        readProjectFile(root, CODEX_CONFIG),
-        codexOn,
-        previous.codex,
-        codexPaths(skills, denyFiles),
-      );
+    : codexConfig(codexText, codexOn, previous.codex, codexPaths(skills, denyFiles));
   notes.push(...codex.notes);
   const record = sandboxRecordFile({
     ...(claude.record ? { claude: claude.record } : {}),
@@ -225,6 +257,7 @@ function planSandbox(
     claude: { value: claude.value, enabled: claudeOn },
     codex: codex.content,
     record: record ?? (recordText === undefined ? null : undefined),
+    read,
   };
 }
 
@@ -264,6 +297,9 @@ export function runInit(
     if (template === null) return [];
     const mode = ensureProjectPath(root, file);
     const existing = readProjectFile(root, file);
+    if (plan.read.has(file) && plan.read.get(file) !== existing) {
+      throw new UsageError(`${file} changed while od-harness init ran. Run od-harness init again.`);
+    }
     const expected = template(existing);
     // An optional file (sandbox preset) that is neither needed nor present.
     if (expected === undefined && existing === undefined) return [];
@@ -296,13 +332,12 @@ export function runInit(
             ? "is no longer generated"
             : "differs from generated configuration";
       errors.push(`${file} ${state}. Run od-harness init.`);
+    } else if (
+      files.some((entry) => entry.file === file && readProjectFile(root, file) !== entry.existing)
+    ) {
+      // Write or remove only what init read: a concurrent edit makes the file the user's again.
+      errors.push(`${file} changed while od-harness init ran. Run od-harness init again.`);
     } else if (expected === undefined) {
-      // Only the file init planned to remove: a concurrent edit makes it the user's again.
-      const planned = files.find((entry) => entry.file === file)?.existing;
-      if (planned === undefined || readProjectFile(root, file) !== planned) {
-        errors.push(`${file} changed while od-harness init ran. Run od-harness init again.`);
-        continue;
-      }
       rmSync(path.join(root, file));
       notes.push(`Removed ${file}`);
     } else {

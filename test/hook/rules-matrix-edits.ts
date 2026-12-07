@@ -78,6 +78,12 @@ export const MATRIX_EDIT_FIXTURES: readonly EditFixture[] = [
     expected: ASK_NOTICE,
   },
   {
+    id: "r18-hit-sandbox-record",
+    row: "18",
+    targets: [{ path: ".harness/sandbox.generated.json" }],
+    expected: ASK_NOTICE,
+  },
+  {
     id: "r18-hit-agents-managed",
     row: "18",
     targets: [{ path: "AGENTS.md", contentHint: "<!-- od-harness:begin v0.3 -->" }],

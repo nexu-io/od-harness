@@ -13,12 +13,14 @@ import { record } from "./agent-project.ts";
 import { UsageError } from "./git.ts";
 
 export const SANDBOX_RECORD = ".harness/sandbox.generated.json";
-const CLAUDE_SETTINGS_LOCAL = ".claude/settings.local.json";
 
 /** What init added to `.claude/settings.json` and the values it replaced. */
 export interface ClaudeSandboxRecord {
   readonly denyWrite: readonly string[];
-  readonly previous: { readonly enabled?: unknown; readonly allowUnsandboxedCommands?: unknown };
+  readonly previous: {
+    readonly enabled?: unknown;
+    readonly allowUnsandboxedCommands?: unknown;
+  };
 }
 
 export interface CodexSandboxRecord {
@@ -32,32 +34,53 @@ export interface SandboxRecord {
 }
 
 const SWITCHES = { enabled: true, allowUnsandboxedCommands: false } as const;
+/**
+ * First `denyWrite` entry init adds. It names no file; it shows that init merged into the key, so a
+ * missing or mismatched record is noticed instead of guessed around.
+ */
+export const CLAUDE_MARKER = "./.od-harness-sandbox-preset";
 
 function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry: unknown) => typeof entry === "string");
 }
 
+const RECORD_VERSION = 1;
+const RESTORE = `Restore it and the generated settings from the same commit, or remove what hooks.sandbox added by hand.`;
+
+/** The record init wrote, checked field by field: it decides what turning the option off removes. */
 export function parseSandboxRecord(content: string | undefined): SandboxRecord {
   if (content === undefined) return {};
   let parsed: unknown;
   try {
     parsed = JSON.parse(content);
   } catch (cause) {
-    throw new UsageError(`${SANDBOX_RECORD} is not valid JSON. Run od-harness init again.`, {
+    throw new UsageError(`${SANDBOX_RECORD} is not valid JSON. ${RESTORE}`, {
       cause,
     });
   }
   const value = record(parsed);
   const claude = record(value?.["claude"]);
+  const previous = record(claude?.["previous"]);
   const codex = record(value?.["codex"]);
-  if (
-    !value ||
-    (value["claude"] !== undefined &&
-      (!claude || !strings(claude["denyWrite"]) || !record(claude["previous"]))) ||
-    (value["codex"] !== undefined && typeof codex?.["createdFile"] !== "boolean")
-  ) {
-    throw new UsageError(`${SANDBOX_RECORD} is malformed. Restore it from version control.`);
-  }
+  const valid =
+    value !== undefined &&
+    value["version"] === RECORD_VERSION &&
+    Object.keys(value).every((key) => ["note", "version", "claude", "codex"].includes(key)) &&
+    (value["claude"] !== undefined || value["codex"] !== undefined) &&
+    (value["claude"] === undefined ||
+      (claude !== undefined &&
+        Object.keys(claude).every((key) => key === "denyWrite" || key === "previous") &&
+        strings(claude["denyWrite"]) &&
+        claude["denyWrite"].every((entry) => entry.startsWith("./")) &&
+        previous !== undefined &&
+        Object.entries(previous).every(
+          ([key, entry]) => key in SWITCHES && typeof entry === "boolean",
+        ))) &&
+    (value["codex"] === undefined ||
+      (codex !== undefined &&
+        Object.keys(codex).length === 1 &&
+        typeof codex["createdFile"] === "boolean"));
+  if (!valid) throw new UsageError(`${SANDBOX_RECORD} is malformed. ${RESTORE}`);
   return value as SandboxRecord;
 }
 
@@ -65,7 +88,7 @@ export function sandboxRecordFile(value: SandboxRecord): string | undefined {
   if (!value.claude && !value.codex) return undefined;
   const note =
     "Written by od-harness init for hooks.sandbox: what it added, so turning the option off removes only that.";
-  return `${JSON.stringify({ note, ...value }, null, 2)}\n`;
+  return `${JSON.stringify({ note, version: RECORD_VERSION, ...value }, null, 2)}\n`;
 }
 
 /**
@@ -74,11 +97,16 @@ export function sandboxRecordFile(value: SandboxRecord): string | undefined {
  * and the index under `.git`, so the sandbox cannot refuse writes there without breaking commits.
  */
 export function sandboxPatterns(denyFiles: readonly string[] = []): string[] {
+  // Drive-letter and UNC paths name no file inside the repository.
   const custom = denyFiles
+    .filter((pattern) => !/^([a-z]:)?[\\/]{2}|^[a-z]:/i.test(pattern))
     .map((pattern) => normalizePath(pattern).replace(/^\/+/, "").replace(/\/+$/, ""))
-    .filter((pattern) => pattern !== "." && pattern !== ".." && !pattern.startsWith("../"));
+    .filter(
+      (pattern) =>
+        pattern !== "" && pattern !== "." && pattern !== ".." && !pattern.startsWith("../"),
+    );
   return [...new Set([...D_CLASS_PATTERNS, ...custom])].filter(
-    (pattern) => pattern !== ".git" && !pattern.startsWith(".git/"),
+    (pattern) => !/^\.git(\/|$)/i.test(pattern),
   );
 }
 
@@ -114,22 +142,29 @@ export function codexPaths(skills: readonly string[], denyFiles: readonly string
   return [...paths].filter((entry) => !paths.has(`${entry}/**`)).toSorted();
 }
 
-/** Settings that would leave the `.git` edit rules dropped without hooks to guard `.git`. */
+/**
+ * Settings that would leave the `.git` edit rules dropped without hooks to guard `.git`: shared
+ * and local settings, including the main checkout's local settings that Claude Code reads in a
+ * linked worktree. Returns notes for local choices that change what the preset does.
+ */
 export function checkClaudeSandboxPreconditions(
-  shared: Record<string, unknown>,
-  local: Record<string, unknown> | undefined,
-  file: string,
-): void {
-  for (const [name, settings] of [
-    [file, shared],
-    [CLAUDE_SETTINGS_LOCAL, local],
-  ] as const) {
-    if (settings?.["disableAllHooks"] === true) {
+  settings: readonly (readonly [string, Record<string, unknown> | undefined])[],
+): string[] {
+  const notes: string[] = [];
+  for (const [name, value] of settings) {
+    if (value?.["disableAllHooks"] === true) {
       throw new UsageError(
         `Remove disableAllHooks from ${name} before turning on the Claude Code sandbox in hooks.sandbox: the sandbox leaves .git to the hooks.`,
       );
     }
+    const sandbox = record(value?.["sandbox"]);
+    if (sandbox?.["enabled"] === false && name !== settings[0]?.[0]) {
+      notes.push(
+        `${name} turns the Claude Code sandbox off for this checkout; the hooks still apply.`,
+      );
+    }
   }
+  return notes;
 }
 
 /**
@@ -144,6 +179,13 @@ export function claudeSandbox(
   file: string,
 ): { value: unknown; record: ClaudeSandboxRecord | undefined } {
   const sandbox = existing === undefined ? {} : record(existing);
+  const deny = record(sandbox?.["filesystem"])?.["denyWrite"];
+  const marked = strings(deny) && deny.includes(CLAUDE_MARKER);
+  if (marked !== (previous !== undefined)) {
+    throw new UsageError(
+      `${SANDBOX_RECORD} does not match the sandbox settings in ${file}. ${RESTORE}`,
+    );
+  }
   if (!enabled) {
     // Nothing was added, or the key is no longer an object init could have merged into.
     if (!previous || !sandbox) return { value: existing, record: undefined };
@@ -155,32 +197,33 @@ export function claudeSandbox(
       else rest[key] = before;
     }
     const filesystem = record(rest["filesystem"]);
-    const deny = filesystem?.["denyWrite"];
     if (filesystem && strings(deny)) {
       const kept = deny.filter((entry) => !previous.denyWrite.includes(entry));
-      const nextFilesystem: Record<string, unknown> = { ...filesystem, denyWrite: kept };
+      const nextFilesystem: Record<string, unknown> = {
+        ...filesystem,
+        denyWrite: kept,
+      };
       if (kept.length === 0) delete nextFilesystem["denyWrite"];
       if (Object.keys(nextFilesystem).length === 0) delete rest["filesystem"];
       else rest["filesystem"] = nextFilesystem;
     }
-    return { value: Object.keys(rest).length === 0 ? undefined : rest, record: undefined };
+    return {
+      value: Object.keys(rest).length === 0 ? undefined : rest,
+      record: undefined,
+    };
   }
   if (!sandbox) throw new UsageError(`${file} sandbox must be an object`);
   const filesystem = sandbox["filesystem"] === undefined ? {} : record(sandbox["filesystem"]);
   if (!filesystem) throw new UsageError(`${file} sandbox.filesystem must be an object`);
-  if (filesystem["disabled"] === true) {
-    throw new UsageError(
-      `${file} sets sandbox.filesystem.disabled, which turns off the write rules hooks.sandbox adds. Remove it or leave "claude" out of hooks.sandbox.`,
-    );
-  }
-  const deny = filesystem["denyWrite"] ?? [];
-  if (!strings(deny)) {
+  const current = filesystem["denyWrite"] ?? [];
+  if (!strings(current)) {
     throw new UsageError(`${file} sandbox.filesystem.denyWrite must be an array of strings`);
   }
+  const wanted = [CLAUDE_MARKER, ...paths];
   const ours = new Set(previous?.denyWrite ?? []);
   // Entries an earlier init added that are no longer D-class paths.
-  const base = deny.filter((entry) => !ours.has(entry) || paths.includes(entry));
-  const added = paths.filter((entry) => ours.has(entry) || !base.includes(entry));
+  const base = current.filter((entry) => !ours.has(entry) || wanted.includes(entry));
+  const added = wanted.filter((entry) => ours.has(entry) || !base.includes(entry));
   const previousSwitches =
     previous?.previous ??
     Object.fromEntries(
@@ -194,7 +237,7 @@ export function claudeSandbox(
       ...SWITCHES,
       filesystem: {
         ...filesystem,
-        denyWrite: [...base, ...paths.filter((entry) => !base.includes(entry))],
+        denyWrite: [...base, ...wanted.filter((entry) => !base.includes(entry))],
       },
     },
     record: { denyWrite: added, previous: previousSwitches },

@@ -80,6 +80,8 @@ const G_CLASS_NEXT_STEPS: Readonly<Record<string, string>> = {
   ".claude/settings.json": REGENERATE_HOOKS,
   ".codex/config.toml":
     "Use an edit tool for project Codex settings or run `od-harness init` to refresh the sandbox profile, and request code owner review in the PR.",
+  ".harness/sandbox.generated.json":
+    "Run `od-harness init` to refresh the sandbox record; never edit it by hand, and request code owner review in the PR.",
   ".claude/settings.local.json":
     "Use an edit tool for local Claude settings or run `od-harness init` to refresh repository hook settings.",
   ".agents/plugins/**": AGENT_PLUGINS,
@@ -130,6 +132,7 @@ export const PROTECTED_LITERAL_FRAGMENTS: readonly string[] = [
   ".harness/config.json",
   ".harness/size-baseline.json",
   ".codex/config.toml",
+  "sandbox.generated.json",
   ".codex/hooks.json",
   ".codex/rules/od-harness.rules",
   ".agents/hooks.json",

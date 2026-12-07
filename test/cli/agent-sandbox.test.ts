@@ -13,11 +13,15 @@ import path from "node:path";
 import { parse } from "smol-toml";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CLAUDE_MARKER,
+  checkClaudeSandboxPreconditions,
   claudePaths,
   claudeSandbox,
   codexPaths,
+  parseSandboxRecord,
   SANDBOX_RECORD,
   sandboxPatterns,
+  sandboxRecordFile,
 } from "../../src/cli/agent-sandbox.ts";
 import { CODEX_CONFIG, codexConfig } from "../../src/cli/codex-sandbox.ts";
 import { readHarnessHooks } from "../../src/cli/config.ts";
@@ -41,6 +45,16 @@ describe("sandbox paths", () => {
       sandboxPatterns(["./policies/a.json", "/policies/b.json", "x/../policies/c.json", "../out"]),
     ).toEqual(expect.arrayContaining(["policies/a.json", "policies/b.json", "policies/c.json"]));
     expect(sandboxPatterns(["../out", ".git/info/x"])).toEqual(sandboxPatterns());
+  });
+
+  it("drops the root, drive-letter and UNC paths and Git metadata in any case", () => {
+    expect(
+      sandboxPatterns(["/", "", "./", "C:/team/a.json", "c:b.json", "//server/share/c.json"]),
+    ).toEqual(sandboxPatterns());
+    expect(sandboxPatterns(["\\\\server\\share\\d.json", ".GIT/config", ".Git"])).toEqual(
+      sandboxPatterns(),
+    );
+    expect(codexPaths(SKILLS, ["/"])).not.toContain("");
   });
 
   it("expands only the bundled skill folders and keeps Codex to exact and folder paths", () => {
@@ -69,7 +83,10 @@ describe("Claude Code sandbox merge", () => {
       {
         enabled: true,
         allowUnsandboxedCommands: false,
-        filesystem: { denyWrite: ["./oxlint-suppressions.json", "./private"], allowWrite: ["/x"] },
+        filesystem: {
+          denyWrite: ["./oxlint-suppressions.json", "./private"],
+          allowWrite: ["/x"],
+        },
         network: { allowedDomains: ["example.com"] },
       },
     ],
@@ -78,8 +95,13 @@ describe("Claude Code sandbox merge", () => {
 
   it.each(users)("merges into %s and restores it when turned off", (_name, user) => {
     const on = claudeSandbox(user, true, undefined, PATHS, FILE);
-    const merged = on.value as { filesystem: { denyWrite: string[] } } & Record<string, unknown>;
-    expect(merged).toMatchObject({ enabled: true, allowUnsandboxedCommands: false });
+    const merged = on.value as {
+      filesystem: { denyWrite: string[] };
+    } & Record<string, unknown>;
+    expect(merged).toMatchObject({
+      enabled: true,
+      allowUnsandboxedCommands: false,
+    });
     expect(merged.filesystem.denyWrite).toEqual(expect.arrayContaining(PATHS));
     if (user?.["network"]) expect(merged["network"]).toEqual(user["network"]);
     // An overlapping path was the user's, so the record leaves it out.
@@ -104,9 +126,9 @@ describe("Claude Code sandbox merge", () => {
     );
     const second = claudeSandbox(first.value, true, first.record, ["./kept", "./new"], FILE);
     expect(second.value).toMatchObject({
-      filesystem: { denyWrite: ["./mine", "./kept", "./new"] },
+      filesystem: { denyWrite: ["./mine", CLAUDE_MARKER, "./kept", "./new"] },
     });
-    expect(second.record?.denyWrite).toEqual(["./kept", "./new"]);
+    expect(second.record?.denyWrite).toEqual([CLAUDE_MARKER, "./kept", "./new"]);
     expect(claudeSandbox(second.value, false, second.record, [], FILE).value).toEqual({
       filesystem: { denyWrite: ["./mine"] },
     });
@@ -122,10 +144,74 @@ describe("Claude Code sandbox merge", () => {
     );
   });
 
-  it("refuses a filesystem sandbox the user turned off", () => {
+  it("keeps filesystem.disabled, which project settings cannot apply", () => {
+    const on = claudeSandbox({ filesystem: { disabled: true } }, true, undefined, PATHS, FILE);
+    expect(on.value).toMatchObject({ filesystem: { disabled: true } });
+    expect(claudeSandbox(on.value, false, on.record, PATHS, FILE).value).toEqual({
+      filesystem: { disabled: true },
+    });
+  });
+
+  it("refuses settings that do not match the record", () => {
+    const on = claudeSandbox(undefined, true, undefined, PATHS, FILE);
+    // Generated settings without their record, and a record without generated settings.
+    for (const enabled of [true, false]) {
+      expect(() => claudeSandbox(on.value, enabled, undefined, PATHS, FILE)).toThrow(
+        "does not match",
+      );
+      expect(() => claudeSandbox({ enabled: true }, enabled, on.record, PATHS, FILE)).toThrow(
+        "does not match",
+      );
+    }
+  });
+
+  it("notes local settings that turn the sandbox off and refuses disabled hooks", () => {
+    const notes = checkClaudeSandboxPreconditions([
+      [FILE, { sandbox: { enabled: false } }],
+      [".claude/settings.local.json", { sandbox: { enabled: false } }],
+      ["/main/.claude/settings.local.json", undefined],
+    ]);
+    expect(notes).toEqual([
+      ".claude/settings.local.json turns the Claude Code sandbox off for this checkout; the hooks still apply.",
+    ]);
     expect(() =>
-      claudeSandbox({ filesystem: { disabled: true } }, true, undefined, PATHS, FILE),
-    ).toThrow("sandbox.filesystem.disabled");
+      checkClaudeSandboxPreconditions([
+        [FILE, {}],
+        ["/main/.claude/settings.local.json", { disableAllHooks: true }],
+      ]),
+    ).toThrow("Remove disableAllHooks from /main/.claude/settings.local.json");
+  });
+});
+
+describe("sandbox record", () => {
+  const valid = sandboxRecordFile({
+    claude: { denyWrite: [CLAUDE_MARKER], previous: { enabled: false } },
+    codex: { createdFile: true },
+  });
+
+  it("round-trips what init writes", () => {
+    expect(parseSandboxRecord(valid)).toMatchObject({
+      version: 1,
+      codex: { createdFile: true },
+    });
+    expect(parseSandboxRecord(undefined)).toEqual({});
+  });
+
+  it.each([
+    ["no version", { codex: { createdFile: true } }],
+    ["another version", { version: 2, codex: { createdFile: true } }],
+    ["no agent", { version: 1 }],
+    ["an unknown key", { version: 1, codex: { createdFile: true }, extra: 1 }],
+    ["a string switch", { version: 1, claude: { denyWrite: [], previous: { enabled: "no" } } }],
+    ["an unknown switch", { version: 1, claude: { denyWrite: [], previous: { x: true } } }],
+    ["a path outside ./", { version: 1, claude: { denyWrite: ["/x"], previous: {} } }],
+    ["a non-boolean createdFile", { version: 1, codex: { createdFile: "yes" } }],
+  ])("refuses a record with %s", (_name, value) => {
+    expect(() => parseSandboxRecord(JSON.stringify(value))).toThrow("is malformed");
+  });
+
+  it("tells the user to restore invalid JSON", () => {
+    expect(() => parseSandboxRecord("{")).toThrow("Restore it");
   });
 });
 
@@ -160,7 +246,9 @@ describe("Codex sandbox merge", () => {
     const content = on.content ?? "";
     expect(on.record).toEqual({ createdFile: false });
     expect(content.endsWith(user)).toBe(true);
-    expect(tomlValue(content)).toMatchObject({ default_permissions: "od-harness" });
+    expect(tomlValue(content)).toMatchObject({
+      default_permissions: "od-harness",
+    });
     expect(codexConfig(content, true, on.record, CODEX_PATHS).content).toBe(content);
     expect(codexConfig(content, false, on.record, CODEX_PATHS).content).toBe(user);
   });
@@ -189,19 +277,63 @@ describe("Codex sandbox merge", () => {
     expect(codexConfig(user, false, undefined, CODEX_PATHS).content).toBeNull();
   });
 
-  it("refuses edits inside its block and keeps user keys added below it", () => {
+  it("refuses edits inside its block, including keys of its own profile", () => {
     const on = codexConfig('model = "x"\n', true, undefined, CODEX_PATHS);
     const content = on.content ?? "";
-    const edited = content.replace(
-      "# od-harness:end",
-      'model_reasoning = "high"\n# od-harness:end',
+    for (const line of [
+      'model_reasoning = "high"',
+      "permissions.od-harness.network.enabled = false",
+    ]) {
+      const edited = content.replace("# od-harness:end", `${line}\n# od-harness:end`);
+      for (const enabled of [true, false]) {
+        expect(() => codexConfig(edited, enabled, on.record, CODEX_PATHS)).toThrow("edits inside");
+      }
+    }
+  });
+
+  it.each([
+    ["a key of its profile", "permissions.od-harness.network.enabled = false\n"],
+    ["its profile as the default", 'default_permissions = "od-harness"\n'],
+    ["a second block", ""],
+  ])("keeps the block while the user's text below uses %s", (_name, below) => {
+    const on = codexConfig("", true, undefined, CODEX_PATHS);
+    const content = on.content ?? "";
+    const user = below === "" ? content : below;
+    expect(() => codexConfig(`${content}\n${user}`, false, on.record, CODEX_PATHS)).toThrow(
+      "refers to the od-harness profile",
     );
-    expect(() => codexConfig(edited, false, on.record, CODEX_PATHS)).toThrow("edits inside");
-    const below = `${content}permissions.od-harness.network.enabled = false\n`;
-    expect(() => codexConfig(below, true, on.record, CODEX_PATHS)).toThrow("already defines");
-    expect(codexConfig(below, false, on.record, CODEX_PATHS).content).toBe(
-      'model = "x"\npermissions.od-harness.network.enabled = false\n',
+  });
+
+  it("refuses a block without its record and a record without its block", () => {
+    const on = codexConfig("", true, undefined, CODEX_PATHS);
+    for (const enabled of [true, false]) {
+      expect(() => codexConfig(on.content ?? "", enabled, undefined, CODEX_PATHS)).toThrow(
+        "does not match",
+      );
+      expect(() => codexConfig("", enabled, on.record, CODEX_PATHS)).toThrow("does not match");
+    }
+  });
+
+  it.each([
+    ["sandbox_mode", 'sandbox_mode = "read-only"\n'],
+    ["its own default", 'default_permissions = ":read-only"\n'],
+  ])("keeps a project that sets %s on its permissions", (_name, user) => {
+    const on = codexConfig(user, true, undefined, CODEX_PATHS);
+    const value = tomlValue(on.content ?? "") as Record<string, unknown>;
+    expect(value["sandbox_mode"]).toBe(
+      (tomlValue(user) as Record<string, unknown>)["sandbox_mode"],
     );
+    expect(value["default_permissions"]).not.toBe("od-harness");
+    expect(on.notes.join("\n")).toContain("is defined but not the default");
+    expect(codexConfig(on.content ?? "", false, on.record, CODEX_PATHS).content).toBe(user);
+  });
+
+  it("keeps a byte order mark at the start of the file", () => {
+    const user = '\uFEFFmodel = "x"\n';
+    const on = codexConfig(user, true, undefined, CODEX_PATHS);
+    expect(on.content?.startsWith("\uFEFF# od-harness:begin")).toBe(true);
+    expect(codexConfig(on.content ?? "", true, on.record, CODEX_PATHS).content).toBe(on.content);
+    expect(codexConfig(on.content ?? "", false, on.record, CODEX_PATHS).content).toBe(user);
   });
 });
 
@@ -293,6 +425,37 @@ describe("init with hooks.sandbox", () => {
       expect(exists(CODEX_CONFIG)).toBe(false);
     },
   );
+
+  it("refuses the Claude Code sandbox while the main checkout's local settings disable hooks", () => {
+    repo.write(".claude/settings.local.json", JSON.stringify({ disableAllHooks: true }));
+    repo.commit();
+    const linked = `${repo.dir}-linked`;
+    repo.git("worktree", "add", "-q", "--detach", linked);
+    try {
+      rmSync(path.join(linked, ".claude/settings.local.json"));
+      mkdirSync(path.join(linked, ".harness"), { recursive: true });
+      writeFileSync(
+        path.join(linked, ".harness/config.json"),
+        JSON.stringify({ hooks: { sandbox: ["claude"] } }),
+      );
+      expect(() => runInit(linked, false)).toThrow(
+        `Remove disableAllHooks from ${path.join(repo.dir, ".claude/settings.local.json")}`,
+      );
+    } finally {
+      repo.git("worktree", "remove", "--force", linked);
+    }
+  });
+
+  it("refuses to rebuild a missing record and restores nothing on a guess", () => {
+    config(true);
+    runInit(repo.dir, false);
+    const settings = read(FILE);
+    rmSync(path.join(repo.dir, SANDBOX_RECORD));
+    expect(() => runInit(repo.dir, false)).toThrow("does not match");
+    config(false);
+    expect(() => runInit(repo.dir, false)).toThrow("does not match");
+    expect(read(FILE)).toBe(settings);
+  });
 
   it.skipIf(process.platform === "win32")("leaves a linked Codex config alone while off", () => {
     repo.write("team/codex.toml", 'model = "x"\n');
