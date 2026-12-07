@@ -22,11 +22,14 @@ OpenDesign repositories are worked on with three coding agents: Claude Code, the
 The copy under `.claude/skills/` exists only because Claude Code does not read `.agents/skills/`. When Claude Code documents `.agents/skills/` as a skills location and the oldest Claude Code version od-harness supports reads it:
 
 - the next od-harness minor release stops generating `.claude/skills/od-*` and states that Claude Code version in its release notes;
-- `od-harness init` and `od-harness agents sync` delete each `.claude/skills/od-*` directory whose `SKILL.md` carries `metadata.generated-by: od-harness@…`, never any other directory, and remove the `.gitattributes` lines they added;
+- `od-harness init` and `od-harness agents sync` delete only `.claude/skills/od-*` directories whose `SKILL.md` carries `metadata.generated-by: od-harness` and remove the `.gitattributes` lines they added;
 - `init --check` fails while such a directory remains, so a consumer removes it in the change that upgrades the harness;
 - this record is updated with the Claude Code version and the od-harness release.
 
 Checking the trigger is an item on the od-harness release checklist.
+
+The marker stays versionless so a package version bump alone leaves the distributed bytes unchanged and does not make `init --check` fail.
+The optional `metadata` string map is part of the Agent Skills specification. Claude Code explicitly accepts it, and Codex and Antigravity document their use of the standard. [Agent Skills specification](https://agentskills.io/specification) · [Claude Code frontmatter reference](https://code.claude.com/docs/en/skills#frontmatter-reference) · [Codex skills](https://learn.chatgpt.com/docs/build-skills) · [Antigravity skills](https://antigravity.google/docs/skills/)
 
 ## Consequences
 

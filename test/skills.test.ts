@@ -52,5 +52,6 @@ describe.each(files)("%s", (file) => {
     );
     expect([...description].length).toBeLessThanOrEqual(300);
     expect(Object.keys(metadata).filter((key) => !allowedFields.has(key))).toEqual([]);
+    expect(metadata.metadata).toMatchObject({ "generated-by": "od-harness" });
   });
 });

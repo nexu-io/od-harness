@@ -22,27 +22,65 @@ const CLAUDE_SETTINGS = ".claude/settings.json";
 const ATTRIBUTES = ".gitattributes";
 const ATTRIBUTES_MARKER = "# od-harness: generated skill copies";
 const SKILL_PATTERNS = ["/.agents/skills/od-*/**", "/.claude/skills/od-*/**"];
+const GENERATED_ATTRIBUTE = /^[-!]?linguist-generated(?:=\S*)?$/;
+const TEXT_ATTRIBUTE = /^[-!]?text(?:=\S*)?$/;
+const GENERATED_VALUE = "linguist-generated=true";
+const TEXT_VALUE = "-text";
 
-function gitAttributes(existing: string): string {
+function gitAttributes(existing: string, notes: string[]): string {
   const eol = existing.includes("\r\n") ? "\r\n" : "\n";
+  const equivalentRules = new Map<string, string>();
+  const coveredByUserRules = new Set<string>();
+  const conflicts = new Set<string>();
   const userLines = existing.split(/\r?\n/).filter((line) => {
-    if (line === ATTRIBUTES_MARKER) return false;
-    const [pattern, ...attributes] = line.trim().split(/\s+/);
-    if (!pattern || !SKILL_PATTERNS.includes(pattern)) return true;
-    return !(
-      attributes.length <= 2 &&
-      attributes.filter((attribute) => /^[-!]?linguist-generated(?:=\S+)?$/.test(attribute))
-        .length === 1 &&
-      (attributes.length === 1 || attributes.some((attribute) => /^[-!]?text$/.test(attribute)))
-    );
+    const trimmed = line.trim();
+    if (trimmed === ATTRIBUTES_MARKER) return false;
+    if (trimmed.startsWith("#")) return true;
+    const [rawPattern, ...attributes] = trimmed.split(/\s+/);
+    const pattern = rawPattern?.replace(/^"(.*)"$/, "$1");
+
+    // Git uses the last assignment to each attribute.
+    const generated = attributes.findLast((attribute) => GENERATED_ATTRIBUTE.test(attribute));
+    const text = attributes.findLast((attribute) => TEXT_ATTRIBUTE.test(attribute));
+    const equivalent = generated === GENERATED_VALUE && text === TEXT_VALUE;
+    const conflicting =
+      (generated !== undefined && generated !== GENERATED_VALUE) ||
+      (text !== undefined && text !== TEXT_VALUE);
+    if (pattern === undefined || !SKILL_PATTERNS.includes(pattern)) {
+      // A later pattern may overlap the skill paths. Keep the generated overrides last.
+      if (conflicting) coveredByUserRules.clear();
+      return true;
+    }
+    if (conflicting) conflicts.add(pattern);
+
+    // Preserve custom attributes and explicit text modes from user rules.
+    const managed =
+      generated !== undefined &&
+      attributes.every(
+        (attribute) => GENERATED_ATTRIBUTE.test(attribute) || /^[-!]?text$/.test(attribute),
+      );
+    if (managed) {
+      if (equivalent) equivalentRules.set(pattern, line);
+      return false;
+    }
+    if (equivalent) coveredByUserRules.add(pattern);
+    if (conflicting) {
+      coveredByUserRules.delete(pattern);
+      equivalentRules.delete(pattern);
+    }
+    return true;
   });
+  if (conflicts.size > 0) {
+    notes.push(
+      `${ATTRIBUTES} has conflicting skill attributes for ${[...conflicts].join(", ")}. od-harness uses ${GENERATED_VALUE} ${TEXT_VALUE}.`,
+    );
+  }
+  const generatedRules = SKILL_PATTERNS.filter((pattern) => !coveredByUserRules.has(pattern)).map(
+    (pattern) => equivalentRules.get(pattern) ?? `${pattern} ${GENERATED_VALUE} ${TEXT_VALUE}`,
+  );
+  if (generatedRules.length === 0) return userLines.join(eol);
   if (userLines.at(-1) === "") userLines.pop();
-  return [
-    ...userLines,
-    ATTRIBUTES_MARKER,
-    ...SKILL_PATTERNS.map((pattern) => `${pattern} linguist-generated=true -text`),
-    "",
-  ].join(eol);
+  return [...userLines, ATTRIBUTES_MARKER, ...generatedRules, ""].join(eol);
 }
 
 function json(value: unknown): string {
@@ -107,6 +145,7 @@ export function runInit(
   check: boolean,
 ): { ok: boolean; errors: string[]; notes: string[] } {
   const root = projectRoot(cwd);
+  const notes: string[] = [];
   const templates = {
     [CLAUDE_SETTINGS]: (existing: string | undefined) => {
       const settings = claudeSettings(existing, CLAUDE_SETTINGS);
@@ -121,7 +160,7 @@ export function runInit(
     ".codex/rules/od-harness.rules": () => CODEX_RULES,
     ".agents/hooks.json": () => json(AGY_SETTINGS),
     "CLAUDE.md": () => "@AGENTS.md\n",
-    [ATTRIBUTES]: (existing: string | undefined) => gitAttributes(existing ?? ""),
+    [ATTRIBUTES]: (existing: string | undefined) => gitAttributes(existing ?? "", notes),
   };
   const files = Object.entries(templates).map(([file, template]) => {
     const mode = ensureProjectPath(root, file);
@@ -141,7 +180,6 @@ export function runInit(
   });
   const generatedFiles = [...files, ...skillFiles];
   const errors: string[] = [];
-  const notes: string[] = [];
   for (const { file, mode, expected, matches } of generatedFiles) {
     if (matches) continue;
     if (check) {

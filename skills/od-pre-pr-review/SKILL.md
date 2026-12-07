@@ -1,6 +1,8 @@
 ---
 name: od-pre-pr-review
 description: Review an OpenDesign change before opening a pull request. Run local gates, fix findings, check the diff for issues the gates cannot detect, and draft an English PR body with verification evidence.
+metadata:
+  generated-by: od-harness
 ---
 
 # Pre-PR review

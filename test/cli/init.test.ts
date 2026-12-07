@@ -109,6 +109,7 @@ it("installs skill references and checks for edits or omissions without writing"
   const reference = "od-pre-pr-review/references/rule-intents.md";
   const installedReference = `.agents/skills/${reference}`;
   const original = read(reference, source);
+  expect(original).not.toContain("\r\n");
   vi.spyOn(console, "log").mockImplementation(() => undefined);
   const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
@@ -238,6 +239,64 @@ it("normalizes reordered skill text attributes and preserves custom attributes",
       "",
     ].join("\n"),
   );
+  expect(runInit(repo.dir, true).ok).toBe(true);
+});
+
+it("accepts equivalent skill attributes and leaves the edited file untouched", () => {
+  runInit(repo.dir, false);
+  const edited = [
+    "# od-harness: generated skill copies",
+    "  /.agents/skills/od-*/**\t-text  linguist-generated=true ",
+    '"/.claude/skills/od-*/**" -text linguist-generated=true',
+    "",
+  ].join("\r\n");
+  repo.write(".gitattributes", edited);
+
+  expect(runInit(repo.dir, true)).toEqual({ ok: true, errors: [], notes: [] });
+  expect(runInit(repo.dir, false)).toEqual({ ok: true, errors: [], notes: [] });
+  expect(read(".gitattributes")).toBe(edited);
+});
+
+it("reuses a skill rule with extra attributes and reports a conflicting rule once", () => {
+  const agents = "/.agents/skills/od-*/**";
+  const claude = "/.claude/skills/od-*/**";
+  const equivalent = `${agents}\t-text diff=markdown linguist-generated=true`;
+  const conflicting = `${claude} linguist-generated=false text=auto diff=markdown`;
+  repo.write(".gitattributes", `${equivalent}\n${conflicting}\n`);
+
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  expect(main(["init"], repo.dir)).toBe(0);
+  expect(log.mock.calls.flat().filter((line) => line.includes("conflicting"))).toEqual([
+    expect.stringContaining(`.gitattributes has conflicting skill attributes for ${claude}.`),
+  ]);
+  const expected = [
+    equivalent,
+    conflicting,
+    "# od-harness: generated skill copies",
+    `${claude} linguist-generated=true -text`,
+    "",
+  ].join("\n");
+  expect(read(".gitattributes")).toBe(expected);
+  expect(runInit(repo.dir, false).notes).not.toContain("Wrote .gitattributes");
+  expect(read(".gitattributes")).toBe(expected);
+  expect(main(["init", "--check"], repo.dir)).toBe(0);
+  const skill = ".claude/skills/od-feature-intake/SKILL.md";
+  expect(repo.git("check-attr", "text", "linguist-generated", "--", skill)).toBe(
+    `${skill}: text: unset\n${skill}: linguist-generated: true`,
+  );
+});
+
+it("keeps the skill attributes effective after a later overlapping pattern", () => {
+  const custom = "/.agents/skills/od-*/** linguist-generated=true -text diff=markdown\n";
+  repo.write(".gitattributes", `${custom}*.md text=auto\n`);
+
+  expect(runInit(repo.dir, false).ok).toBe(true);
+  expect(read(".gitattributes")).toContain(custom);
+  const skill = ".agents/skills/od-feature-intake/SKILL.md";
+  expect(repo.git("check-attr", "text", "diff", "--", skill)).toBe(
+    `${skill}: text: unset\n${skill}: diff: markdown`,
+  );
+  expect(runInit(repo.dir, false).notes).toEqual([]);
   expect(runInit(repo.dir, true).ok).toBe(true);
 });
 
