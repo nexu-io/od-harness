@@ -27,6 +27,8 @@ const PAYLOAD = JSON.stringify({
   toolCall: { id: "call-1", name: "run_command", args: { CommandLine: "true" } },
 });
 
+const SHELL_WINDOWS = childEnv({})["ComSpec"] ?? "cmd.exe";
+
 let root: string;
 
 beforeEach(() => {
@@ -59,10 +61,14 @@ function run(agent: AgentKind, event: HookEventKind, env: Record<string, string>
   const result =
     "args" in config
       ? spawnSync(config.command, [...config.args], options)
-      : spawnSync(process.platform === "win32" ? "cmd.exe" : "/bin/sh", shellArgs(config.command), {
-          ...options,
-          windowsVerbatimArguments: process.platform === "win32",
-        });
+      : spawnSync(
+          process.platform === "win32" ? SHELL_WINDOWS : "/bin/sh",
+          shellArgs(config.command),
+          {
+            ...options,
+            windowsVerbatimArguments: process.platform === "win32",
+          },
+        );
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -104,7 +110,7 @@ describe("hook launcher failure contract", () => {
       expect(broken.stderr).toContain("od-harness hook could not load");
       expect(agyDecision(broken.stdout)).toEqual({
         decision: "deny",
-        reason: expect.stringContaining("od-harness hook could not load (Error)"),
+        reason: expect.stringContaining("od-harness hook could not load."),
       });
     },
   );
@@ -135,46 +141,96 @@ describe("hook launcher failure contract", () => {
       "throws after loading",
       'export async function runHook() { throw new Error("runtime failure"); }\n',
     ],
+    [
+      "prints two decisions at once",
+      'export async function runHook() { process.stdout.write(\'{"decision":"allow"}\\n{"decision":"deny"}\\n\'); }\n',
+    ],
+    [
+      "prints a diagnostic before its decision",
+      'export async function runHook() { process.stdout.write("loading\\n"); process.stdout.write(\'{"decision":"allow"}\\n\'); }\n',
+    ],
+    [
+      "prints half a decision and exits",
+      "export async function runHook() { process.stdout.write('{\"decision\":', () => process.exit(3)); }\n",
+    ],
+    [
+      "prints a decision that is neither allow nor deny",
+      'export async function runHook() { process.stdout.write(\'{"decision":"ask"}\\n\'); }\n',
+    ],
   ])("denies once on Antigravity when the hook %s", (_name, source) => {
     installHook(source);
-    const result = run("agy", "pre-bash");
-    expect(result.status).toBe(0);
-    expect(agyDecision(result.stdout).decision).toBe("deny");
+    for (const event of ["pre-bash", "pre-edit"] as const) {
+      const result = run("agy", event);
+      expect(result.status, event).toBe(0);
+      expect(agyDecision(result.stdout).decision, event).toBe("deny");
+    }
   });
 
-  it("does not add a second decision after the hook answered on Antigravity", () => {
-    installHook(
+  it.each([
+    [
+      "answers and exits",
       'export async function runHook() { process.stdout.write(JSON.stringify({ decision: "allow" }) + "\\n"); process.exit(0); }\n',
-    );
-    expect(agyDecision(run("agy", "pre-bash").stdout)).toEqual({ decision: "allow" });
+    ],
+    [
+      "writes its decision in two parts",
+      'export async function runHook() { process.stdout.write(\'{"decision":\'); process.stdout.write(\'"allow","reason":"split"}\\n\'); }\n',
+    ],
+    [
+      "writes its decision to fd 1 directly",
+      'import { writeSync } from "node:fs"; export async function runHook() { writeSync(1, \'{"decision":"allow","reason":"split"}\\n\'); }\n',
+    ],
+    [
+      "keeps running after it answered",
+      'export async function runHook() { process.stdout.write(\'{"decision":"allow","reason":"split"}\\n\'); setInterval(() => {}, 1000); }\n',
+    ],
+  ])("forwards exactly one decision on Antigravity when the hook %s", (_name, source) => {
+    installHook(source);
+    const started = Date.now();
+    const output = agyDecision(run("agy", "pre-bash").stdout);
+    expect(output.decision).toBe("allow");
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
-  it("leaves Antigravity events other than pre-tool fail-open", () => {
+  it("leaves Antigravity events other than pre-tool unchanged", () => {
     installHook('throw new Error("corrupt install");\n');
     for (const event of ["post-tool", "stop", "session-start", "pre-invocation"] as const) {
       const result = run("agy", event);
       expect(result.status, event).toBe(0);
       expect(result.stdout, event).toBe("");
+      expect(hookCommand("agy", event).command).toBe(
+        hookCommand("codex", event).command.replace(/ codex /, " agy "),
+      );
     }
   });
 
-  it("denies a stalled Antigravity hook before the agent's 10 second timeout", () => {
-    installHook(
+  it.each([
+    [
+      "waits on a promise",
       "export async function runHook() { setInterval(() => {}, 1000); await new Promise(() => {}); }\n",
-    );
-    const started = Date.now();
-    const result = run("agy", "pre-edit");
-    const elapsed = Date.now() - started;
-    expect(result.status).toBe(0);
-    expect(agyDecision(result.stdout)).toEqual({
-      decision: "deny",
-      reason: expect.stringContaining("did not decide within 9 seconds"),
-    });
-    expect(hookCommand("agy", "pre-edit").timeout).toBe(10);
-    expect(elapsed).toBeLessThan(10_000);
-  }, 20_000);
+    ],
+    [
+      "blocks its event loop",
+      'export async function runHook() { const end = Date.now() + 9_300; while (Date.now() < end); process.stdout.write(\'{"decision":"allow"}\\n\'); }\n',
+    ],
+  ])(
+    "denies an Antigravity hook that %s before the agent's 10 second timeout",
+    (_name, source) => {
+      installHook(source);
+      const started = Date.now();
+      const result = run("agy", "pre-edit");
+      const elapsed = Date.now() - started;
+      expect(result.status).toBe(0);
+      expect(agyDecision(result.stdout)).toEqual({
+        decision: "deny",
+        reason: expect.stringContaining("did not decide within 8.5 seconds"),
+      });
+      expect(hookCommand("agy", "pre-edit").timeout).toBe(10);
+      expect(elapsed).toBeLessThan(9_500);
+    },
+    20_000,
+  );
 
-  it.skipIf(process.platform === "win32")("denies on Antigravity when Node.js cannot start", () => {
+  it("denies on Antigravity when Node.js cannot start", () => {
     const empty = path.join(root, "empty-bin");
     mkdirSync(empty);
     for (const event of ["pre-bash", "pre-edit"] as const) {
@@ -185,7 +241,7 @@ describe("hook launcher failure contract", () => {
         reason: expect.stringContaining("could not start Node.js"),
       });
     }
-    // Codex and Claude Code report the failed start to the agent instead (exit 127, ENOENT).
-    expect(run("codex", "pre-bash", { PATH: empty }).status).toBe(127);
+    // Codex and Claude Code report the failed start to the agent instead.
+    expect(run("codex", "pre-bash", { PATH: empty }).status).not.toBe(0);
   });
 });

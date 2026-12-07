@@ -544,13 +544,15 @@ it.each(["cc", "codex", "agy"] as const)("passes the generated %s arguments to N
   });
   repo.write(
     `node_modules/${PACKAGE}/hook.cjs`,
-    "exports.runHook = (...args) => console.log(JSON.stringify(args));\n",
+    // Antigravity's pre-tool supervisor forwards only a decision, so the arguments ride in one.
+    "exports.runHook = (...args) => console.log(JSON.stringify(args[0] === 'agy' ? { decision: 'allow', reason: JSON.stringify(args) } : args));\n",
   );
   const config = agentHooks(agent).pre[0]?.hooks[0];
   if (!config) throw new Error("missing generated command");
   for (const { launcher, result } of runGeneratedHook(agent, config)) {
     expect(result.status, `${launcher}: ${result.stderr}`).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual([agent, "pre-bash"]);
+    const output = JSON.parse(result.stdout);
+    expect(agent === "agy" ? JSON.parse(output.reason) : output).toEqual([agent, "pre-bash"]);
   }
 });
 

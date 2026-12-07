@@ -24,27 +24,37 @@ const LAUNCHER = [
 
 /** Hook timeout Antigravity gets for pre-tool events, in seconds. */
 const AGY_PRE_TIMEOUT_S = 10;
-/** Launcher watchdog for Antigravity pre-tool events: answers before the hook timeout fires. */
-const AGY_WATCHDOG_MS = 9_000;
+/** The supervisor answers for a hook that has not decided by then; Antigravity waits 10 s. */
+const AGY_DEADLINE_MS = 8_500;
+/** Larger hook output is not a decision. */
+const AGY_MAX_OUTPUT = 1024 * 1024;
 
 const AGY_DENY_REASON =
   "od-harness hook could not start Node.js. The tool call is blocked until Node.js is on PATH.";
 
 // Antigravity 1.5.25 lets a workspace PreToolUse hook through when it exits non-zero, times out or
-// prints no decision. Only an explicit `{"decision":"deny"}` on stdout with exit 0 blocks. The
-// launcher therefore answers every pre-tool failure with that decision, at most once: a load
-// failure, an exit without a decision (including `process.exit` with any code), and a stall, which
-// a watchdog answers before Antigravity's own timeout.
-const AGY_LAUNCHER = [
-  ...PRELUDE,
-  "let sent=false;const raw=process.stdout.write.bind(process.stdout)",
-  "process.stdout.write=(c,...r)=>{if(sent){const cb=r.find(f=>typeof f==='function');if(cb)cb();return true}if(String(c).length>0)sent=true;return raw(c,...r)}",
-  "const deny=r=>{process.exitCode=0;if(!sent)output({decision:'deny',reason:r})}",
-  "if(pre)process.on('exit',()=>{process.exitCode=0;if(sent)return;sent=true;try{fs.writeSync(1,JSON.stringify({decision:'deny',reason:'od-harness hook exited without a decision. The tool call is blocked.'})+'\\n')}catch{}})",
-  `if(pre)setTimeout(()=>{if(sent)return;sent=true;process.stdout.once('error',()=>process.exit(0));raw(JSON.stringify({decision:'deny',reason:'od-harness hook did not decide within ${AGY_WATCHDOG_MS / 1000} seconds. The tool call is blocked.'})+'\\n',()=>process.exit(0))},${AGY_WATCHDOG_MS}).unref()`,
-  "function fail(err){const msg='od-harness hook could not load ('+(err.code||err.name||'error')+'). Run npm ci or pnpm install --frozen-lockfile.';process.stderr.write(msg+'\\n');if(pre||!route)return deny(msg+' The tool call is blocked.');process.exitCode=0}",
-  ...RUN,
+// prints no decision. Only one `{"decision":"deny"}` object on stdout with exit 0 blocks. A
+// supervisor therefore owns the agent's stdout for pre-tool events: it runs the unchanged launcher
+// in a child process, collects its output, forwards one valid allow or deny decision and answers
+// with deny for anything else (no output, partial or several objects, a load error, a stall). Its
+// own event loop only does I/O, so its deadline fires even when the hook blocks. The text must stay
+// free of `$`, backquotes, double quotes, `%` and `!` for `sh -c` and `cmd /c`.
+const AGY_SUPERVISOR = [
+  "const cp=require('node:child_process'),[a,e]=process.argv.slice(1),code=process.execArgv[process.execArgv.indexOf('-e')+1]",
+  "const deny=r=>JSON.stringify({decision:'deny',reason:r+' The tool call is blocked.'})+'\\n'",
+  "let done=false,size=0,child;const out=[]",
+  "const finish=s=>{if(done)return;done=true;clearTimeout(timer);if(child)child.kill('SIGKILL');process.stdout.once('error',()=>process.exit(0));process.stdout.write(s,()=>process.exit(0))}",
+  `const timer=setTimeout(()=>finish(deny('od-harness hook did not decide within ${AGY_DEADLINE_MS / 1000} seconds.')),${AGY_DEADLINE_MS})`,
+  "const parse=()=>{try{const o=JSON.parse(Buffer.concat(out).toString('utf8'));if(o&&typeof o==='object'&&(o.decision==='allow'||o.decision==='deny'))return JSON.stringify(o)+'\\n'}catch{}}",
+  "const settle=c=>finish(parse()||deny(c===2?'od-harness hook could not load. Run npm ci or pnpm install --frozen-lockfile.':'od-harness hook returned no decision.'))",
+  "child=cp.spawn(process.execPath,['-e',code,a,e],{stdio:['pipe','pipe','inherit'],env:Object.assign({},process.env,{OD_HARNESS_HOOK_CHILD:'1'}),windowsHide:true})",
+  "child.on('error',()=>finish(deny('od-harness hook could not start.')))",
+  "child.stdin.on('error',()=>{});process.stdin.on('error',()=>{});process.stdin.pipe(child.stdin)",
+  `child.stdout.on('data',d=>{size+=d.length;if(size>${AGY_MAX_OUTPUT})return finish(deny('od-harness hook printed more than 1 MiB.'));out.push(d);const s=parse();if(s)finish(s)})`,
+  "child.on('exit',c=>setTimeout(()=>settle(c),200));child.on('close',settle)",
 ].join(";");
+
+const AGY_PRE_LAUNCHER = `if(process.env.OD_HARNESS_HOOK_CHILD==='1'){${LAUNCHER}}else{${AGY_SUPERVISOR}}`;
 
 interface ExecHookCommand {
   readonly type: "command";
@@ -61,12 +71,11 @@ interface ShellHookCommand {
 }
 
 function agyCommand(event: HookEventKind): string {
-  const launch = `node -e "${AGY_LAUNCHER}" agy ${event}`;
-  if (event !== "pre-bash" && event !== "pre-edit") return launch;
-  // Antigravity runs hooks with `sh -c` on Unix. When Node.js itself cannot start, the shell answers
-  // with an explicit deny. On Windows (`cmd /c`) `printf` is missing, so this case still fails open.
+  if (event !== "pre-bash" && event !== "pre-edit") return `node -e "${LAUNCHER}" agy ${event}`;
+  // When Node.js is not found, `sh -c` (exit 127) prints the decision with printf; `cmd /c` has
+  // neither `[` nor printf and prints it with echo.
   const deny = JSON.stringify({ decision: "deny", reason: AGY_DENY_REASON });
-  return `${launch} || printf '%s\\n' '${deny}'`;
+  return `node -e "${AGY_PRE_LAUNCHER}" agy ${event} || [ $? -ne 127 ] || printf '%s\\n' '${deny}' || echo ${deny}`;
 }
 
 export function hookCommand(agent: "cc", event: HookEventKind): ExecHookCommand;
