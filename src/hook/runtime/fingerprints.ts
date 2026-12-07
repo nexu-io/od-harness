@@ -18,10 +18,11 @@ export interface FileStamp {
   readonly hash: string;
 }
 
-export function stamp(io: HookIO, file: string, stat?: Stats): FileStamp | null {
+/** `lstat` is the caller's `lstatSync(file)` result when it already has one (never `statSync`). */
+export function stamp(io: HookIO, file: string, lstat?: Stats): FileStamp | null {
   io.remaining();
   try {
-    stat ??= lstatSync(file);
+    const stat = lstat ?? lstatSync(file);
     const hash = createHash("sha256").update(String(stat.mode)).update("\0");
     if (stat.isSymbolicLink()) hash.update(readlinkSync(file));
     if (stat.isFile()) {
