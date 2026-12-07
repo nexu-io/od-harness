@@ -44,9 +44,9 @@ const AGY_WORKER = "od-harness-hook-worker";
 // deadline fires even when the hook blocks. The worker gets its own process group and pipes; when
 // it exits, the group is killed, and a process left behind elsewhere cannot keep the agent's stdout
 // or stderr open. The supervisor exits 0 only after its answer is written; any other exit means
-// nothing was written and the shell prints the deny. SIGTERM, SIGINT and SIGHUP end it with exit 0,
-// after a deny if it had not answered yet. Only a SIGKILL between its answer and its exit leaves a
-// second decision to the shell. The text must stay free of `$`, backquotes, double quotes, `%` and
+// nothing was written and the shell prints the deny. SIGTERM, SIGINT and SIGHUP make it answer
+// with a deny if it had not answered yet, and otherwise let the answer finish writing. Only a
+// forced termination during its answer can leave a partial or second decision. The text must stay free of `$`, backquotes, double quotes, `%` and
 // `!` for `sh -c` and `cmd /c`.
 const AGY_SUPERVISOR = [
   "const cp=require('node:child_process'),[a,e]=process.argv.slice(1),code=process.execArgv[process.execArgv.indexOf('-e')+1],win=process.platform==='win32'",
@@ -54,7 +54,7 @@ const AGY_SUPERVISOR = [
   "let done=false,reaped=false,size=0,ended=false,status,child;const out=[]",
   "const reap=()=>{if(reaped)return;reaped=true;try{if(win)child.kill('SIGKILL');else process.kill(-child.pid,'SIGKILL')}catch{}}",
   "const finish=s=>{if(done)return;done=true;clearTimeout(timer);if(child)reap();process.stdout.once('error',()=>process.exit(0));process.stdout.write(s,()=>process.exit(0))}",
-  "const stop=r=>()=>done?process.exit(0):finish(deny(r));process.on('uncaughtException',stop('od-harness hook supervisor failed.'));for(const g of ['SIGTERM','SIGINT','SIGHUP'])process.on(g,stop('od-harness hook was stopped.'))",
+  "const stop=r=>()=>{if(done===false)finish(deny(r))};process.on('uncaughtException',stop('od-harness hook supervisor failed.'));for(const g of ['SIGTERM','SIGINT','SIGHUP'])process.on(g,stop('od-harness hook was stopped.'))",
   `const timer=setTimeout(()=>finish(deny('od-harness hook did not decide within ${AGY_DEADLINE_MS / 1000} seconds.')),${AGY_DEADLINE_MS})`,
   "const parse=()=>{try{const o=JSON.parse(Buffer.concat(out).toString('utf8'));if(o&&typeof o==='object'&&(o.decision==='allow'||o.decision==='deny'))return JSON.stringify(o)+'\\n'}catch{}}",
   "const settle=()=>{if(ended===false||status===undefined)return;finish(parse()||deny(status===2?'od-harness hook could not load. Run npm ci or pnpm install --frozen-lockfile.':'od-harness hook returned no decision.'))}",

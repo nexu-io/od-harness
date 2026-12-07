@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { childEnv } from "../../src/cli/child-env.ts";
 import { hookCommand } from "../../src/hook/runtime/launcher.ts";
@@ -328,6 +330,40 @@ describe("hook launcher failure contract", () => {
       expect(agyDecision(result.stdout).reason).toContain("od-harness hook was stopped.");
     },
   );
+
+  it("lets an answer finish writing when the supervisor is asked to stop", () => {
+    // Runs the supervisor's own handlers against a stdout whose write has not completed yet.
+    const command = hookCommand("agy", "pre-edit").command;
+    const handlers = command.slice(
+      command.indexOf("const finish="),
+      command.indexOf("const timer="),
+    );
+    const proc = Object.assign(new EventEmitter(), {
+      exits: [] as number[],
+      exit(code: number) {
+        proc.exits.push(code);
+      },
+      stdout: Object.assign(new EventEmitter(), {
+        written: [] as string[],
+        flush: undefined as (() => void) | undefined,
+        write(value: string, callback: () => void) {
+          proc.stdout.written.push(value);
+          proc.stdout.flush = callback;
+          return false;
+        },
+      }),
+    });
+    runInNewContext(`let done=false,reaped=false,child,timer;${handlers}finish("answer");`, {
+      process: proc,
+      clearTimeout: () => {},
+      JSON,
+    });
+    for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) proc.emit(signal);
+    expect(proc.exits).toEqual([]);
+    expect(proc.stdout.written).toEqual(["answer"]);
+    proc.stdout.flush?.();
+    expect(proc.exits).toEqual([0]);
+  });
 
   it("runs a nested Antigravity hook as a supervisor of its own", () => {
     const inner = mkdtempSync(path.join(tmpdir(), "od-harness-launcher-inner-"));
