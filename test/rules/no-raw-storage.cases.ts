@@ -75,7 +75,7 @@ export const cases: RuleCases = {
         [
           "localStorage",
           M,
-          { name: "localStorage", wrapper: "the wrapper in studio/src/utils/safeStorage.ts" },
+          { name: "localStorage", wrapper: "the wrapper in `studio/src/utils/safeStorage.ts`" },
         ],
       ],
       { options: [{ wrapper: "studio/src/utils/safeStorage.ts" }] },

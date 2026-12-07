@@ -22,11 +22,11 @@ Raw storage access bypasses the storage wrapper: no key prefixing per product, n
 
 ## How to fix
 
-Read and write through the repository's storage wrapper (in opengame/openmotion: `studio/src/utils/safeStorage.ts`). Set the `wrapper` option so the message names it.
+Read and write through the repository's storage wrapper (`studio/src/utils/safeStorage.ts` in opengame and openmotion). Inside the shell, use the shell SDK storage capability. Set the `wrapper` option so the diagnostic names the wrapper file.
 
 ## Exemptions
 
-The wrapper itself is exempted with an `overrides` entry in the lint config:
+Use an owner-reviewed `overrides` entry in the lint config for the wrapper:
 
 ```json
 { "files": ["studio/src/utils/safeStorage.ts"], "rules": { "od/no-raw-storage": "off" } }

@@ -233,6 +233,80 @@ it("uses the workflow's default gate annotations in CI and keeps JSON free of an
   );
 });
 
+it("compacts repeated lint text by rule and message and keeps every structured diagnostic", () => {
+  const plugin = new URL("../../src/plugin/index.ts", import.meta.url);
+  repo.write(
+    "fixture-plugin.mjs",
+    `import plugin from ${JSON.stringify(plugin.href)};
+export default { rules: {
+  "no-raw-storage": plugin.rules["no-raw-storage"],
+  "other-storage": plugin.rules["no-raw-storage"],
+} };`,
+  );
+  repo.write(
+    ".oxlintrc.json",
+    JSON.stringify({
+      plugins: [],
+      categories: { correctness: "off" },
+      jsPlugins: [{ name: "od", specifier: "./fixture-plugin.mjs" }],
+      rules: { "od/no-raw-storage": "error" },
+      overrides: [
+        {
+          files: ["other.ts"],
+          rules: { "od/no-raw-storage": "off", "od/other-storage": "error" },
+        },
+      ],
+    }),
+  );
+  repo.commit();
+  repo.write(
+    "repeat.ts",
+    [
+      ...Array.from(
+        { length: 20 },
+        (_, i) => `export const v${i} = localStorage.getItem("k${i}");`,
+      ),
+      'export const s = sessionStorage.getItem("s");',
+    ].join("\n"),
+  );
+  repo.write("other.ts", 'export const v = localStorage.getItem("k");\n');
+  const args = ["verify", "--quick"];
+  const text = run(args);
+  expect(text.status, text.stderr).toBe(1);
+  expect(Buffer.byteLength(text.stdout + text.stderr)).toBeLessThanOrEqual(4096);
+  expect(text.stderr).toContain('"repeat.ts":1:19 [od/no-raw-storage] Violation: localStorage');
+  expect(text.stderr).toContain('"repeat.ts":21:18 [od/no-raw-storage] Violation: sessionStorage');
+  expect(text.stderr).toContain('"other.ts":1:18 [od/other-storage] Violation: localStorage');
+  expect(text.stderr.match(/Fix: Use the repository's storage wrapper/g)).toHaveLength(3);
+  expect(text.stderr.match(/^  "repeat\.ts":\d+:\d+$/gm)).toHaveLength(9);
+  expect(text.stderr).toContain("10 more locations.");
+
+  const json = run([...args, "--format", "json"], true);
+  expect(json.status).toBe(1);
+  expect(json.stderr).toBe("");
+  const report = JSON.parse(json.stdout) as VerifyReport;
+  expect(report.diagnostics).toHaveLength(22);
+  expect(report.diagnostics).toEqual(report.checks.flatMap((check) => check.diagnostics));
+  for (const item of report.diagnostics) {
+    expect(item).toMatchObject({
+      message: expect.stringContaining("access bypasses the storage wrapper"),
+      fix: expect.stringContaining("the shell SDK storage capability"),
+      exemption: expect.stringContaining("owner-reviewed"),
+      docs: expect.stringContaining("docs/rules/no-raw-storage.md"),
+    });
+  }
+
+  const github = run([...args, "--format", "github"]);
+  expect(github.status).toBe(1);
+  expect(annotations(github.stderr)).toHaveLength(22);
+  expect(github.stderr.match(/Fix: Use the repository's storage wrapper/g)).toHaveLength(22);
+  expect(github.stderr).toContain("::error file=repeat.ts,line=20::Violation: localStorage");
+  expect(github.stderr).not.toContain("more locations");
+  const textActions = run(args, true);
+  expect(textActions.status).toBe(1);
+  expect(annotations(textActions.stderr).toSorted()).toEqual(annotations(github.stderr).toSorted());
+});
+
 it("keeps HEAD in CI ratchet guidance for working-tree changes", () => {
   config({ lint: false, size: false });
   repo.write("src/lint.ts", 'console.log("example");\n');

@@ -181,6 +181,8 @@ Paths are normalized (POSIX `/` and Windows `\` separators, `.` and `..` resolut
 - `AGENTS.md` (for edit tools, gated **only** when the edit touches `<!-- od-harness:begin … -->` / `<!-- od-harness:end -->` or overwrites the whole file; shell writes to `AGENTS.md` are always denied)
 - Repository additions in `hooks.gateFiles`
 
+Edits and shell writes with a resolved protected path report a next step for that file. Split files that exceed the base commit's size budget and stage source renames with `git mv`. Fix lint violations and use `od-harness baseline move <from> <to>` to carry existing suppressions across a rename. Run `od-harness init` to regenerate managed hook configuration and skill copies, or `od-harness agents sync` to refresh the managed `AGENTS.md` block. Use an edit tool for changes to gate settings and request code owner review in the PR. For repository-specific `hooks.denyFiles` entries, ask the repository owner to make the change and explain it in the PR.
+
 ### Explicit allowlist
 
 - `oxlint --prune-suppressions` (unless combined with `--suppress*`)

@@ -2,7 +2,7 @@
 // Ported from the linter evaluation prototype, plus: shadowed locals and type-only mentions are
 // not reported; `window["localStorage"]` and destructuring from a global object are.
 import type { TSESTree } from "@typescript-eslint/types";
-import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
+import { docsUrl, message } from "../meta.ts";
 import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
 import { isGlobalName, isGlobalObject, isInTypePosition, staticString } from "../utils/ast.ts";
@@ -57,17 +57,17 @@ export const noRawStorage: RuleModule = {
     ],
     messages: {
       rawStorage: message(RULE, {
-        violation:
-          "direct use of {{name}} bypasses the storage wrapper (no key prefixing, no quota or privacy-mode handling).",
-        fix: "read and write through {{wrapper}}; once products run in the shell, use the shell SDK storage capability, which prefixes keys per product.",
-        exemption: CONFIG_EXEMPTION,
+        violation: "{{name}} access bypasses the storage wrapper.",
+        fix: "Use {{wrapper}} for reads and writes, or the shell SDK storage capability inside the shell.",
+        exemption:
+          "Use an owner-reviewed `overrides` entry for the wrapper. Existing suppressions may only shrink.",
       }),
     },
   },
   create(context: RuleContext): RuleListener {
     const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
     const wrapper = options.wrapper
-      ? `the wrapper in ${options.wrapper}`
+      ? `the wrapper in \`${options.wrapper}\``
       : "the repository's storage wrapper";
 
     function report(node: Node, name: string): void {
