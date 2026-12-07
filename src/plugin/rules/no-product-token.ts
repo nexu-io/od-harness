@@ -1,13 +1,11 @@
 import type { TSESTree } from "@typescript-eslint/types";
-import { docsUrl, message } from "../meta.ts";
+import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
 import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
 
 const RULE = "no-product-token";
 const DEFAULT_PRODUCTS = ["opengame", "openmotion"];
-const TEST_OR_FIXTURE =
-  /(?:^|[/\\])(?:__tests__|__fixtures__|fixtures|e2e)[/\\]|\.(?:test|spec)\.[^/\\]*$/u;
-const SEPARATORS = /[_./:\s-]+/u;
+const SEPARATORS = /[^\p{L}\p{N}]+/u;
 const ACRONYM_BOUNDARY = /(\p{Lu})(\p{Lu}\p{Ll})/gu;
 const CAMEL_BOUNDARY = /([\p{Ll}\p{Nd}])(\p{Lu})/gu;
 
@@ -32,35 +30,45 @@ export const noProductToken: RuleModule = {
       productToken: message(RULE, {
         violation: 'platform code names the product token "{{product}}".',
         fix: "put product-specific data in the product manifest (open-design.json) or registry, or expose the difference as a capability. Have the product supply it so platform code works for any product.",
-        exemption:
-          "use an owner-reviewed `overrides` entry in the lint config for files that legitimately name products, or `allow` for exact strings in approved compatibility data. Existing debt stays in oxlint-suppressions.json and may only shrink.",
+        exemption: `${CONFIG_EXEMPTION} For approved compatibility data, use \`allow\` for exact strings.`,
       }),
     },
   },
   create(context: RuleContext): RuleListener {
-    if (TEST_OR_FIXTURE.test(context.filename)) return {};
-
     const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
-    const products = (options.products ?? DEFAULT_PRODUCTS)
-      .map((id) => id.toLowerCase())
-      .filter(Boolean);
-    const productTokens = new Set(products);
+    const products = new Set((options.products ?? DEFAULT_PRODUCTS).map((id) => id.toLowerCase()));
+    products.delete("");
+    if (products.size === 0) return {};
+
+    let maxProductLength = 0;
+    for (const product of products) maxProductLength = Math.max(maxProductLength, product.length);
     const allow = new Set(options.allow);
     const reported = new Set<number>();
 
-    function check(node: Node, value: string): void {
-      const lower = value.toLowerCase();
-      if (!products.some((product) => lower.includes(product))) return;
-
-      const product = value
+    function findProduct(value: string): string | undefined {
+      const tokens = value
         .replace(ACRONYM_BOUNDARY, "$1 $2")
         .replace(CAMEL_BOUNDARY, "$1 $2")
-        .toLowerCase()
         .split(SEPARATORS)
-        .find((token) => productTokens.has(token));
+        .filter(Boolean);
+      for (const start of tokens.keys()) {
+        let joined = "";
+        for (let end = start; end < tokens.length; end++) {
+          joined += tokens[end] ?? "";
+          const product = joined.toLowerCase();
+          if (products.has(product)) return product;
+          if (product.length >= maxProductLength) break;
+        }
+      }
+      return undefined;
+    }
+
+    function check(node: Node, value: string): void {
       // Shorthand keys and values can share a source position.
       const start = node.range[0];
-      if (product === undefined || reported.has(start)) return;
+      if (reported.has(start)) return;
+      const product = findProduct(value);
+      if (product === undefined) return;
       reported.add(start);
       context.report({ node, messageId: "productToken", data: { product } });
     }

@@ -3,5 +3,20 @@
     "od/no-product-literal": "error",
     "od/no-product-token": "error",
     "od/no-shell-imports-product": "error"
-  }
+  },
+  "overrides": [
+    {
+      "files": [
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/*.fixture.*",
+        "**/__tests__/**",
+        "**/__fixtures__/**",
+        "**/__mocks__/**",
+        "**/fixtures/**",
+        "**/e2e/**"
+      ],
+      "rules": { "od/no-product-token": "off" }
+    }
+  ]
 }

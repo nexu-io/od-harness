@@ -6,12 +6,19 @@ The `platform-boundary` preset enables this rule as an error.
 
 The rule reports configured product names in string literals, static template segments,
 identifiers (including member names and object keys), JSX attribute names, quoted JSX attribute
-values and JSX text. It splits values on `_`, `-`, `.`, `/`, `:`, whitespace and camelCase or
-PascalCase boundaries, then compares whole tokens case-insensitively. Each node produces at most
-one report. An object shorthand property reports once, and each static template segment is checked
-separately. Comments and regular expression literals are outside the rule's scope.
-JSX text and quoted attribute values use the source spelling, including entity references as
-written.
+values and JSX text. It splits values on runs of characters that are neither Unicode letters nor
+Unicode numbers, and at camelCase, PascalCase and acronym boundaries. It compares contiguous
+sequences of whole tokens after joining them and converting them to lowercase. For example,
+`OpenMotion`, `OPENMotion` and `open-motion` all match `openmotion`.
+
+Digits stay with adjacent letters unless a case boundary or separator splits the token.
+`openmotion2` and `v2openmotion` are single tokens, while `v2Openmotion`, `V2OPENMOTION`
+and `openmotionV2` all contain the token `openmotion` after lowercasing.
+
+Each node produces at most one report. An object shorthand property reports once, and each
+static template segment is checked separately. Comments, regular expression literals and JSX
+tag names are outside the rule's scope. JSX text and quoted attribute values use the source
+spelling, so `openmotion&#95;route` matches `openmotion` at the `&` separator.
 
 The default configuration reports all three product references here.
 
@@ -48,15 +55,17 @@ const view = <Banner mode={manifest.banner.mode} />;
 
 ## Exemptions
 
-The rule skips `*.test.*` and `*.spec.*` files and files under `__tests__/`, `__fixtures__/`,
-`fixtures/` or `e2e/`, including with Windows path separators. For reviewed files that
-legitimately name products, scope an `overrides` entry to those files. For approved migration or
-compatibility data, prefer an exact `allow` entry in a file-specific override.
+The preset turns this rule off for `*.test.*`, `*.spec.*` and `*.fixture.*` files and for files
+under `__tests__/`, `__fixtures__/`, `__mocks__/`, `fixtures/` or `e2e/` at any depth relative
+to the repository's root lint config. The root config can re-enable the rule for these paths
+through `overrides`. Inline disable comments are rejected. Scope owner-reviewed exemptions to
+the files that legitimately name products. For approved migration or compatibility data, use an
+exact `allow` entry in a file-specific override.
 
-When upgrading to a version that enables the rule, run `oxlint --suppress-all` on an otherwise
-clean branch and commit the existing hits to `oxlint-suppressions.json` with the upgrade. If the
-repository has no baseline, fix the hits. See [Versioning](../../README.md#versioning) for the
-upgrade and ratchet policy.
+When upgrading a repository without `oxlint-suppressions.json`, fix the hits or add owner-reviewed
+config exemptions as part of the upgrade. Repositories with an existing baseline can run
+`oxlint --suppress-all` on an otherwise clean branch and commit the updated baseline with the
+upgrade. See [Versioning](../../README.md#versioning) for the upgrade and ratchet policy.
 
 ## Options
 

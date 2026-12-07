@@ -12,7 +12,12 @@ export const cases: RuleCases = {
     "const value = /openmotion/; // opengame",
     "const value = `open${kind}motion`;",
     "const value = <Panel data-source='active'>Ready</Panel>;",
-    "const view = <Panel data-source='openmotion&#95;route'>openmotion&#32;ready</Panel>;",
+    "const view = <><OpenMotionWidget /><openmotion-element /></>;",
+    "const a = v2openmotion; const b = openmotion2; const c = 'πopenmotion / ²openmotion';",
+    {
+      code: "const a = promotion; const b = emotion; const c = gameplay;",
+      options: shortNames,
+    },
     { code: named, options: shortNames },
     { code: named, options: [{ products: [] }] },
     {
@@ -23,19 +28,43 @@ export const cases: RuleCases = {
       code: "const view = <Panel data-source='openmotion:&amp;' />;",
       options: [{ allow: ["openmotion:&amp;"] }],
     },
-    ...[
-      "case.test.ts",
-      "src/case.spec.tsx",
-      "src/__tests__/helpers.ts",
-      "src/__fixtures__/helpers.ts",
-      "fixtures/helpers.ts",
-      "apps/shell/e2e/helpers.ts",
-      "src\\__tests__\\helpers.ts",
-    ].map((filename) => ({ code: named, filename })),
   ],
   invalid: [
     invalid("const banner = 'openmotion_bf_banner';", [["'openmotion_bf_banner'", M, motion]]),
     invalid("const host = window.__OPENMOTION_HOST__;", [["__OPENMOTION_HOST__", M, motion]]),
+    invalid(
+      "const a = OpenMotion; const b = openMotion; const c = OPENMotion; const d = OpenGame; const e = OPENMOTION_HOST;",
+      [
+        ["OpenMotion", M, motion],
+        ["openMotion", M, motion],
+        ["OPENMotion", M, motion],
+        ["OpenGame", M, game],
+        ["OPENMOTION_HOST", M, motion],
+      ],
+    ),
+    invalid(
+      "const a = getOpenGameUrl; const b = 'OpenMotion'; const c = 'prefix:op-en.mo-tion/suffix';",
+      [
+        ["getOpenGameUrl", M, game],
+        ["'OpenMotion'", M, motion],
+        ["'prefix:op-en.mo-tion/suffix'", M, motion],
+      ],
+    ),
+    invalid("const a = v2Openmotion; const b = V2OPENMOTION; const c = openmotionV2;", [
+      ["v2Openmotion", M, motion],
+      ["V2OPENMOTION", M, motion],
+      ["openmotionV2", M, motion],
+    ]),
+    ...[
+      "/openmotion?tab=1",
+      "?product=openmotion&tab=1",
+      "/openmotion#top",
+      "@openmotion/sdk",
+      "Use (openmotion), please!",
+      "[openmotion]+{sdk};",
+      "C:\\\\openmotion\\\\app",
+      "«openmotion»",
+    ].map((value) => invalid(`const value = '${value}';`, [[`'${value}'`, M, motion]])),
     invalid("const route = 'product:opengame/path'; const tag = 'legacy.OPENGAME-tag';", [
       ["'product:opengame/path'", M, game],
       ["'legacy.OPENGAME-tag'", M, game],
@@ -71,6 +100,13 @@ export const cases: RuleCases = {
       ],
     ),
     invalid(
+      "const view = <Panel data-source='openmotion&#95;route'>openmotion&#32;ready!</Panel>;",
+      [
+        ["'openmotion&#95;route'", M, motion],
+        ["openmotion&#32;ready!", M, motion],
+      ],
+    ),
+    invalid(
       "const openmotion = 'Openmotion'; const view = <Panel>openmotion</Panel>;",
       [
         ["openmotion", M, motion],
@@ -79,6 +115,5 @@ export const cases: RuleCases = {
       ],
       { options: [{ allow: ["openmotion"] }] },
     ),
-    invalid(named, [["'openmotion'", M, motion]], { filename: "src/fixtures-tools/tester.ts" }),
   ],
 };
