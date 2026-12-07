@@ -37,6 +37,8 @@ const reviewerKeys = [
   "CLAUDE_CONFIG_DIR",
   "ANTHROPIC_BASE_URL",
   "ANTHROPIC_CUSTOM_HEADERS",
+  // Maps the reviewer's `--model sonnet` alias on gateways and cloud providers.
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
   // Network routing, CA trust and client TLS identity:
   // https://code.claude.com/docs/en/network-config
   "HTTP_PROXY",
@@ -67,6 +69,7 @@ const reviewerProviders = {
   ],
   CLAUDE_CODE_USE_MANTLE: [
     "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+    "CLAUDE_CODE_SKIP_MANTLE_AUTH",
     "AWS_REGION",
     "AWS_PROFILE",
     "AWS_BEARER_TOKEN_BEDROCK",
@@ -107,7 +110,7 @@ export function reviewerEnv(): NodeJS.ProcessEnv {
   }
   for (const [selector, providerKeys] of Object.entries(reviewerProviders)) {
     keys.push(selector);
-    if (/^(?:1|true)$/i.test(process.env[selector] ?? "")) keys.push(...providerKeys);
+    if (/^(?:1|true|yes|on)$/i.test(process.env[selector] ?? "")) keys.push(...providerKeys);
   }
   // Node automatically copies the parent's coverage directory unless this is an own property.
   const env: NodeJS.ProcessEnv = { NODE_V8_COVERAGE: undefined };

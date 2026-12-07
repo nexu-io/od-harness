@@ -37,6 +37,22 @@ function* sections(lines: string[], starts: (line: string) => boolean): Generato
   if (start >= 0) yield lines.slice(start);
 }
 
+/** `.then(onFulfilled, onRejected)`: a comma at the call's top level, scanned linearly. */
+export function thenWithRejectionHandler(line: string): boolean {
+  const open = /\.then\s*\(/g;
+  for (let match = open.exec(line); match; match = open.exec(line)) {
+    let depth = 1;
+    const end = Math.min(line.length, open.lastIndex + 400);
+    for (let i = open.lastIndex; i < end && depth > 0; i++) {
+      const char = line[i];
+      if (char === "(" || char === "[" || char === "{") depth++;
+      else if (char === ")" || char === "]" || char === "}") depth--;
+      else if (char === "," && depth === 1) return true;
+    }
+  }
+  return false;
+}
+
 function riskyPatch(file: string, diff: string): boolean {
   const gate = gateConfig.test(file);
   const reviewAllEdits = testPath.test(file) || jvmTest.test(file) || dedicatedGate.test(file);
@@ -50,7 +66,7 @@ function riskyPatch(file: string, diff: string): boolean {
           (reviewAllEdits ||
             catchContext ||
             riskLine.test(line) ||
-            /\.then\s*\([^,)]*,/.test(line) ||
+            thenWithRejectionHandler(line) ||
             (throwsContract && /\breturn\b|\b(?:console|logger)\.(?:error|warn)\b/.test(line)) ||
             (gate && /\b(?:branches|functions|lines|statements)\b.*\d/i.test(line))),
       )

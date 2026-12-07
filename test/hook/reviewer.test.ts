@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { thenWithRejectionHandler } from "../../src/hook/runtime/review-diff.ts";
 import { runReviewer } from "../../src/hook/runtime/reviewer.ts";
 import { createRepo, type TempRepo } from "../cli/repo.ts";
 
@@ -120,4 +121,14 @@ it.each([
   const patch = { path: file, view: "worktree" as const, diff: "@@ -1 +1 @@\n-old\n+new" };
   stub("", JSON.stringify([{ path: file, line: 1, reason }]));
   await expect(runReviewer(scratch, [patch], 5000)).rejects.toThrow("invalid verdict");
+});
+
+it("detects .then rejection handlers by top-level comma in linear time", () => {
+  expect(thenWithRejectionHandler("load().then((v) => v, () => null);")).toBe(true);
+  expect(thenWithRejectionHandler("load().then(ok, fallback);")).toBe(true);
+  expect(thenWithRejectionHandler("load().then(({ a, b }) => a);")).toBe(false);
+  expect(thenWithRejectionHandler("load().then(ok);")).toBe(false);
+  const started = performance.now();
+  expect(thenWithRejectionHandler(".then(".repeat(30_000))).toBe(false);
+  expect(performance.now() - started).toBeLessThan(500);
 });
