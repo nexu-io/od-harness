@@ -186,6 +186,18 @@ describe("hook launcher failure contract", () => {
       'export async function runHook() { process.stdout.write(\'{"decision":"allow"}\' + " ".repeat(1024 * 1024) + "\\n"); }\n',
     ],
     [
+      "decides and then exits 3",
+      'export async function runHook() { process.stdout.write(\'{"decision":"allow"}\\n\', () => process.exit(3)); }\n',
+    ],
+    [
+      "decides and then throws",
+      "export async function runHook() { process.stdout.write('{\"decision\":\"allow\"}\\n', () => setTimeout(() => { throw new Error('late failure'); })); }\n",
+    ],
+    [
+      "decides and then is killed by a signal",
+      "export async function runHook() { process.stdout.write('{\"decision\":\"allow\"}\\n', () => process.kill(process.pid, 'SIGKILL')); await new Promise(() => {}); }\n",
+    ],
+    [
       "prints a decision that is neither allow nor deny",
       'export async function runHook() { process.stdout.write(\'{"decision":"ask"}\\n\'); }\n',
     ],
