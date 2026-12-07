@@ -28,6 +28,7 @@ export function tokenizeInlineCode(code: string, interpreter: string): InlineTok
   const blockBraces: boolean[] = [];
   let previous = "";
   let previousEnd = 0;
+  let previousWasMember = false;
   let regexpMayStart = true;
   for (let match = matcher.exec(code); match !== null; match = matcher.exec(code)) {
     const [text, quote] = match;
@@ -53,6 +54,7 @@ export function tokenizeInlineCode(code: string, interpreter: string): InlineTok
             tokens.push({ text: REGEXP_TOKEN, start, end });
             previous = REGEXP_TOKEN;
             previousEnd = end;
+            previousWasMember = false;
             regexpMayStart = false;
             continue;
           }
@@ -68,13 +70,14 @@ export function tokenizeInlineCode(code: string, interpreter: string): InlineTok
       ...(quote === undefined ? {} : { literal: text.slice(quote.length, -quote.length) }),
     });
     if (!node || isLineBreak(text)) continue;
-    if (text === "(") controlParens.push(CONTROL_PAREN.test(previous));
+    if (text === "(") controlParens.push(!previousWasMember && CONTROL_PAREN.test(previous));
     if (text === "{") {
       blockBraces.push(BLOCK_PREFIX.test(previous) || (previous === ")" && regexpMayStart));
     }
     if (text === ")") regexpMayStart = controlParens.pop() ?? false;
     else if (text === "}") regexpMayStart = blockBraces.pop() ?? false;
     else regexpMayStart = REGEXP_PREFIX.test(text);
+    previousWasMember = previous === ".";
     previous = text;
     previousEnd = matcher.lastIndex;
   }

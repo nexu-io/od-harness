@@ -8,12 +8,13 @@ import {
 
 const EXEC_CALLS =
   /^(?:system|popen|spawn(?:Sync|l|le|lp|lpe|v|ve|vp|vpe)?|exec(?:Sync|File|FileSync|l|le|lp|lpe|v|ve|vp|vpe)?|fork|Popen|check_call|check_output|capture2e?|capture3|pipeline(?:_r|_rw|_start|_w)?)$/;
+const RUBY_OPEN3_CALLS = /^(?:capture|popen)(?:2e?|3)$/;
 const EXEC_MODULE_CALLS = new Map([
   ["subprocess", /^(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput)$/],
   ["commands", /^get(?:output|statusoutput)$/],
   ["Deno", /^(?:run|Command)$/],
   ["IO", /^popen[234]$/],
-  ["Open3", /^popen(?:2e?|3)$/],
+  ["Open3", RUBY_OPEN3_CALLS],
 ]);
 const OS_EXEC = /^(?:spawn|exec)([lv])(?:e|p|pe)?$/;
 const BARE_EXEC = /^(?:system|spawn|exec)$/;
@@ -57,13 +58,6 @@ function commandArgument(
 ): InlineCommand | null {
   const operand = args[0];
   if (!operand?.length) return null;
-  if (interpreter === "ruby" && BARE_EXEC.test(name) && operand[0]?.text === "[") {
-    const pair = inlineGroup(operand, 0);
-    const program = pair?.args[0];
-    if (program && pair?.args.length === 2 && pair.end === operand.length - 1) {
-      return positionalCommand([program, ...args.slice(1)], code);
-    }
-  }
   const python = interpreter.startsWith("python");
   const program = staticString(operand);
   const list = argv(operand, python);
@@ -221,6 +215,17 @@ function callCommands(
       (arg, index) => index > 0 && (arg[0]?.text === "{" || arg[1]?.text === ":"),
     );
     if (option !== -1) operands = operands.slice(0, option);
+    const first = operands[0];
+    if (
+      first?.[0]?.text === "[" &&
+      (BARE_EXEC.test(name) || (owner === "Open3" && RUBY_OPEN3_CALLS.test(name)))
+    ) {
+      const pair = inlineGroup(first, 0);
+      const program = pair?.args[0];
+      if (program && pair?.args.length === 2 && pair.end === first.length - 1) {
+        return [positionalCommand([program, ...operands.slice(1)], code)];
+      }
+    }
   }
   return [commandArgument(operands, name, code, interpreter)];
 }

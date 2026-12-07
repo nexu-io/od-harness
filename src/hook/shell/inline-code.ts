@@ -233,10 +233,12 @@ export function literalInlineWriteTargets(
     if (!token) continue;
     const { text, literal } = token;
     const indexedMember =
-      !python &&
       tokens[i - 1]?.text === "[" &&
       tokens[i + 1]?.text === "]" &&
-      /^(?:[\w$]+|[)\]])$/.test(tokens[i - 2]?.text ?? "");
+      (python
+        ? tokens[i - 2]?.text === "__dict__" && tokens[i - 3]?.text === "."
+        : /^(?:[\w$]+|[)\]])$/.test(tokens[i - 2]?.text ?? "") ||
+          (tokens[i - 2]?.text === "." && tokens[i - 3]?.text === "?"));
     cwdMayChange ||= CHANGE_DIRECTORY.test(indexedMember ? (literal ?? text) : text);
     if (tokens[i + 1]?.text !== "(") continue;
     if (/^(?:eval|exec)$/.test(text)) return null;
@@ -248,26 +250,32 @@ export function literalInlineWriteTargets(
     if (python && text === "open") {
       const group = inlineGroup(tokens, i + 1);
       if (!group || (tokens[i - 1]?.text === "." && tokens[i - 2]?.text !== "io")) continue;
-      if (group.args.length > 7 || group.args.some((arg) => arg[0]?.text === "opener")) return null;
-      const mode = group.args[1];
-      const writes =
-        mode !== undefined &&
-        !isReadOnlyMode(
-          mode
-            .map((part) => part.text)
-            .join("")
-            .replace(/^mode=/, ""),
-        );
+      const keywordMode = group.args.find((arg) => arg[0]?.text === "mode" && arg[1]?.text === "=");
+      if (
+        group.args.length > 7 ||
+        group.args.some(
+          ([arg]) => arg?.text === "opener" || (keywordMode !== undefined && arg?.text === "*"),
+        )
+      ) {
+        return null;
+      }
+      const mode = keywordMode?.slice(2) ?? group.args[1];
+      const literalMode = literalPath(mode) !== undefined;
+      const writes = mode !== undefined && !isReadOnlyMode(mode.map((part) => part.text).join(""));
       const chained =
         tokens[group.end + 1]?.text === "." &&
         FILE_WRITE_METHOD.test(tokens[group.end + 2]?.text ?? "");
-      const contextMode =
-        mode?.[0]?.text === "mode" && mode[1]?.text === "=" ? mode.slice(2) : mode;
       const contextWrites =
         firstStatement === i - 1 &&
         tokens[firstStatement]?.text === "with" &&
-        group.args.length === 2 &&
-        literalPath(contextMode) !== undefined
+        literalMode &&
+        (group.args.length === 2 ||
+          (keywordMode !== undefined &&
+            group.args
+              .slice(1)
+              .every(
+                ([name, equals]) => IDENTIFIER.test(name?.text ?? "") && equals?.text === "=",
+              )))
           ? pythonContextWrites(tokens, group.end + 2)
           : [];
       if (!writes && !chained && contextWrites.length === 0) continue;
@@ -275,6 +283,7 @@ export function literalInlineWriteTargets(
       if (path === undefined) return null;
       targets.push(path);
       modeled.add(i);
+      if (literalMode && keywordMode?.[0]) modeled.add(tokens.indexOf(keywordMode[0], i + 2));
       if (chained) modeled.add(group.end + 2);
       for (const write of contextWrites) modeled.add(write);
     } else if (python && /^(?:write_text|write_bytes)$/.test(text)) {
