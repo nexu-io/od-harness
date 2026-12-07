@@ -8,6 +8,7 @@ import { noErrorMessageMatch } from "./rules/no-error-message-match.ts";
 import { noLocaleBranch } from "./rules/no-locale-branch.ts";
 import { noProcessEnv } from "./rules/no-process-env.ts";
 import { noProductLiteral } from "./rules/no-product-literal.ts";
+import { noProductToken } from "./rules/no-product-token.ts";
 import { noRawFetch } from "./rules/no-raw-fetch.ts";
 import { noRawStorage } from "./rules/no-raw-storage.ts";
 import { noShellImportsProduct } from "./rules/no-shell-imports-product.ts";
@@ -25,6 +26,7 @@ const plugin: Plugin = {
   rules: {
     // platform-boundary
     "no-product-literal": noProductLiteral,
+    "no-product-token": noProductToken,
     "no-shell-imports-product": noShellImportsProduct,
     // base
     "no-locale-branch": noLocaleBranch,

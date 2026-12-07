@@ -27,6 +27,10 @@ export interface RuleOptions {
     products?: string[];
     accessors?: string[];
   };
+  "no-product-token": {
+    products?: string[];
+    allow?: string[];
+  };
   "no-raw-fetch": {
     client?: string;
   };

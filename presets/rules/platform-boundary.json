@@ -1,6 +1,7 @@
 {
   "rules": {
     "od/no-product-literal": "error",
+    "od/no-product-token": "error",
     "od/no-shell-imports-product": "error"
   }
 }
