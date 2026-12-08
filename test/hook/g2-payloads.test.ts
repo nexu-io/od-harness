@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   createCoreHookRegistry,
   dispatchHook,
+  evaluateEditTool,
   extractApplyPatchTargets,
   normalizeHookPayload,
   type AgentKind,
@@ -467,6 +468,51 @@ describe("G2 raw payloads, Codex documented payloads, and total fixture budget",
       "src/a.ts",
       ".harness/size-baseline.json",
     ]);
+  });
+
+  it("marks Codex patches that add, delete or move a file as whole-file changes", () => {
+    const patch = [
+      "*** Begin Patch",
+      "*** Add File: AGENTS.md",
+      "+# New",
+      "*** Delete File: docs/AGENTS.md",
+      "*** Update File: a/AGENTS.md",
+      "*** Move to: b/AGENTS.md",
+      "@@",
+      "-x",
+      "+y",
+      "*** Update File: src/a.ts",
+      "@@",
+      "-a",
+      "+b",
+      "*** End Patch",
+    ].join("\n");
+    expect(
+      extractApplyPatchTargets(patch).map(({ path, fullOverwrite }) => [path, fullOverwrite]),
+    ).toEqual([
+      ["AGENTS.md", true],
+      ["docs/AGENTS.md", true],
+      ["b/AGENTS.md", true],
+      ["a/AGENTS.md", true],
+      ["src/a.ts", undefined],
+    ]);
+    const created = ["--- /dev/null", "+++ b/AGENTS.md", "@@ -0,0 +1 @@", "+# New"].join("\n");
+    expect(extractApplyPatchTargets(created)).toMatchObject([
+      { path: "AGENTS.md", fullOverwrite: true },
+    ]);
+    const updated = ["--- a/AGENTS.md", "+++ b/AGENTS.md", "@@", "-a", "+b"].join("\n");
+    expect(extractApplyPatchTargets(updated)[0]).not.toHaveProperty("fullOverwrite");
+  });
+
+  it("asks Codex for code owner review when a patch replaces AGENTS.md", () => {
+    const ctx = { agent: "codex", repoRoot: "/repo", cwd: "/repo", platform: "linux" } as const;
+    const replaced = "*** Begin Patch\n*** Add File: AGENTS.md\n+# New\n*** End Patch";
+    const appended = "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n+More notes\n*** End Patch";
+    expect(evaluateEditTool(extractApplyPatchTargets(replaced), ctx)).toMatchObject({
+      ruleId: "edit-gate-file",
+      decision: "allow-with-notice",
+    });
+    expect(evaluateEditTool(extractApplyPatchTargets(appended), ctx).decision).toBe("allow");
   });
 
   const registry = createCoreHookRegistry();

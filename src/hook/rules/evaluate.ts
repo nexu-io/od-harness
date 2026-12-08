@@ -167,7 +167,10 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
 export function extractApplyPatchTargets(patchText: string): EditTarget[] {
   const targets: EditTarget[] = [];
   const lines = patchText.replaceAll("\r\n", "\n").split("\n");
+  // A unified diff that creates or deletes a file replaces its whole content.
+  const unifiedWhole = lines.some((line) => /^(?:\+\+\+|---)\s+\/dev\/null\s*$/.test(line));
   let currentPath: string | null = null;
+  let currentWhole = false;
   let currentSnippet: string[] = [];
 
   const flush = (): void => {
@@ -175,27 +178,37 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
       targets.push({
         path: currentPath,
         contentHint: currentSnippet.join("\n"),
+        ...(currentWhole ? { fullOverwrite: true } : {}),
       });
     }
     currentPath = null;
+    currentWhole = false;
     currentSnippet = [];
   };
 
   for (const line of lines) {
-    const match = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/.exec(line);
-    if (match?.[1]) {
+    const match = /^\*\*\*\s+(Update|Add|Delete)\s+File:\s+(.+)$/.exec(line);
+    if (match?.[2]) {
       flush();
-      currentPath = match[1].trim();
+      currentPath = match[2].trim();
+      // Adding over an existing file or deleting one replaces all of its content.
+      currentWhole = match[1] !== "Update";
       continue;
     }
     const moveMatch = /^\*\*\*\s+Move\s+to:\s+(.+)$/.exec(line);
     if (moveMatch?.[1]) {
-      targets.push({ path: moveMatch[1].trim() });
+      // The source path loses its content and the destination receives all of it.
+      currentWhole = true;
+      targets.push({ path: moveMatch[1].trim(), fullOverwrite: true });
       continue;
     }
     const unifiedMatch = /^(?:\+\+\+|---)\s+[ab]\/(.+)$/.exec(line);
     if (unifiedMatch?.[1] && currentPath === null) {
-      targets.push({ path: unifiedMatch[1].trim(), contentHint: patchText });
+      targets.push({
+        path: unifiedMatch[1].trim(),
+        contentHint: patchText,
+        ...(unifiedWhole ? { fullOverwrite: true } : {}),
+      });
       continue;
     }
     if (currentPath !== null) {

@@ -13,7 +13,8 @@ import path from "node:path";
 import { hookLogMode } from "../../cli/child-env.ts";
 import { RULE_TABLE } from "../rules/data.ts";
 import type { AgentKind, HookOutcome, NormalizedHookInput, PreToolDecision } from "../types.ts";
-import { missing } from "./io.ts";
+import { canonicalPath, missing } from "./io.ts";
+import { canonicalFile, inside } from "./repository.ts";
 import { stateDirectory } from "./state.ts";
 
 export const DECISION_LOG_DAYS = 14;
@@ -92,6 +93,21 @@ function repositoryDigest(root: string): string {
   return sha256(resolved);
 }
 
+/**
+ * The same file gets the same hash from every agent: Claude Code and Antigravity send absolute
+ * paths, Codex patches name them relative to the working directory.
+ */
+function editKey(cwd: string, repoRoot: string | undefined, file: string): string {
+  if (!cwd || !path.isAbsolute(cwd)) return file;
+  try {
+    const resolved = canonicalFile(cwd, file);
+    return (repoRoot === undefined ? null : inside(canonicalPath(repoRoot), resolved)) ?? resolved;
+  } catch {
+    // fail-open: Hash the path as the agent sent it when it cannot be resolved.
+    return file;
+  }
+}
+
 function decisionDetails(outcome: HookOutcome | undefined): {
   decision: PreToolDecision;
   ruleId: string;
@@ -126,7 +142,8 @@ export function recordDecision(
 ): void {
   appendRecord(() => {
     const command = input?.command ?? null;
-    const paths = input?.editTargets.map((target) => target.path) ?? [];
+    const paths =
+      input?.editTargets.map((target) => editKey(input.cwd, repoRoot, target.path)) ?? [];
     const target = command ?? (paths.length > 1 ? JSON.stringify(paths) : paths[0]);
     return {
       agent,
