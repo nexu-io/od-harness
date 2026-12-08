@@ -173,9 +173,30 @@ function unifiedPath(text: string): string | null {
 
 interface UnifiedSection {
   paths: string[];
+  /** Paths from an ambiguous `diff --git` line, used only when no other header names the file. */
+  fallback: string[];
   whole: boolean;
   hunks: boolean;
-  lines: string[];
+}
+
+/** The paths of a `diff --git` line: one path when both sides are equal, else a best split. */
+function gitHeaderPaths(rest: string): { paths: string[]; exact: boolean } {
+  const half = (rest.length - 5) / 2;
+  if (Number.isInteger(half) && half > 0) {
+    const file = rest.slice(2, 2 + half);
+    if (rest === `a/${file} b/${file}`) return { paths: [file], exact: true };
+  }
+  const plain = (rest.length - 1) / 2;
+  if (
+    Number.isInteger(plain) &&
+    plain > 0 &&
+    rest === `${rest.slice(0, plain)} ${rest.slice(0, plain)}`
+  )
+    return { paths: [rest.slice(0, plain)], exact: true };
+  const split = rest.lastIndexOf(" b/");
+  return split > 0
+    ? { paths: [rest.slice(0, split).replace(/^a\//, ""), rest.slice(split + 3)], exact: false }
+    : { paths: [rest], exact: false };
 }
 
 /**
@@ -214,10 +235,12 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
   const close = (): void => {
     const { section } = unified;
     if (section) {
-      for (const file of new Set(section.paths)) {
+      const paths = section.paths.length > 0 ? section.paths : section.fallback;
+      for (const file of new Set(paths)) {
+        // The whole patch is the hint: a managed-block marker counts wherever a header split it.
         targets.push({
           path: file,
-          contentHint: section.lines.join("\n"),
+          contentHint: patchText,
           ...(section.whole ? { fullOverwrite: true } : {}),
         });
       }
@@ -226,7 +249,7 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
   };
   const open = (): UnifiedSection => {
     close();
-    const section = { paths: [], whole: false, hunks: false, lines: [] };
+    const section = { paths: [], fallback: [], whole: false, hunks: false };
     unified.section = section;
     return section;
   };
@@ -235,15 +258,20 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
     const line = lines[index] ?? "";
     const section = unified.section;
     if (section && (unified.old > 0 || unified.new > 0)) {
-      // Inside a counted hunk: every line is content.
-      section.lines.push(line);
-      if (line.startsWith("-")) unified.old--;
-      else if (line.startsWith("+")) unified.new--;
-      else if (!line.startsWith("\\")) {
-        unified.old--;
-        unified.new--;
+      // Inside a counted hunk, only lines its counts still allow are content. Anything else ends
+      // the hunk early and is read as a header, so an inflated count cannot hide the next file.
+      const removed = line.startsWith("-") && unified.old > 0;
+      const added = line.startsWith("+") && unified.new > 0;
+      const context = (line === "" || line.startsWith(" ")) && unified.old > 0 && unified.new > 0;
+      // A `---` line followed by `+++` is read as the next file's header even inside a hunk.
+      const header = line.startsWith("--- ") && lines[index + 1]?.startsWith("+++ ");
+      if (!header && (removed || added || context || line.startsWith("\\"))) {
+        if (removed || context) unified.old--;
+        if (added || context) unified.new--;
+        continue;
       }
-      continue;
+      unified.old = 0;
+      unified.new = 0;
     }
     const match = /^\*\*\*\s+(Update|Add|Delete)\s+File:\s+(.+)$/.exec(line);
     if (match?.[2]) {
@@ -265,11 +293,11 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
       currentSnippet.push(line);
       continue;
     }
-    const git = /^diff --git (?:a\/)?(.+?) (?:b\/)?(.+)$/.exec(line);
-    if (git?.[1] && git[2]) {
+    if (line.startsWith("diff --git ")) {
       const opened = open();
-      opened.paths.push(git[1], git[2]);
-      if (git[1] !== git[2]) opened.whole = true;
+      const header = gitHeaderPaths(line.slice("diff --git ".length));
+      if (header.exact) opened.paths.push(...header.paths);
+      else opened.fallback.push(...header.paths);
       continue;
     }
     const next = lines[index + 1];
@@ -289,7 +317,7 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
       section.whole = true;
       continue;
     }
-    if (/^(?:new|deleted) file mode /.test(line)) {
+    if (/^(?:new|deleted) file mode |^GIT binary patch$/.test(line)) {
       section.whole = true;
       continue;
     }
@@ -299,7 +327,6 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
       unified.old = Number(hunk[1] ?? 1);
       unified.new = Number(hunk[2] ?? 1);
     }
-    section.lines.push(line);
   }
   flush();
   close();

@@ -527,7 +527,7 @@ describe("G2 raw payloads, Codex documented payloads, and total fixture budget",
       ["AGENTS.md", true],
       ["docs/a.md", true],
     ]);
-    // Counted hunk lines that look like file headers stay content of their file.
+    // Lines that look like file headers are read as headers; the marker still counts.
     const hunk = extractApplyPatchTargets(
       [
         "--- a/AGENTS.md",
@@ -538,8 +538,63 @@ describe("G2 raw payloads, Codex documented payloads, and total fixture budget",
         " <!-- od-harness:begin v1 sha256=0 -->",
       ].join("\n"),
     );
-    expect(hunk.map(({ path }) => path)).toEqual(["AGENTS.md"]);
+    expect(hunk[0]?.path).toBe("AGENTS.md");
     expect(hunk[0]?.contentHint).toContain("od-harness:begin");
+  });
+
+  it("keeps every file of a unified diff whose hunk counts lie", () => {
+    const inflated = ["--- a/safe.ts", "+++ b/safe.ts", "@@ -1,9 +1,9 @@", "-a", "+b"];
+    const deny = [
+      "--- a/oxlint-suppressions.json",
+      "+++ b/oxlint-suppressions.json",
+      "@@ -1 +1 @@",
+      "-{}",
+      "+[]",
+    ];
+    expect(wholeTargets([...inflated, ...deny].join("\n"))).toEqual([
+      ["safe.ts", undefined],
+      ["oxlint-suppressions.json", undefined],
+    ]);
+    expect(
+      wholeTargets(
+        [
+          "diff --git a/safe.ts b/safe.ts",
+          ...inflated,
+          "diff --git a/x.json b/x.json",
+          ...deny,
+        ].join("\n"),
+      ),
+    ).toEqual([
+      ["safe.ts", undefined],
+      ["x.json", undefined],
+      ["oxlint-suppressions.json", undefined],
+    ]);
+    expect(
+      wholeTargets(
+        [...inflated, "*** Update File: oxlint-suppressions.json", "@@", "-x"].join("\n"),
+      ),
+    ).toEqual([
+      ["safe.ts", undefined],
+      ["oxlint-suppressions.json", undefined],
+    ]);
+  });
+
+  it("treats binary patches as whole-file changes and reads paths with spaces", () => {
+    expect(
+      wholeTargets(
+        "diff --git a/AGENTS.md b/AGENTS.md\nindex 1..2 100644\nGIT binary patch\nliteral 3",
+      ),
+    ).toEqual([["AGENTS.md", true]]);
+    expect(
+      wholeTargets(
+        "diff --git a/my dir/a.ts b/my dir/a.ts\n--- a/my dir/a.ts\t\n+++ b/my dir/a.ts\t\n@@ -1 +1 @@\n-a\n+b",
+      ),
+    ).toEqual([["my dir/a.ts", undefined]]);
+    expect(
+      wholeTargets(
+        "diff --git a/oxlint-suppressions.json copy.txt b/oxlint-suppressions.json copy.txt\nnew file mode 100644",
+      ),
+    ).toEqual([["oxlint-suppressions.json copy.txt", true]]);
   });
 
   it("asks Codex for code owner review when a patch replaces AGENTS.md", () => {
