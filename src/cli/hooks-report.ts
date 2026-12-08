@@ -95,6 +95,7 @@ function summarize(days: number, full: boolean) {
   const interventions = new Map<string, { ruleId: string; count: number; exampleReason: string }>();
   const commandSamples: Omit<DecisionRow, "reason">[] = [];
   const independentReview = { triggered: 0, blocked: 0 };
+  let watchedFiles = 0;
   let total = 0;
   let skipped = 0;
 
@@ -105,6 +106,11 @@ function summarize(days: number, full: boolean) {
       continue;
     }
     const { agent, decision, ruleId, reason, command } = row;
+    // A watched-files notice is a Stop advisory, not a tool decision: counted on its own.
+    if (ruleId === "watched-files") {
+      watchedFiles++;
+      continue;
+    }
     total++;
     if (ruleId === "independent-review") {
       independentReview.triggered++;
@@ -145,6 +151,7 @@ function summarize(days: number, full: boolean) {
     days,
     total,
     independentReview,
+    watchedFiles,
     groups,
     topRules,
     notes,
@@ -188,6 +195,7 @@ export function runHooksReport(args: string[]): number {
       `  Independent reviews: ${stats.independentReview.triggered} triggered, ${stats.independentReview.blocked} blocked`,
     );
   }
+  if (stats.watchedFiles) console.log(`  Watched files notices: ${stats.watchedFiles}`);
   for (const { agent, decision, ruleId, count, ratio, agentRatio } of stats.groups) {
     console.log(
       `  ${agent} ${decision} ${ruleId}: ${count} (${percentage(ratio)} overall, ${percentage(agentRatio)} of ${agent})`,

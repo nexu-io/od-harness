@@ -212,3 +212,17 @@ export function recordReview(
     targetHash: null,
   }));
 }
+
+/** One row each time Stop reports changed watched files (`hooks.watchFiles`). */
+export function recordWatched(agent: AgentKind, root: string): void {
+  if (hookLogMode() === "0") return;
+  appendRecord(() => ({
+    agent,
+    event: "stop",
+    decision: "allow-with-notice",
+    ruleId: "watched-files",
+    reason: "The change edits tests, test data or check configuration.",
+    repoHash: repositoryDigest(root),
+    targetHash: null,
+  }));
+}

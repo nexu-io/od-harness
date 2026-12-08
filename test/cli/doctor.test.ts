@@ -1,8 +1,20 @@
-import { chmodSync, readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AGY_SETTINGS, CODEX_SETTINGS, claudeSettings } from "../../src/cli/agent-hooks.ts";
 import { childEnv } from "../../src/cli/child-env.ts";
 import { runDoctor } from "../../src/cli/doctor.ts";
+import type { Guardrail } from "../../src/cli/guardrails.ts";
 import { main } from "../../src/cli/main.ts";
 import { createRepo, type TempRepo } from "./repo.ts";
 
@@ -183,4 +195,150 @@ it("checks the installed version against the repository's pnpm catalog", async (
   expect(result.errors).toEqual([
     expect.stringContaining("does not match the declared version (0.3.0-alpha.0)"),
   ]);
+});
+
+function summary(guardrails: readonly Guardrail[]): string[] {
+  return guardrails.map(
+    ({ name, configured, active, exercised }) =>
+      `${name.split(" (")[0]}: ${configured} ${active} ${exercised}`,
+  );
+}
+
+describe("guardrail summary", () => {
+  let temp: string;
+
+  beforeEach(() => {
+    temp = mkdtempSync(path.join(realpathSync.native(tmpdir()), "od-harness-doctor-"));
+    for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, temp);
+    repo.write(".claude/settings.json", JSON.stringify(claudeSettings(undefined, "settings")));
+    repo.write(HOOKS, JSON.stringify(CODEX_SETTINGS));
+    repo.write(".agents/hooks.json", JSON.stringify(AGY_SETTINGS));
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({ hooks: { stopCommand: ["od-harness", "verify"], watchFiles: true } }),
+    );
+  });
+  afterEach(() => rmSync(temp, { recursive: true, force: true }));
+
+  function stateDir(): string {
+    const dir = path.join(temp, process.getuid ? `od-harness-${process.getuid()}` : "od-harness");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  }
+
+  function record(rows: Record<string, unknown>[]): void {
+    const day = new Date().toISOString().slice(0, 10);
+    const text = rows.map((row) => `${JSON.stringify({ time: day, ...row })}\n`).join("");
+    writeFileSync(path.join(stateDir(), `decisions-${day}.jsonl`), text, { mode: 0o600 });
+  }
+
+  it("reports configured, active and exercised guardrails from local records", async () => {
+    server();
+    const root = realpathSync.native(repo.dir);
+    const repoHash = createHash("sha256").update(root).digest("hex");
+    record([
+      { agent: "cc", event: "pre-bash", decision: "allow", ruleId: "allow", repoHash },
+      { agent: "cc", event: "pre-edit", decision: "deny", ruleId: "edit-deny-file", repoHash },
+      {
+        agent: "agy",
+        event: "stop",
+        decision: "allow-with-notice",
+        ruleId: "watched-files",
+        repoHash,
+      },
+      { agent: "codex", event: "pre-bash", decision: "allow", ruleId: "allow", repoHash: "other" },
+    ]);
+    writeFileSync(
+      path.join(stateDir(), `cc-${"a".repeat(64)}.json`),
+      JSON.stringify({
+        version: 1,
+        pending: {},
+        stopProgress: { [root]: { blocks: 0 } },
+        repositories: { [root]: { stopChecks: 2 }, "/elsewhere": { stopChecks: 5 } },
+      }),
+      { mode: 0o600 },
+    );
+    const before = repo.git("status", "--porcelain", "--untracked-files=all");
+    const result = await runDoctor(repo.dir);
+    expect(result.ok).toBe(true);
+    expect(summary(result.guardrails)).toEqual([
+      "Claude Code hooks: true true 2",
+      "Codex hooks: true true 0",
+      "Antigravity hooks: true true 1",
+      "Stop check: true true 2",
+      "Independent review: false false 0",
+      "Watched files advisory: true true 1",
+      "OS sandbox: false false null",
+      "CI gates: false null null",
+    ]);
+    expect(result.notes).toContain("- Claude Code hooks: yes / yes / 2");
+    expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(before);
+  });
+
+  it("marks partial, uninstalled and untrusted hooks inactive and unknown records", async () => {
+    vi.stubEnv("OD_HARNESS_HOOK_LOG", "0");
+    const settings = claudeSettings(undefined, "settings") as { hooks: Record<string, unknown> };
+    delete settings.hooks["Stop"];
+    repo.write(".claude/settings.json", JSON.stringify(settings));
+    repo.remove(MANIFEST);
+    const result = await runDoctor(repo.dir);
+    expect(result.ok).toBe(false);
+    expect(summary(result.guardrails).slice(0, 4)).toEqual([
+      "Claude Code hooks: false false null",
+      "Codex hooks: true false null",
+      "Antigravity hooks: true false null",
+      "Stop check: true false null",
+    ]);
+    expect(result.guardrails[0]?.detail).toBe(
+      "4 of 5 hooks match the generated settings; run od-harness init",
+    );
+  });
+
+  it("reports Stop guardrails as unknown when the only Stop hook is an unverifiable Codex hook", async () => {
+    repo.remove(".claude/settings.json");
+    repo.remove(".agents/hooks.json");
+    // A Codex CLI that cannot answer: trust is unknown, not refused.
+    if (process.platform === "win32") {
+      repo.write("bin/codex.cmd", "@exit /b 1\r\n");
+    } else {
+      repo.write("bin/codex", "#!/bin/sh\nexit 1\n");
+      chmodSync(path.join(repo.dir, "bin/codex"), 0o755);
+    }
+    const result = await runDoctor(repo.dir);
+    expect(summary(result.guardrails).slice(0, 6)).toEqual([
+      "Claude Code hooks: false false 0",
+      "Codex hooks: true null 0",
+      "Antigravity hooks: false false 0",
+      "Stop check: true null 0",
+      "Independent review: false false 0",
+      "Watched files advisory: true null 0",
+    ]);
+  });
+
+  it("does not count disabled, moved or weakened hooks", async () => {
+    server();
+    const settings = JSON.parse(JSON.stringify(claudeSettings(undefined, "settings"))) as {
+      hooks: Record<string, { hooks: Record<string, unknown>[] }[]>;
+    };
+    repo.write(".claude/settings.local.json", JSON.stringify({ disableAllHooks: true }));
+    const disabled = await runDoctor(repo.dir);
+    expect(disabled.guardrails[0]).toMatchObject({
+      configured: true,
+      active: false,
+      detail: "disableAllHooks is set in Claude Code settings",
+    });
+    repo.remove(".claude/settings.local.json");
+    delete settings.hooks["PreToolUse"]?.[0]?.hooks[0]?.["onFailure"];
+    repo.write(".claude/settings.json", JSON.stringify(settings));
+    repo.write(
+      ".agents/hooks.json",
+      JSON.stringify({ backup: AGY_SETTINGS["od-harness"], "od-harness": {} }),
+    );
+    const weakened = await runDoctor(repo.dir);
+    expect(summary(weakened.guardrails).slice(0, 3)).toEqual([
+      "Claude Code hooks: false false 0",
+      "Codex hooks: true true 0",
+      "Antigravity hooks: false false 0",
+    ]);
+  });
 });

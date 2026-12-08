@@ -121,6 +121,28 @@ Stop can reuse a successful [verification receipt](verify.md#local-verification-
 
 Eligible commands are `od-harness verify`, `pnpm exec od-harness verify` and `npx --no-install od-harness verify` with local verify options. `pnpm verify` and `pnpm run verify` are also eligible if the root `package.json` has a plain `od-harness verify` script with literal arguments and no `preverify` or `postverify` scripts. An unavailable or incompatible receipt leaves the configured check in place. `verify --ci` always runs independently of receipts. Receipts share the trust boundary of the hook session state: a process running as the same user can write them, so they only skip local work, and CI remains the merge gate.
 
+### Watched files
+
+A change that edits tests, test data or the configuration that decides whether checks pass can
+make a failing change look green. Set `hooks.watchFiles` to have Stop list such files. The notice
+is advisory: it never blocks, never changes the Stop decision and is shown once for each set of
+files. Claude Code and Codex show it as a `systemMessage`, Antigravity on stderr. It is off by
+default.
+
+```json
+{ "hooks": { "watchFiles": true } }
+```
+
+`true` watches `**/*.test.*`, `**/*.spec.*`, `**/__tests__/**`, `**/test/**`, `**/tests/**`,
+`**/__snapshots__/**`, `**/*.snap`, `**/fixtures/**`, `**/testdata/**`, `**/golden/**`,
+`.harness/**`, `.oxlintrc.json`, `oxlint-suppressions.json`, `**/vitest.config.*`,
+`**/vitest.workspace.*`, `**/jest.config.*`, `**/playwright.config.*`, `**/tsconfig*.json`,
+`knip.json` and `.github/workflows/**`. A list of path patterns replaces these defaults. Patterns
+use `*`, `**` and `?`; braces, character classes and negation are rejected. Stop
+compares the worktree with the merge base of the Stop base (`OD_HARNESS_BASE`, `verify.base` or
+`origin/main`) and counts committed, uncommitted, untracked and deleted files, but only in a
+repository the session changed. When the base cannot be resolved the notice is skipped.
+
 ### Independent contract review
 
 To check whether a green change still violates a documented contract, enable the reviewer in the repository's `.harness/config.json`. Keep any other verify and hook settings.
@@ -182,6 +204,10 @@ notice. Unsafe or unreadable state paths produce one line of guidance on
 stderr and exit code 2. Decision counts measure recorded interventions.
 Estimating a false-positive rate also requires identifying which interventions
 were incorrect.
+
+Each Stop that reports watched files ([Watched files](#watched-files)) adds one row
+with rule ID `watched-files` and decision `allow-with-notice`. The report counts these
+rows separately as `watchedFiles`, outside the decision totals and the intervention ranking.
 
 Each independently triggered Stop review adds one row with rule ID
 `independent-review`, verdict `reviewResult` (`clean`, `finding` or `unavailable`)

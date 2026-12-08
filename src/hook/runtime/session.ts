@@ -19,6 +19,7 @@ import { changedProtected, protectedSnapshot } from "./protected.ts";
 import { canReuseVerifyReceipt } from "./receipt.ts";
 import { eligibleReviewFile } from "./review-diff.ts";
 import { reviewVerifiedChange, settleInterruptedReview } from "./stop-review.ts";
+import { watchedFilesNotice } from "./watched.ts";
 import { canonicalFile, inside, knownWorktree, type Repository } from "./repository.ts";
 import {
   repoState,
@@ -409,6 +410,7 @@ export async function stop(
         entry.dirty = repo.config.independentReview === true;
         return "verified";
       }
+      if (reused || checked) entry.stopChecks = (entry.stopChecks ?? 0) + 1;
       if (reused) {
         setStopUnverified(repo.root, false);
         entry.dirty = repo.config.independentReview === true;
@@ -470,6 +472,11 @@ export async function stop(
     });
   }
   if (reusedReceipt) messages.push("Reused the od-harness verify receipt for this worktree.");
+  for (const repo of candidates) {
+    if (!snapshot.repositories[repo.root]?.revision) continue;
+    const watched = await watchedFilesNotice(io, input.agent, session, repo, platform);
+    if (watched) messages.push(watched);
+  }
   return messages.length > 0 ? advisory(messages.join("\n")) : ALLOW;
 }
 

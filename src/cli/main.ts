@@ -58,7 +58,8 @@ Commands:
                              --base <ref>           check the move against <ref>; default HEAD
                                                     (a pre-check: ratchet decides)
   init [--check]             Generate repository agent configuration or check it without writing.
-  doctor                     Check the installed harness version and Codex hook trust.
+  doctor                     Check the installed harness version and Codex hook trust, and
+                             list each guardrail as configured, active and exercised.
   hooks report [--days N]    Summarize local hook decisions (--format text|json).
 
 Options:
