@@ -97,6 +97,24 @@ state and reports read from the new directory. You can leave the old
 `os.tmpdir()/od-harness` directory in place or delete it if it belongs to you
 and you no longer need its state or logs.
 
+### Hook overhead
+
+Every hook starts a Node process, so each tool call costs at least two process starts. On
+Antigravity a pre-tool hook starts two: the supervisor and the hook it runs. A shell call also
+reads the worktree status and the protected files before and after the command; that cost grows
+with the number of files in the worktree. On the happy path no hook adds text to the model's
+context: allows, clean edits and a passing Stop print nothing the model reads, apart from a
+one-time `AGENTS.md` reminder per directory on Antigravity. The managed `AGENTS.md` block and the
+two skill descriptions are the context a model receives on every request.
+
+To measure these costs for a build, run `pnpm build` and then `pnpm overhead`. It creates a
+fixture repository with `init` and `agents sync`, sends each agent the same hook events through
+the installed hook commands, and prints the output bytes, the part the model reads, an estimated
+token count (characters / 4) and the median wall time. `pnpm overhead --repo <dir>` times the
+read-only Claude Code events against the root of an existing checkout without writing to it. It
+loads the hook module directly, so the time is the part that grows with the repository, without
+the launcher.
+
 ### Reusing a local verification
 
 Stop can reuse a successful [verification receipt](verify.md#local-verification-receipts) from the same worktree when the change fingerprint, resolved base SHA and harness version match. A default run covers a quick Stop check. A quick run covers only quick Stop, and the receipt must include every check that Stop would run. Stop reports reuse with a one-line notice.

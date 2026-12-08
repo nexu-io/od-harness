@@ -59,17 +59,31 @@ export interface ShellReviewSnapshot {
   files: Record<string, string>;
 }
 
+/** `git status` of the worktree, read once per hook call and shared by both snapshots. */
+export function worktreeStatus(io: HookIO, root: string): string {
+  return (
+    io.git(root, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames"]) ?? ""
+  );
+}
+
+/** Untracked, not ignored files of a `worktreeStatus`: what `ls-files --others --exclude-standard` lists. */
+export function untrackedFiles(status: string): string[] {
+  return status
+    .split("\0")
+    .filter((record) => record.startsWith("? "))
+    .map((record) => record.slice(2));
+}
+
 export function worktreeSnapshot(
   io: HookIO,
   root: string,
   review = false,
+  status: string = worktreeStatus(io, root),
 ): {
   worktree: string;
   reviewSnapshot?: ShellReviewSnapshot;
 } {
   const head = io.git(root, ["rev-parse", "--verify", "HEAD"], 128);
-  const status =
-    io.git(root, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames"]) ?? "";
   const records: [string, string][] = [];
   const dirty: [string, string | null][] = [];
   for (const record of status.split("\0")) {

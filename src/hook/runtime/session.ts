@@ -6,7 +6,13 @@ import { parse } from "yaml";
 import { verifyBase } from "../../cli/verify-config.ts";
 import type { HookOutcome, NormalizedHookInput, PlatformKind } from "../types.ts";
 import { analyzeShellCommand } from "../shell/expand.ts";
-import { changesFingerprint, shellReviewPaths, worktreeSnapshot } from "./fingerprints.ts";
+import {
+  changesFingerprint,
+  shellReviewPaths,
+  untrackedFiles,
+  worktreeSnapshot,
+  worktreeStatus,
+} from "./fingerprints.ts";
 import { HookIO, readOptional } from "./io.ts";
 import { lintEditedFile } from "./lint.ts";
 import { changedProtected, protectedSnapshot } from "./protected.ts";
@@ -44,11 +50,14 @@ export async function beforeShell(
   if (!input.sessionId) return;
   try {
     await updateState(io, input.agent, input.sessionId, (state) => {
-      state.pending[pendingKey(input)] = repos.map((repo) => ({
-        root: repo.root,
-        ...worktreeSnapshot(io, repo.root, repo.config.independentReview),
-        files: protectedSnapshot(io, repo, platform),
-      }));
+      state.pending[pendingKey(input)] = repos.map((repo) => {
+        const status = worktreeStatus(io, repo.root);
+        return {
+          root: repo.root,
+          ...worktreeSnapshot(io, repo.root, repo.config.independentReview, status),
+          files: protectedSnapshot(io, repo, platform, untrackedFiles(status)),
+        };
+      });
     });
   } catch (error) {
     if (!(error instanceof UnsafeTempDirectoryError)) throw error;
@@ -129,7 +138,8 @@ export async function afterTool(
           (input.agent === "cc" && project ? knownWorktree(io, project, before.root) : undefined);
         if (!repo) continue;
         const entry = repoState(state, repo.root, repo.projectRoot);
-        const after = protectedSnapshot(io, repo, platform);
+        const status = worktreeStatus(io, repo.root);
+        const after = protectedSnapshot(io, repo, platform, untrackedFiles(status));
         const changed = changedProtected(before.files, after);
         for (const file of changed) {
           if (managed.has(file)) continue;
@@ -147,7 +157,7 @@ export async function afterTool(
         }
         touched.push(...changed.filter((file) => Object.hasOwn(entry.protectedChanges, file)));
         if (Object.keys(entry.protectedChanges).length === 0) entry.protectionBlocked = false;
-        const current = worktreeSnapshot(io, repo.root, repo.config.independentReview);
+        const current = worktreeSnapshot(io, repo.root, repo.config.independentReview, status);
         const dirty = before.worktree !== current.worktree;
         if (dirty)
           markDirty(

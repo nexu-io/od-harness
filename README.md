@@ -166,6 +166,7 @@ pnpm check                          # format, lint, size, build, typecheck, test
 pnpm smoke                          # pack, install into fresh npm and pnpm projects, lint with the presets (network)
 pnpm trial <snapshot-dir>...        # run the presets on git checkouts of product repositories (read-only; writes .trial/)
 pnpm hit-compare <snapshot-dir>...  # ESLint vs Oxlint hits on real code (after pnpm build); required before an Oxlint upgrade
+pnpm overhead [--repo <dir>]        # bytes, estimated tokens and wall time each hook adds per call (after pnpm build)
 ```
 
 | Path                      | Contents                                                                                                                    |
@@ -177,7 +178,7 @@ pnpm hit-compare <snapshot-dir>...  # ESLint vs Oxlint hits on real code (after 
 | `test/`                   | RuleTester cases (`test/rules/*.cases.ts`), Oxlint conformance, CLI, presets, workflow tests                                |
 | `docs/`                   | rule pages, adoption guide, decision records; upstream issue drafts (`docs/upstream/`, not packed)                          |
 | `tools/ts-eslint-parser/` | tests and `scripts/hit-compare.ts` only: typescript-eslint's parser pinned to TypeScript 6                                  |
-| `scripts/`                | `smoke-pack.ts`, `trial.ts`, `hit-compare.ts`, `check-harness-source.ts` and `check-harness-bin.ts`                         |
+| `scripts/`                | `smoke-pack.ts`, `trial.ts`, `hit-compare.ts`, `overhead.ts`, `check-harness-source.ts` and `check-harness-bin.ts`          |
 
 This repository lints itself with the base rule set (`.oxlintrc.json` loads both plugins from `src/`) and, as od-platform does, the `import` and `vitest` plugins, the `suspicious` category, `typescript/no-explicit-any` and `import/no-cycle`. `vitest/valid-expect` allows Vitest's message argument (`expect(value, message)`), `vitest/expect-expect` counts helpers named `expect*` and `assert*` as assertions, and `vitest/valid-title` accepts test names taken from fixtures. `unicorn/no-array-sort` requires `toSorted()`. `vitest/no-conditional-expect` stays off because the table-driven tests only check a message in the cases that expect one. Splitting those tables would duplicate them.
 

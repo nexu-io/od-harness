@@ -62,6 +62,7 @@
     "smoke": "node scripts/smoke-pack.ts",
     "trial": "node scripts/trial.ts",
     "hit-compare": "node scripts/hit-compare.ts",
+    "overhead": "node scripts/overhead.ts",
     "check": "pnpm format:check && pnpm lint && pnpm size && pnpm build && pnpm typecheck && pnpm test && pnpm knip"
   },
   "dependencies": {

@@ -467,6 +467,31 @@ describe("post-tool feedback and Stop gate", () => {
     expect(decision(invoke("codex", "stop", stop("codex")))).toBe("block");
   });
 
+  it.each([
+    ["a tracked", true, ""],
+    ["an untracked", false, ""],
+    ["a tracked (literal pathspecs)", true, "GIT_LITERAL_PATHSPECS"],
+    ["a tracked (icase pathspecs)", true, "GIT_ICASE_PATHSPECS"],
+  ])("checks a harness install next to %s nested package.json", (_label, tracked, variable) => {
+    if (variable) vi.stubEnv(variable, "1");
+    const nested = "packages/app/node_modules/@opendesignai/harness/data.json";
+    write("packages/app/package.json", "{}");
+    write(nested, '{"x":1}');
+    if (tracked) {
+      git("add", "packages/app/package.json");
+      git("commit", "-qm", "nested package");
+    }
+    try {
+      const payload = bash("codex", "node script.mjs");
+      expect(decision(invoke("codex", "pre-bash", payload))).toBe("allow");
+      write(nested, '{"x":2}');
+      const after = invoke("codex", "post-tool", payload);
+      expect(after.output["systemMessage"]).toContain(`- ${nested}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("skips pure Q&A, unchanged shell calls and non-idle Antigravity", () => {
     hooks({ stopCommand: [process.execPath, "-e", "process.exit(1)"] });
     git("add", ".");
