@@ -2,8 +2,10 @@
 // the generated context a model receives on every request (managed AGENTS.md block and skill
 // descriptions), and for each hook event and agent the output bytes, the part the model reads
 // and the wall time of the installed hook command. No model is called.
-// Run after `pnpm build`:  node scripts/overhead.ts [--runs N] [--json] [--keep]
-// Token counts are estimates: ceil(characters / 4).
+// Run after `pnpm build`:  node scripts/overhead.ts [--runs N] [--json] [--keep] [--repo <dir>]
+// Token counts are estimates: ceil(characters / 4). "Model" bytes follow each agent's documented
+// protocol: Claude Code and Codex `systemMessage` and Antigravity stderr are shown to the user,
+// not the model (unverified on a live Codex). Each cell gets one untimed warm-up call.
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
@@ -190,7 +192,7 @@ function invoke(agent: AgentKind, event: HookEventKind, body: Json): Call {
 }
 
 /** The text of a hook answer that reaches the model's context, by agent protocol. */
-function modelVisible(agent: AgentKind, stdout: string, toolResult = "done"): string {
+function modelVisible(agent: AgentKind, stdout: string, toolResult: string): string {
   if (!stdout.trim()) return "";
   const out = JSON.parse(stdout) as Json;
   const specific = (out["hookSpecificOutput"] ?? {}) as Json;
@@ -198,7 +200,8 @@ function modelVisible(agent: AgentKind, stdout: string, toolResult = "done"): st
   if (agent === "agy") {
     parts.push(out["reason"]);
     const overwrite = out["overwriteResult"];
-    if (typeof overwrite === "string") parts.push(overwrite.slice(toolResult.length));
+    if (typeof overwrite === "string")
+      parts.push(overwrite.startsWith(toolResult) ? overwrite.slice(toolResult.length) : overwrite);
     for (const step of (out["injectSteps"] ?? []) as Json[])
       parts.push(((step["systemMessage"] ?? {}) as Json)["systemMessage"]);
   } else {
@@ -212,6 +215,7 @@ interface Sample {
   scenario: string;
   agent: AgentKind;
   stdoutBytes: number;
+  stderrBytes: number;
   modelBytes: number;
   modelTokens: number;
   ms: number[];
@@ -220,13 +224,19 @@ interface Sample {
 
 const samples = new Map<string, Sample>();
 
-function record(scenario: string, agent: AgentKind, call: Call): void {
+function record(scenario: string, agent: AgentKind, call: Call, timed: boolean): void {
+  if (call.status !== 0)
+    throw new Error(`${scenario} (${agent}) exited ${call.status}: ${call.stderr}${call.stdout}`);
+  if (/od-harness hook (?:error|warning)/.test(call.stdout + call.stderr))
+    throw new Error(`${scenario} (${agent}) reported a hook failure: ${call.stdout}${call.stderr}`);
+  if (!timed) return;
   const key = `${scenario}\0${agent}`;
-  const visible = modelVisible(agent, call.stdout);
+  const visible = modelVisible(agent, call.stdout, "done");
   const sample = samples.get(key) ?? {
     scenario,
     agent,
     stdoutBytes: bytes(call.stdout),
+    stderrBytes: bytes(call.stderr),
     modelBytes: bytes(visible),
     modelTokens: tokens(visible),
     ms: [],
@@ -245,7 +255,7 @@ function run(agent: AgentKind, iteration: number): void {
   const session = (name: string) => `${name}-${agent}-${iteration}`;
   const step = (scenario: string, event: HookEventKind, id: string, tool?: Json) => {
     const call = invoke(agent, event, payload(agent, event, id, tool));
-    record(scenario, agent, call);
+    record(scenario, agent, call, iteration > 0);
     return call;
   };
   // A session with no tool calls: session start and the Stop fast path.
@@ -257,7 +267,7 @@ function run(agent: AgentKind, iteration: number): void {
   step("post-tool: shell, no write", "post-tool", shell, { command: "git status" });
   // Clean edit in a directory without AGENTS.md, then Stop runs the configured check.
   const edit = session("edit");
-  step("pre-edit: src file", "pre-edit", edit, { file: "lib/b.ts" });
+  step("pre-edit: new file", "pre-edit", edit, { file: "lib/b.ts" });
   write("lib/b.ts", "export const b = 2;\n");
   step("post-tool: clean edit", "post-tool", edit, { file: "lib/b.ts" });
   step("stop: runs check", "stop", edit);
@@ -266,20 +276,31 @@ function run(agent: AgentKind, iteration: number): void {
   rmSync(path.join(root, "lib"), { recursive: true, force: true });
   // Edit below a scoped AGENTS.md, the agent runs verify, Stop reuses its receipt.
   const scoped = session("scoped");
-  step("pre-edit: src file", "pre-edit", scoped, { file: "src/a.ts" });
+  step("pre-edit: existing file", "pre-edit", scoped, { file: "src/a.ts" });
   write("src/a.ts", "export const a = 2;\n");
   step("post-tool: edit below AGENTS.md", "post-tool", scoped, { file: "src/a.ts" });
   must("od-harness", ["verify", "--quick"], root, env);
   step("stop: reuses receipt", "stop", scoped);
   reset();
+  // What the model reads when a hook intervenes: a denied push and a lint finding.
+  const finding = session("finding");
+  step("pre-bash: denied push", "pre-bash", finding, { command: "git push origin main" });
+  write("src/a.ts", "console.log(1);\n");
+  step("post-tool: lint finding", "post-tool", finding, { file: "src/a.ts" });
+  reset();
 }
 
 /**
- * Read-only events against an existing checkout (`--repo <dir>`), with the hook module loaded
- * from this build. Git runs without optional locks, so the checkout's index is not rewritten.
+ * Read-only events against an existing checkout (`--repo <dir>`, its root), for Claude Code with
+ * the hook module loaded from this build: the launcher and the Antigravity supervisor are left
+ * out, so the times isolate the part that grows with the repository. Git runs without optional
+ * locks, so the checkout's index is not rewritten.
  */
 function checkout(dir: string): { scenario: string; medianMs: number; maxMs: number }[] {
   const target = realpathSync(dir);
+  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: target, encoding: "utf8" });
+  if (top.status !== 0 || realpathSync(top.stdout.trim()) !== target)
+    throw new Error(`--repo must be the root of a Git checkout: ${dir}`);
   const hook = pathToFileURL(path.join(repo, "dist/hook.mjs")).href;
   const once = (event: HookEventKind, body: Json): number => {
     const start = process.hrtime.bigint();
@@ -296,12 +317,21 @@ function checkout(dir: string): { scenario: string; medianMs: number; maxMs: num
         encoding: "utf8",
       },
     );
-    if (result.status !== 0) throw new Error(`${event} failed: ${result.stderr}`);
+    // These events allow on the happy path, which Claude Code receives as no output. Session
+    // start may also note a checkout without an installed harness.
+    const quiet =
+      result.stdout === "" ||
+      (event === "session-start" && !/od-harness hook (?:error|warning)/.test(result.stdout));
+    if (result.status !== 0 || !quiet)
+      throw new Error(`${event} did not allow: ${result.stderr}${result.stdout}`);
     return Number(process.hrtime.bigint() - start) / 1e6;
   };
   const times: Record<string, number[]> = {};
-  const add = (scenario: string, ms: number) => (times[scenario] ??= []).push(ms);
-  for (let i = 0; i < RUNS; i++) {
+  let warm = false;
+  const add = (scenario: string, ms: number) => {
+    if (warm) (times[scenario] ??= []).push(ms);
+  };
+  for (let i = 0; i <= RUNS; i++) {
     const session = `checkout-${i}`;
     const shell = {
       session_id: session,
@@ -313,6 +343,7 @@ function checkout(dir: string): { scenario: string; medianMs: number; maxMs: num
     add("pre-bash: git status", once("pre-bash", shell));
     add("post-tool: shell, no write", once("post-tool", shell));
     add("stop: no change", once("stop", { session_id: `${session}-idle` }));
+    warm = true;
   }
   return Object.entries(times).map(([scenario, values]) => ({
     scenario,
@@ -323,7 +354,10 @@ function checkout(dir: string): { scenario: string; medianMs: number; maxMs: num
 
 function median(values: number[]): number {
   const sorted = values.toSorted((a, b) => a - b);
-  return sorted[Math.floor((sorted.length - 1) / 2)] ?? 0;
+  const middle = sorted.length / 2;
+  return Number.isInteger(middle)
+    ? ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2
+    : (sorted[Math.floor(middle)] ?? 0);
 }
 
 function staticContext(): Json {
@@ -350,13 +384,14 @@ function staticContext(): Json {
 
 function measureFixture(): void {
   fixture();
-  for (let i = 0; i < RUNS; i++) for (const agent of AGENTS) run(agent, i);
+  for (let i = 0; i <= RUNS; i++) for (const agent of AGENTS) run(agent, i);
   const context = staticContext();
   const rows = [...samples.values()].map((sample) => ({
     scenario: sample.scenario,
     agent: sample.agent,
     status: sample.status,
     stdoutBytes: sample.stdoutBytes,
+    stderrBytes: sample.stderrBytes,
     modelBytes: sample.modelBytes,
     modelTokens: sample.modelTokens,
     medianMs: Math.round(median(sample.ms)),
@@ -368,11 +403,11 @@ function measureFixture(): void {
   }
   process.stdout.write(`runs per cell: ${RUNS}\n${JSON.stringify(context, null, 2)}\n\n`);
   process.stdout.write(
-    "| scenario | agent | stdout B | model B | model tok | median ms | max ms |\n|---|---|---:|---:|---:|---:|---:|\n",
+    "| scenario | agent | stdout B | stderr B | model B | model tok | median ms | max ms |\n|---|---|---:|---:|---:|---:|---:|---:|\n",
   );
   for (const row of rows)
     process.stdout.write(
-      `| ${row.scenario} | ${row.agent} | ${row.stdoutBytes} | ${row.modelBytes} | ${row.modelTokens} | ${row.medianMs} | ${row.maxMs} |\n`,
+      `| ${row.scenario} | ${row.agent} | ${row.stdoutBytes} | ${row.stderrBytes} | ${row.modelBytes} | ${row.modelTokens} | ${row.medianMs} | ${row.maxMs} |\n`,
     );
 }
 

@@ -66,19 +66,17 @@ function gitConfigStamp(io: HookIO, root: string, file: string): FileStamp | nul
 
 /**
  * Package manifests that may sit next to an installed harness. With the worktree's untracked files
- * from `worktreeStatus`, only the index is searched for tracked manifests, which avoids a second
- * scan of the working tree.
+ * from `worktreeStatus`, only the index is listed for tracked manifests, which avoids a second
+ * scan of the working tree. No pathspec is used, so `GIT_*_PATHSPECS` cannot narrow the list.
  */
 function manifests(io: HookIO, root: string, untracked?: readonly string[]): string[] {
-  if (untracked === undefined) {
-    return (io.git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]) ?? "")
-      .split("\0")
-      .filter((file) => path.posix.basename(file) === "package.json");
-  }
-  const tracked = (
-    io.git(root, ["ls-files", "-z", "--cached", "--", ":(top,glob)**/package.json"]) ?? ""
-  ).split("\0");
-  return [...tracked, ...untracked].filter((file) => path.posix.basename(file) === "package.json");
+  const listed =
+    untracked === undefined
+      ? (
+          io.git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]) ?? ""
+        ).split("\0")
+      : [...(io.git(root, ["ls-files", "-z", "--cached"]) ?? "").split("\0"), ...untracked];
+  return listed.filter((file) => path.posix.basename(file) === "package.json");
 }
 
 export function protectedSnapshot(

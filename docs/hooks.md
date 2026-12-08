@@ -99,18 +99,21 @@ and you no longer need its state or logs.
 
 ### Hook overhead
 
-Every hook starts a Node process, so each tool call costs at least two process starts. A shell
-call also reads the worktree status and the protected files before and after the command; that
-cost grows with the number of files in the worktree. On the happy path no hook adds text to the
-model's context: allows, clean edits and a passing Stop print nothing the model reads, apart from
-a one-time `AGENTS.md` reminder per directory on Antigravity. The managed `AGENTS.md` block and the
+Every hook starts a Node process, so each tool call costs at least two process starts. On
+Antigravity a pre-tool hook starts two: the supervisor and the hook it runs. A shell call also
+reads the worktree status and the protected files before and after the command; that cost grows
+with the number of files in the worktree. On the happy path no hook adds text to the model's
+context: allows, clean edits and a passing Stop print nothing the model reads, apart from a
+one-time `AGENTS.md` reminder per directory on Antigravity. The managed `AGENTS.md` block and the
 two skill descriptions are the context a model receives on every request.
 
 To measure these costs for a build, run `pnpm build` and then `pnpm overhead`. It creates a
-fixture repository with `init` and `agents sync`, sends each agent the same hook events, and
-prints the output bytes, the part the model reads, an estimated token count (characters / 4) and
-the median wall time of the installed hook command. `pnpm overhead --repo <dir>` times the
-read-only events against an existing checkout without writing to it.
+fixture repository with `init` and `agents sync`, sends each agent the same hook events through
+the installed hook commands, and prints the output bytes, the part the model reads, an estimated
+token count (characters / 4) and the median wall time. `pnpm overhead --repo <dir>` times the
+read-only Claude Code events against the root of an existing checkout without writing to it. It
+loads the hook module directly, so the time is the part that grows with the repository, without
+the launcher.
 
 ### Reusing a local verification
 
