@@ -1,17 +1,17 @@
 import { createHash } from "node:crypto";
 import { closeSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   DECISION_LOG_DAYS,
   decisionLogName,
   openDecisionLog,
 } from "../hook/runtime/decision-log.ts";
-import { hookCommand } from "../hook/runtime/launcher.ts";
 import { missing } from "../hook/runtime/io.ts";
 import { stateDirectory } from "../hook/runtime/state.ts";
-import type { AgentKind, HookEventKind } from "../hook/types.ts";
+import type { AgentKind } from "../hook/types.ts";
+import { AGY_SETTINGS, CODEX_SETTINGS, claudeSettings } from "./agent-hooks.ts";
 import { parseProjectJson, readProjectFile, record } from "./agent-project.ts";
-import { SANDBOX_RECORD } from "./agent-sandbox.ts";
 import { hookLogMode } from "./child-env.ts";
 import type { HarnessHooks } from "./config.ts";
 
@@ -28,63 +28,84 @@ export interface Guardrail {
   readonly detail?: string;
 }
 
-const AGENT_HOOKS: Readonly<
-  Record<AgentKind, { name: string; file: string; events: readonly HookEventKind[] }>
-> = {
+const AGENT_HOOKS: Readonly<Record<AgentKind, { name: string; file: string; slots: Json }>> = {
   cc: {
     name: "Claude Code hooks",
     file: ".claude/settings.json",
-    events: ["session-start", "pre-bash", "pre-edit", "post-tool", "stop"],
+    slots: record(claudeSettings(undefined, "settings")["hooks"]) ?? {},
   },
-  codex: {
-    name: "Codex hooks",
-    file: ".codex/hooks.json",
-    events: ["session-start", "pre-bash", "post-tool", "stop"],
-  },
+  codex: { name: "Codex hooks", file: ".codex/hooks.json", slots: CODEX_SETTINGS.hooks },
   agy: {
     name: "Antigravity hooks",
     file: ".agents/hooks.json",
-    events: ["session-start", "pre-bash", "pre-edit", "post-tool", "pre-invocation", "stop"],
+    slots: AGY_SETTINGS["od-harness"] ?? {},
   },
 };
 
-function hookEntries(
-  value: unknown,
-  found: Record<string, unknown>[] = [],
-): Record<string, unknown>[] {
-  if (Array.isArray(value)) for (const item of value) hookEntries(item, found);
-  const object = record(value);
-  if (!object) return found;
-  if (object["type"] === "command") found.push(object);
-  for (const item of Object.values(object)) hookEntries(item, found);
-  return found;
+type Json = Record<string, unknown>;
+
+/** Each generated hook as its event slot, matcher and command entry. */
+function expectedHooks(slots: Json): { slot: string; matcher: unknown; hook: unknown }[] {
+  return Object.entries(slots).flatMap(([slot, groups]) =>
+    (Array.isArray(groups) ? groups : []).flatMap((group: unknown) => {
+      const entry = record(group);
+      const hooks = entry?.["hooks"];
+      return Array.isArray(hooks)
+        ? hooks.map((hook: unknown) => ({ slot, matcher: entry?.["matcher"], hook }))
+        : [{ slot, matcher: undefined, hook: group }];
+    }),
+  );
 }
 
-/** Events whose current od-harness hook command is in the agent's settings file. */
-function configuredEvents(root: string, agent: AgentKind): HookEventKind[] {
-  const { file, events } = AGENT_HOOKS[agent];
-  let entries: Record<string, unknown>[];
+/**
+ * How many of the generated hooks the settings file holds unchanged, in their event slot and with
+ * their matcher: a renamed slot, a dropped `onFailure` or a stale command does not count.
+ */
+function configuredHooks(
+  root: string,
+  agent: AgentKind,
+): { found: number; total: number; file: boolean } {
+  const { file, slots } = AGENT_HOOKS[agent];
+  const expected = expectedHooks(slots);
+  let actual: Json;
   try {
     const content = readProjectFile(root, file);
-    if (content === undefined) return [];
-    entries = hookEntries(parseProjectJson(content, file));
+    if (content === undefined) return { found: 0, total: expected.length, file: false };
+    const parsed = parseProjectJson(content, file);
+    actual = (agent === "agy" ? record(parsed["od-harness"]) : record(parsed["hooks"])) ?? {};
   } catch {
     // fail-open: An unreadable settings file configures nothing; init --check reports it.
-    return [];
+    return { found: 0, total: expected.length, file: true };
   }
-  return events.filter((event) => {
-    const expected = hookCommand(agent, event);
-    const args = JSON.stringify("args" in expected ? expected.args : undefined);
-    return entries.some(
-      (entry) => entry["command"] === expected.command && JSON.stringify(entry["args"]) === args,
-    );
+  const present = expectedHooks(actual);
+  const found = expected.filter((want) =>
+    present.some(
+      (have) =>
+        have.slot === want.slot &&
+        isDeepStrictEqual(have.matcher, want.matcher) &&
+        isDeepStrictEqual(have.hook, want.hook),
+    ),
+  ).length;
+  return { found, total: expected.length, file: true };
+}
+
+/** `disableAllHooks` in the shared or local Claude Code settings turns every hook off. */
+function claudeHooksDisabled(root: string): boolean {
+  return [".claude/settings.json", ".claude/settings.local.json"].some((file) => {
+    try {
+      const content = readProjectFile(root, file);
+      return content !== undefined && parseProjectJson(content, file)["disableAllHooks"] === true;
+    } catch {
+      // fail-open: An unreadable settings file is reported by init --check, not here.
+      return false;
+    }
   });
 }
 
 interface Records {
   readonly agents: Record<AgentKind, number>;
   readonly rules: Map<string, number>;
-  readonly stopSessions: number;
+  readonly stopChecks: number;
 }
 
 function readLog(dir: string, name: string): string {
@@ -109,7 +130,7 @@ function localRecords(root: string): Records | null {
   try {
     dir = stateDirectory(false);
   } catch (error) {
-    return missing(error) ? { agents, rules, stopSessions: 0 } : null;
+    return missing(error) ? { agents, rules, stopChecks: 0 } : null;
   }
   try {
     const repoHash = createHash("sha256").update(root).digest("hex");
@@ -131,7 +152,7 @@ function localRecords(root: string): Records | null {
         if (typeof rule === "string") rules.set(rule, (rules.get(rule) ?? 0) + 1);
       }
     }
-    let stopSessions = 0;
+    let stopChecks = 0;
     const since = now - DECISION_LOG_DAYS * 86_400_000;
     for (const name of readdirSync(dir)) {
       if (!/^(?:cc|codex|agy)-[0-9a-f]{64}\.json$/.test(name)) continue;
@@ -139,12 +160,13 @@ function localRecords(root: string): Records | null {
         const file = path.join(dir, name);
         if (statSync(file).mtimeMs < since) continue;
         const state = record(JSON.parse(readFileSync(file, "utf8")));
-        if (record(state?.["stopProgress"])?.[root] !== undefined) stopSessions++;
+        const checks = record(record(state?.["repositories"])?.[root])?.["stopChecks"];
+        if (typeof checks === "number") stopChecks += checks;
       } catch {
         // fail-open: A session file that is being replaced is not counted.
       }
     }
-    return { agents, rules, stopSessions };
+    return { agents, rules, stopChecks };
   } catch {
     // fail-open: doctor reports unreadable local records as unknown.
     return null;
@@ -152,18 +174,25 @@ function localRecords(root: string): Records | null {
 }
 
 function usesHarnessGates(root: string): boolean {
+  const dir = path.join(root, ".github/workflows");
+  let names: string[];
   try {
-    return readdirSync(path.join(root, ".github/workflows")).some(
-      (name) =>
-        /\.ya?ml$/.test(name) &&
-        /od-harness\/\.github\/workflows\/gates\.ya?ml@/.test(
-          readFileSync(path.join(root, ".github/workflows", name), "utf8"),
-        ),
-    );
+    names = readdirSync(dir);
   } catch {
     // fail-open: No readable workflow directory means no harness-gates job.
     return false;
   }
+  return names.some((name) => {
+    if (!/\.ya?ml$/.test(name)) return false;
+    try {
+      return /^\s*(?:-\s*)?uses:\s*["']?[\w.-]+\/od-harness\/\.github\/workflows\/gates\.ya?ml@/m.test(
+        readFileSync(path.join(dir, name), "utf8"),
+      );
+    } catch {
+      // fail-open: An unreadable entry is not a workflow.
+      return false;
+    }
+  });
 }
 
 export function guardrailStatus(
@@ -176,31 +205,31 @@ export function guardrailStatus(
   const records = hookLogMode() === "0" ? null : localRecords(canonical);
   const rule = (id: string) => (records ? (records.rules.get(id) ?? 0) : null);
   const stopAgents: AgentKind[] = [];
+  let stopUnknown = false;
   const hooks = (["cc", "codex", "agy"] as const).map((agent): Guardrail => {
-    const { name, events } = AGENT_HOOKS[agent];
-    const configured = configuredEvents(root, agent);
-    const complete = configured.length === events.length;
+    const { name } = AGENT_HOOKS[agent];
+    const { found, total, file } = configuredHooks(root, agent);
+    const complete = found === total;
+    const disabled = agent === "cc" && complete && claudeHooksDisabled(root);
     const trusted = agent === "codex" ? codexTrusted : true;
-    const active = complete && installed ? trusted : false;
-    if (active !== false && configured.includes("stop")) stopAgents.push(agent);
+    const active = complete && installed && !disabled ? trusted : false;
+    if (active === true) stopAgents.push(agent);
+    if (active === null) stopUnknown = true;
+    const detail = disabled
+      ? "disableAllHooks is set in Claude Code settings"
+      : file && !complete
+        ? `${found} of ${total} hooks match the generated settings; run od-harness init`
+        : undefined;
     return {
       name,
       configured: complete,
       active,
       exercised: records ? records.agents[agent] : null,
-      ...(configured.length > 0 && !complete
-        ? { detail: `${configured.length} of ${events.length} events; run od-harness init` }
-        : {}),
+      ...(detail ? { detail } : {}),
     };
   });
   const viaStop = (on: boolean): boolean | null =>
-    !on
-      ? false
-      : stopAgents.length > 0
-        ? true
-        : hooks.some((hook) => hook.active === null)
-          ? null
-          : false;
+    !on ? false : stopAgents.length > 0 ? true : stopUnknown ? null : false;
   const stopCommand = config.stopCommand !== undefined;
   const review = config.independentReview === true;
   const watched = (config.watchFiles?.length ?? 0) > 0;
@@ -211,8 +240,8 @@ export function guardrailStatus(
       name: "Stop check (hooks.stopCommand)",
       configured: stopCommand,
       active: viaStop(stopCommand),
-      exercised: records ? records.stopSessions : null,
-      ...(stopCommand ? { detail: "exercised counts sessions in which Stop ran" } : {}),
+      exercised: records ? records.stopChecks : null,
+      ...(stopCommand ? { detail: "exercised counts checks Stop ran or reused" } : {}),
     },
     {
       name: "Independent review (hooks.independentReview)",
@@ -230,9 +259,11 @@ export function guardrailStatus(
     {
       name: "OS sandbox (hooks.sandbox)",
       configured: sandbox,
-      active: sandbox ? readProjectFile(root, SANDBOX_RECORD) !== undefined : false,
+      active: sandbox ? null : false,
       exercised: null,
-      ...(sandbox ? { detail: "the OS enforces it; nothing records its use" } : {}),
+      ...(sandbox
+        ? { detail: "run od-harness init --check to verify the settings; the OS enforces it" }
+        : {}),
     },
     {
       name: "CI gates (harness-gates workflow)",

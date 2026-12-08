@@ -173,9 +173,14 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     }
     if (fields.sandbox !== undefined) result.sandbox = sandboxAgents(fields.sandbox);
     if (fields.watchFiles === true) result.watchFiles = DEFAULT_WATCH_FILES;
-    else if (Array.isArray(fields.watchFiles))
+    else if (Array.isArray(fields.watchFiles)) {
       result.watchFiles = strings(fields.watchFiles, "watchFiles");
-    else if (fields.watchFiles !== undefined && fields.watchFiles !== false) {
+      if (result.watchFiles.some((pattern) => /[{}[\]]|^!/.test(pattern))) {
+        throw new HarnessConfigError(
+          `${HARNESS_CONFIG}: hooks.watchFiles patterns support only *, ** and ?; list each alternative as its own pattern`,
+        );
+      }
+    } else if (fields.watchFiles !== undefined && fields.watchFiles !== false) {
       throw new HarnessConfigError(
         `${HARNESS_CONFIG}: hooks.watchFiles must be a boolean or a list of path patterns`,
       );

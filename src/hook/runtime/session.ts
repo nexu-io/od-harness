@@ -410,6 +410,7 @@ export async function stop(
         entry.dirty = repo.config.independentReview === true;
         return "verified";
       }
+      if (reused || checked) entry.stopChecks = (entry.stopChecks ?? 0) + 1;
       if (reused) {
         setStopUnverified(repo.root, false);
         entry.dirty = repo.config.independentReview === true;

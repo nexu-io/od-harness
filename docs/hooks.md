@@ -137,7 +137,8 @@ default.
 `**/__snapshots__/**`, `**/*.snap`, `**/fixtures/**`, `**/testdata/**`, `**/golden/**`,
 `.harness/**`, `.oxlintrc.json`, `oxlint-suppressions.json`, `**/vitest.config.*`,
 `**/vitest.workspace.*`, `**/jest.config.*`, `**/playwright.config.*`, `**/tsconfig*.json`,
-`knip.json` and `.github/workflows/**`. A list of path patterns replaces these defaults. Stop
+`knip.json` and `.github/workflows/**`. A list of path patterns replaces these defaults. Patterns
+use `*`, `**` and `?`; braces, character classes and negation are rejected. Stop
 compares the worktree with the merge base of the Stop base (`OD_HARNESS_BASE`, `verify.base` or
 `origin/main`) and counts committed, uncommitted, untracked and deleted files, but only in a
 repository the session changed. When the base cannot be resolved the notice is skipped.
@@ -205,7 +206,8 @@ Estimating a false-positive rate also requires identifying which interventions
 were incorrect.
 
 Each Stop that reports watched files ([Watched files](#watched-files)) adds one row
-with rule ID `watched-files` and decision `allow-with-notice`.
+with rule ID `watched-files` and decision `allow-with-notice`. The report counts these
+rows separately as `watchedFiles`, outside the decision totals and the intervention ranking.
 
 Each independently triggered Stop review adds one row with rule ID
 `independent-review`, verdict `reviewResult` (`clean`, `finding` or `unavailable`)

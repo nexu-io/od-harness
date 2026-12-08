@@ -12,6 +12,7 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { childEnv } from "../../src/cli/child-env.ts";
 import { DEFAULT_WATCH_FILES, readHarnessHooks } from "../../src/cli/config.ts";
@@ -214,6 +215,36 @@ describe("watched files advisory", () => {
     expect(allowed.decision).toBe("allow");
     expect(allowed.notice).toContain("The od-harness Stop check failed");
     expect(allowed.notice).toContain("- src/a.test.ts");
+    const dir = readdirSync(tmp).find((name) => name.startsWith("od-harness")) ?? "";
+    const checks = readdirSync(path.join(tmp, dir))
+      .filter((name) => /^codex-[0-9a-f]{64}\.json$/.test(name))
+      .map(
+        (name) =>
+          JSON.parse(readFileSync(path.join(tmp, dir, name), "utf8")) as {
+            repositories: Record<string, { stopChecks?: number }>;
+          },
+      )
+      .map((state) => state.repositories[realpathSync.native(root)]?.stopChecks);
+    expect(checks).toEqual([1]);
+  });
+
+  it("counts notices apart from tool decisions in hooks report", () => {
+    configure({ watchFiles: true });
+    write("src/a.test.ts", "export const t = 2;\n");
+    edited("cc", "src/a.test.ts");
+    stop("cc");
+    const result = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL("../../src/cli/index.ts", import.meta.url)),
+        "hooks",
+        "report",
+        "--format",
+        "json",
+      ],
+      { cwd: root, env: childEnv({ TMPDIR: tmp, TEMP: tmp, TMP: tmp }), encoding: "utf8" },
+    );
+    expect(JSON.parse(result.stdout)).toMatchObject({ total: 0, watchedFiles: 1, topRules: [] });
   });
 });
 
@@ -227,8 +258,16 @@ describe("hooks.watchFiles", () => {
     expect(readHarnessHooks(root).watchFiles).toEqual(expected);
   });
 
-  it.each(["yes", [""], [1], {}])("rejects %j", (value) => {
+  it.each([
+    { value: "yes", error: "must be a boolean" },
+    { value: [""], error: "non-empty strings" },
+    { value: [1], error: "non-empty strings" },
+    { value: {}, error: "must be a boolean" },
+    { value: ["src/{a,b}.ts"], error: "support only" },
+    { value: ["[ab].ts"], error: "support only" },
+    { value: ["!src/**"], error: "support only" },
+  ])("rejects $value", ({ value, error }) => {
     write(".harness/config.json", JSON.stringify({ hooks: { watchFiles: value } }));
-    expect(() => readHarnessHooks(root)).toThrow("hooks.watchFiles must");
+    expect(() => readHarnessHooks(root)).toThrow(error);
   });
 });

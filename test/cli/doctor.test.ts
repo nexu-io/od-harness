@@ -252,9 +252,9 @@ describe("guardrail summary", () => {
       path.join(stateDir(), `cc-${"a".repeat(64)}.json`),
       JSON.stringify({
         version: 1,
-        repositories: {},
         pending: {},
         stopProgress: { [root]: { blocks: 0 } },
+        repositories: { [root]: { stopChecks: 2 }, "/elsewhere": { stopChecks: 5 } },
       }),
       { mode: 0o600 },
     );
@@ -265,7 +265,7 @@ describe("guardrail summary", () => {
       "Claude Code hooks: true true 2",
       "Codex hooks: true true 0",
       "Antigravity hooks: true true 1",
-      "Stop check: true true 1",
+      "Stop check: true true 2",
       "Independent review: false false 0",
       "Watched files advisory: true true 1",
       "OS sandbox: false false null",
@@ -289,6 +289,56 @@ describe("guardrail summary", () => {
       "Antigravity hooks: true false null",
       "Stop check: true false null",
     ]);
-    expect(result.guardrails[0]?.detail).toBe("4 of 5 events; run od-harness init");
+    expect(result.guardrails[0]?.detail).toBe(
+      "4 of 5 hooks match the generated settings; run od-harness init",
+    );
+  });
+
+  it("reports Stop guardrails as unknown when the only Stop hook is an unverifiable Codex hook", async () => {
+    repo.remove(".claude/settings.json");
+    repo.remove(".agents/hooks.json");
+    // A Codex CLI that cannot answer: trust is unknown, not refused.
+    if (process.platform === "win32") {
+      repo.write("bin/codex.cmd", "@exit /b 1\r\n");
+    } else {
+      repo.write("bin/codex", "#!/bin/sh\nexit 1\n");
+      chmodSync(path.join(repo.dir, "bin/codex"), 0o755);
+    }
+    const result = await runDoctor(repo.dir);
+    expect(summary(result.guardrails).slice(0, 6)).toEqual([
+      "Claude Code hooks: false false 0",
+      "Codex hooks: true null 0",
+      "Antigravity hooks: false false 0",
+      "Stop check: true null 0",
+      "Independent review: false false 0",
+      "Watched files advisory: true null 0",
+    ]);
+  });
+
+  it("does not count disabled, moved or weakened hooks", async () => {
+    server();
+    const settings = JSON.parse(JSON.stringify(claudeSettings(undefined, "settings"))) as {
+      hooks: Record<string, { hooks: Record<string, unknown>[] }[]>;
+    };
+    repo.write(".claude/settings.local.json", JSON.stringify({ disableAllHooks: true }));
+    const disabled = await runDoctor(repo.dir);
+    expect(disabled.guardrails[0]).toMatchObject({
+      configured: true,
+      active: false,
+      detail: "disableAllHooks is set in Claude Code settings",
+    });
+    repo.remove(".claude/settings.local.json");
+    delete settings.hooks["PreToolUse"]?.[0]?.hooks[0]?.["onFailure"];
+    repo.write(".claude/settings.json", JSON.stringify(settings));
+    repo.write(
+      ".agents/hooks.json",
+      JSON.stringify({ backup: AGY_SETTINGS["od-harness"], "od-harness": {} }),
+    );
+    const weakened = await runDoctor(repo.dir);
+    expect(summary(weakened.guardrails).slice(0, 3)).toEqual([
+      "Claude Code hooks: false false 0",
+      "Codex hooks: true true 0",
+      "Antigravity hooks: false false 0",
+    ]);
   });
 });
