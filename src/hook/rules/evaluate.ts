@@ -164,14 +164,38 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
 }
 
 /** Extract target files and per-file patch snippets from Codex `apply_patch` input. */
+/** A unified diff header path without its `a/` or `b/` prefix and timestamp; null for /dev/null. */
+function unifiedPath(text: string): string | null {
+  const file = text.replace(/\t.*$/, "").trim();
+  if (file === "/dev/null") return null;
+  return file.replace(/^[ab]\//, "");
+}
+
+interface UnifiedSection {
+  paths: string[];
+  whole: boolean;
+  hunks: boolean;
+  lines: string[];
+}
+
+/**
+ * Targets of a Codex `apply_patch` call, in patch order. Adding, deleting or moving a file replaces
+ * all of its content (`fullOverwrite`), as a whole-file write does on the other agents. Unified
+ * diffs are read file by file: creation, deletion and renames mark only their own file, and hunk
+ * lines counted by their `@@` header are never read as file headers.
+ */
 export function extractApplyPatchTargets(patchText: string): EditTarget[] {
   const targets: EditTarget[] = [];
   const lines = patchText.replaceAll("\r\n", "\n").split("\n");
-  // A unified diff that creates or deletes a file replaces its whole content.
-  const unifiedWhole = lines.some((line) => /^(?:\+\+\+|---)\s+\/dev\/null\s*$/.test(line));
   let currentPath: string | null = null;
   let currentWhole = false;
+  let currentMove: string | null = null;
   let currentSnippet: string[] = [];
+  const unified: { section: UnifiedSection | null; old: number; new: number } = {
+    section: null,
+    old: 0,
+    new: 0,
+  };
 
   const flush = (): void => {
     if (currentPath !== null) {
@@ -180,42 +204,105 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
         contentHint: currentSnippet.join("\n"),
         ...(currentWhole ? { fullOverwrite: true } : {}),
       });
+      if (currentMove !== null) targets.push({ path: currentMove, fullOverwrite: true });
     }
     currentPath = null;
     currentWhole = false;
+    currentMove = null;
     currentSnippet = [];
   };
+  const close = (): void => {
+    const { section } = unified;
+    if (section) {
+      for (const file of new Set(section.paths)) {
+        targets.push({
+          path: file,
+          contentHint: section.lines.join("\n"),
+          ...(section.whole ? { fullOverwrite: true } : {}),
+        });
+      }
+    }
+    unified.section = null;
+  };
+  const open = (): UnifiedSection => {
+    close();
+    const section = { paths: [], whole: false, hunks: false, lines: [] };
+    unified.section = section;
+    return section;
+  };
 
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] ?? "";
+    const section = unified.section;
+    if (section && (unified.old > 0 || unified.new > 0)) {
+      // Inside a counted hunk: every line is content.
+      section.lines.push(line);
+      if (line.startsWith("-")) unified.old--;
+      else if (line.startsWith("+")) unified.new--;
+      else if (!line.startsWith("\\")) {
+        unified.old--;
+        unified.new--;
+      }
+      continue;
+    }
     const match = /^\*\*\*\s+(Update|Add|Delete)\s+File:\s+(.+)$/.exec(line);
     if (match?.[2]) {
       flush();
+      close();
       currentPath = match[2].trim();
       // Adding over an existing file or deleting one replaces all of its content.
       currentWhole = match[1] !== "Update";
       continue;
     }
     const moveMatch = /^\*\*\*\s+Move\s+to:\s+(.+)$/.exec(line);
-    if (moveMatch?.[1]) {
-      // The source path loses its content and the destination receives all of it.
+    if (moveMatch?.[1] && currentPath !== null) {
+      // The source loses its content and the destination receives all of it.
       currentWhole = true;
-      targets.push({ path: moveMatch[1].trim(), fullOverwrite: true });
-      continue;
-    }
-    const unifiedMatch = /^(?:\+\+\+|---)\s+[ab]\/(.+)$/.exec(line);
-    if (unifiedMatch?.[1] && currentPath === null) {
-      targets.push({
-        path: unifiedMatch[1].trim(),
-        contentHint: patchText,
-        ...(unifiedWhole ? { fullOverwrite: true } : {}),
-      });
+      currentMove = moveMatch[1].trim();
       continue;
     }
     if (currentPath !== null) {
       currentSnippet.push(line);
+      continue;
     }
+    const git = /^diff --git (?:a\/)?(.+?) (?:b\/)?(.+)$/.exec(line);
+    if (git?.[1] && git[2]) {
+      const opened = open();
+      opened.paths.push(git[1], git[2]);
+      if (git[1] !== git[2]) opened.whole = true;
+      continue;
+    }
+    const next = lines[index + 1];
+    if (line.startsWith("--- ") && next?.startsWith("+++ ")) {
+      const opened = section && !section.hunks ? section : open();
+      const before = unifiedPath(line.slice(4));
+      const after = unifiedPath(next.slice(4));
+      for (const file of [before, after]) if (file) opened.paths.push(file);
+      if (before === null || after === null || before !== after) opened.whole = true;
+      index++;
+      continue;
+    }
+    if (!section) continue;
+    const extended = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
+    if (extended?.[1]) {
+      section.paths.push(extended[1]);
+      section.whole = true;
+      continue;
+    }
+    if (/^(?:new|deleted) file mode /.test(line)) {
+      section.whole = true;
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+    if (line.startsWith("@@")) section.hunks = true;
+    if (hunk) {
+      unified.old = Number(hunk[1] ?? 1);
+      unified.new = Number(hunk[2] ?? 1);
+    }
+    section.lines.push(line);
   }
   flush();
+  close();
   return targets;
 }
 

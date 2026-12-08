@@ -145,7 +145,9 @@ A finding gives the writer a path, line and correction. Claude Code and Codex re
 ## Local decision log
 
 Each `pre-bash` and `pre-edit` decision adds one JSON line, including plain
-allows. Records contain the UTC time, agent, event, decision, rule ID, a
+allows. The event names the kind of call, so a Codex `apply_patch`, which
+Codex sends to the `pre-bash` hook, is recorded as `pre-edit` like edits on
+the other agents. Records contain the UTC time, agent, event, decision, rule ID, a
 static reason, and SHA-256 hashes of the resolved repository root and the
 shell command or edit target path. An edit target is hashed as its path
 relative to the repository root, or as its resolved absolute path outside the

@@ -175,7 +175,7 @@ function buildCcOrCodexInput(
 
 function normalizeCcPayload(event: HookEventKind, payload: JsonRecord): NormalizedHookInput {
   const cwd = asString(payload["cwd"]);
-  if (cwd === null && isPreToolEvent(event)) {
+  if (!cwd && isPreToolEvent(event)) {
     throw new HookPayloadError("MISSING_FIELD", "Claude Code PreToolUse payload is missing 'cwd'.");
   }
 
@@ -230,7 +230,7 @@ function normalizeCcPayload(event: HookEventKind, payload: JsonRecord): Normaliz
  */
 function normalizeCodexPayload(event: HookEventKind, payload: JsonRecord): NormalizedHookInput {
   const cwd = asString(payload["cwd"]);
-  if (cwd === null && isPreToolEvent(event)) {
+  if (!cwd && isPreToolEvent(event)) {
     throw new HookPayloadError("MISSING_FIELD", "Codex PreToolUse payload is missing 'cwd'.");
   }
 
@@ -286,7 +286,7 @@ function normalizeCodexPayload(event: HookEventKind, payload: JsonRecord): Norma
 
 function normalizeAgyPayload(event: HookEventKind, payload: JsonRecord): NormalizedHookInput {
   const cwd = asString(payload["cwd"]);
-  if (cwd === null && isPreToolEvent(event)) {
+  if (!cwd && isPreToolEvent(event)) {
     throw new HookPayloadError("MISSING_FIELD", "Antigravity PreToolUse payload is missing 'cwd'.");
   }
 

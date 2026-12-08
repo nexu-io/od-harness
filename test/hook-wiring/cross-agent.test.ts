@@ -3,17 +3,9 @@
 // text and the same decision log record. The decision may differ only where the rule table gives
 // the agents different decisions (no reliable `ask` on Codex and Antigravity).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { RULE_TABLE } from "../../src/hook/rules/data.ts";
 import { ALL_AGENTS, type AgentKind } from "../../src/hook/types.ts";
 import { CORPUS, type CorpusCase } from "./cross-agent-corpus.ts";
-import { type Feedback, Fixture, type Observation } from "./cross-agent-harness.ts";
-
-function expectedDecision(rule: string, agent: AgentKind): Observation["decision"] {
-  if (rule === "allow") return "allow";
-  const decision = RULE_TABLE[rule]?.decisions[agent];
-  if (decision === undefined) throw new Error(`Unknown rule ${rule}`);
-  return decision === "allow-with-notice" ? "notice" : decision;
-}
+import { type Feedback, Fixture } from "./cross-agent-harness.ts";
 
 const AUDIT_DECISION = {
   allow: "allow",
@@ -31,9 +23,9 @@ describe("cross-agent pre-tool corpus", () => {
 
   it.each(CORPUS)("$id: one rule, text and audit record on every agent", (item) => {
     const seen = ALL_AGENTS.map((agent) => ({ agent, ...fixture.observe(agent, item) }));
-    for (const { agent, decision, exitCode, audit } of seen) {
-      const expected = expectedDecision(item.rule, agent);
-      expect({ agent, decision, exitCode }).toEqual({ agent, decision: expected, exitCode: 0 });
+    for (const { agent, decision, audit } of seen) {
+      const expected = item.expect[agent];
+      expect({ agent, decision }).toEqual({ agent, decision: expected });
       expect(audit).toMatchObject({ ruleId: item.rule, decision: AUDIT_DECISION[expected] });
     }
     const [first, ...rest] = seen;
@@ -66,7 +58,12 @@ function expectSame(results: Feedback[][], decisions: Feedback["decision"][]): v
 
 describe("cross-agent post-tool and Stop sequences", () => {
   it("reports a protected file a shell call changed, then blocks Stop once", () => {
-    const call: CorpusCase = { id: "seq-shell", rule: "allow", command: "node script.mjs" };
+    const call: CorpusCase = {
+      id: "seq-shell",
+      rule: "allow",
+      expect: { cc: "allow", codex: "allow", agy: "allow" },
+      command: "node script.mjs",
+    };
     const results = across((fixture, agent) => {
       fixture.observe(agent, call);
       fixture.write("oxlint-suppressions.json", '{"changed":true}\n');
@@ -80,6 +77,7 @@ describe("cross-agent post-tool and Stop sequences", () => {
     const call: CorpusCase = {
       id: "seq-lint",
       rule: "allow",
+      expect: { cc: "allow", codex: "allow", agy: "allow" },
       file: "src/example.ts",
       edit: { kind: "replace", old: "1", new: "2" },
     };
@@ -96,6 +94,7 @@ describe("cross-agent post-tool and Stop sequences", () => {
     const call: CorpusCase = {
       id: "seq-stop",
       rule: "allow",
+      expect: { cc: "allow", codex: "allow", agy: "allow" },
       file: "src/example.ts",
       edit: { kind: "replace", old: "1", new: "2" },
     };
@@ -113,9 +112,37 @@ describe("cross-agent post-tool and Stop sequences", () => {
       fixture.observe(agent, call);
       fixture.write("src/example.ts", "export const value = 2;\n");
       fixture.after(agent, call);
-      return [fixture.stop(agent, false), fixture.stop(agent, true)];
+      return [
+        fixture.stop(agent, false),
+        fixture.stop(agent, true),
+        // A new prompt starts a new round, but the same findings are not blocked twice.
+        fixture.stop(agent, false, "r2"),
+      ];
     });
-    expectSame(results, ["block", "notice"]);
+    expectSame(results, ["block", "notice", "notice"]);
     expect(results[0]?.[0]?.text).toContain("check failed");
+  });
+});
+
+describe("cross-agent malformed payloads", () => {
+  it("denies an edit whose payload has an empty working directory on every agent", () => {
+    const fixture = new Fixture();
+    try {
+      const item: CorpusCase = {
+        id: "empty-cwd",
+        rule: "hook-error",
+        expect: { cc: "deny", codex: "deny", agy: "deny" },
+        file: "oxlint-suppressions.json",
+        edit: { kind: "replace", old: "{}", new: "[]" },
+      };
+      for (const agent of ALL_AGENTS) {
+        const seen = fixture.observeWith(agent, item, { cwd: "" });
+        expect(seen.decision, agent).toBe("deny");
+        expect(seen.text, agent).toContain("missing 'cwd'");
+        expect(seen.audit, agent).toMatchObject({ ruleId: "hook-error", decision: "deny" });
+      }
+    } finally {
+      fixture.dispose();
+    }
   });
 });

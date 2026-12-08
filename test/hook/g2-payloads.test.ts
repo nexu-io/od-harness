@@ -11,6 +11,10 @@ import {
   type HookEventKind,
 } from "../../src/hook/index.ts";
 
+function wholeTargets(text: string): unknown[] {
+  return extractApplyPatchTargets(text).map(({ path, fullOverwrite }) => [path, fullOverwrite]);
+}
+
 interface G2PayloadFixture {
   readonly id: string;
   readonly source: string;
@@ -464,8 +468,8 @@ describe("G2 raw payloads, Codex documented payloads, and total fixture budget",
     ].join("\n");
     const targets = extractApplyPatchTargets(patch);
     expect(targets.map((t) => t.path)).toEqual([
-      ".oxlintrc.json",
       "src/a.ts",
+      ".oxlintrc.json",
       ".harness/size-baseline.json",
     ]);
   });
@@ -492,16 +496,50 @@ describe("G2 raw payloads, Codex documented payloads, and total fixture budget",
     ).toEqual([
       ["AGENTS.md", true],
       ["docs/AGENTS.md", true],
-      ["b/AGENTS.md", true],
       ["a/AGENTS.md", true],
+      ["b/AGENTS.md", true],
       ["src/a.ts", undefined],
     ]);
-    const created = ["--- /dev/null", "+++ b/AGENTS.md", "@@ -0,0 +1 @@", "+# New"].join("\n");
-    expect(extractApplyPatchTargets(created)).toMatchObject([
-      { path: "AGENTS.md", fullOverwrite: true },
+    // One target per file; creation, deletion and renames mark only their own file.
+    expect(
+      wholeTargets(
+        [
+          "--- /dev/null",
+          "+++ b/new.ts",
+          "@@ -0,0 +1 @@",
+          "+a",
+          "--- a/AGENTS.md\t2026-01-01",
+          "+++ b/AGENTS.md\t2026-01-02",
+          "@@ -1 +1 @@",
+          "-a",
+          "+b",
+        ].join("\n"),
+      ),
+    ).toEqual([
+      ["new.ts", true],
+      ["AGENTS.md", undefined],
     ]);
-    const updated = ["--- a/AGENTS.md", "+++ b/AGENTS.md", "@@", "-a", "+b"].join("\n");
-    expect(extractApplyPatchTargets(updated)[0]).not.toHaveProperty("fullOverwrite");
+    expect(
+      wholeTargets(
+        "diff --git a/AGENTS.md b/docs/a.md\nrename from AGENTS.md\nrename to docs/a.md",
+      ),
+    ).toEqual([
+      ["AGENTS.md", true],
+      ["docs/a.md", true],
+    ]);
+    // Counted hunk lines that look like file headers stay content of their file.
+    const hunk = extractApplyPatchTargets(
+      [
+        "--- a/AGENTS.md",
+        "+++ b/AGENTS.md",
+        "@@ -1,3 +1,3 @@",
+        "--- removed",
+        "+++ added",
+        " <!-- od-harness:begin v1 sha256=0 -->",
+      ].join("\n"),
+    );
+    expect(hunk.map(({ path }) => path)).toEqual(["AGENTS.md"]);
+    expect(hunk[0]?.contentHint).toContain("od-harness:begin");
   });
 
   it("asks Codex for code owner review when a patch replaces AGENTS.md", () => {

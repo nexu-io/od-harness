@@ -54,9 +54,12 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
       },
       async handler(input) {
         if (event === "pre-invocation") return preInvocation(io, input);
-        if (log) log.input = input;
         const { project, active, cwd, notice } = repositories(input, processCwd, io);
-        if (log) log.repoRoot = active.root;
+        if (log) {
+          // Log the resolved directory that policy used, so edit targets hash the same everywhere.
+          log.input = { ...input, cwd };
+          log.repoRoot = active.root;
+        }
         const repos =
           project === active
             ? [project]
@@ -199,7 +202,17 @@ export async function runHook(agent: string, event: string): Promise<void> {
     }
     if (log && (event === "pre-bash" || event === "pre-edit")) {
       const outcome = log.result?.output === output ? log.result.outcome : undefined;
-      recordDecision(agent, event, log.input, log.repoRoot, outcome, mode === "full");
+      // Codex routes apply_patch through pre-bash; the record names the kind of call, as policy does.
+      const input = log.input;
+      const kind =
+        input === undefined
+          ? event
+          : input.command !== null
+            ? "pre-bash"
+            : input.editTargets.length > 0
+              ? "pre-edit"
+              : event;
+      recordDecision(agent, kind, input, log.repoRoot, outcome, mode === "full");
     }
   } else {
     output = renderUnknownRouteError(agent, event);
