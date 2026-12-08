@@ -145,10 +145,14 @@ A finding gives the writer a path, line and correction. Claude Code and Codex re
 ## Local decision log
 
 Each `pre-bash` and `pre-edit` decision adds one JSON line, including plain
-allows. Records contain the UTC time, agent, event, decision, rule ID, a
+allows. The event names the kind of call, so a Codex `apply_patch`, which
+Codex sends to the `pre-bash` hook, is recorded as `pre-edit` like edits on
+the other agents. Records contain the UTC time, agent, event, decision, rule ID, a
 static reason, and SHA-256 hashes of the resolved repository root and the
-shell command or edit target path. A multi-file edit hashes the JSON array of
-target paths in payload order. Unavailable inputs have null hashes. Runtime
+shell command or edit target path. An edit target is hashed as its path
+relative to the repository root, or as its resolved absolute path outside the
+repository, so the same file has the same hash on every agent. A multi-file
+edit hashes the JSON array of target paths in payload order. Unavailable inputs have null hashes. Runtime
 failures that block the call use the `hook-error` rule ID. Notices issued by a
 policy rule use that rule's ID.
 
@@ -187,6 +191,12 @@ the decision log. The report includes `independentReview.triggered` and
 verdict. Replaying a notice on continuation adds no attempt.
 
 ## Three-agent capability and verification matrix
+
+`test/hook-wiring/cross-agent.test.ts` sends one corpus of tool calls to all three agents in
+their own payload shapes, through the installed hook commands. Each call must give every agent
+the same rule, message text and decision log record. Only the decision may differ, and only where
+the rule matrix below assigns the agents different decisions. Post-tool feedback and Stop are
+compared the same way.
 
 | Capability                    | Claude Code (`cc`, 2.1.332 — G2 verified)                                                                            | Antigravity (`agy`, 1.5.21 — G2 verified)                                                                                                                                                                                                                                                                                                                                                                                        | Codex (`codex`, 0.171 — **pending live-machine verification**)                                                                                                                                                         |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -231,7 +241,7 @@ Paths are normalized (POSIX `/` and Windows `\` separators, `.` and `..` resolut
 - `package.json`, lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`), `pnpm-workspace.yaml`
 - `.gitattributes`
 - `.claude/settings.json`, `.claude/settings.local.json`, `.codex/config.toml`, `.agents/plugins/**`
-- `AGENTS.md` (for edit tools, gated **only** when the edit touches `<!-- od-harness:begin … -->` / `<!-- od-harness:end -->` or overwrites the whole file; shell writes to `AGENTS.md` are always denied)
+- `AGENTS.md` (for edit tools, gated **only** when the edit touches `<!-- od-harness:begin … -->` / `<!-- od-harness:end -->` or replaces the whole file, including a Codex patch that adds, deletes or moves it; shell writes to `AGENTS.md` are always denied)
 - Repository additions in `hooks.gateFiles`
 
 Edits and shell writes with a resolved protected path report a next step for that file. Split files that exceed the base commit's size budget and stage source renames with `git mv`. Fix lint violations and use `od-harness baseline move <from> <to>` to carry existing suppressions across a rename. Run `od-harness init` to regenerate managed hook configuration and skill copies, or `od-harness agents sync` to refresh the managed `AGENTS.md` block. Use an edit tool for changes to gate settings and request code owner review in the PR. For repository-specific `hooks.denyFiles` entries, ask the repository owner to make the change and explain it in the PR.

@@ -164,45 +164,172 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
 }
 
 /** Extract target files and per-file patch snippets from Codex `apply_patch` input. */
+/** A unified diff header path without its `a/` or `b/` prefix and timestamp; null for /dev/null. */
+function unifiedPath(text: string): string | null {
+  const file = text.replace(/\t.*$/, "").trim();
+  if (file === "/dev/null") return null;
+  return file.replace(/^[ab]\//, "");
+}
+
+interface UnifiedSection {
+  paths: string[];
+  /** Paths from an ambiguous `diff --git` line, used only when no other header names the file. */
+  fallback: string[];
+  whole: boolean;
+  hunks: boolean;
+}
+
+/** The paths of a `diff --git` line: one path when both sides are equal, else a best split. */
+function gitHeaderPaths(rest: string): { paths: string[]; exact: boolean } {
+  const half = (rest.length - 5) / 2;
+  if (Number.isInteger(half) && half > 0) {
+    const file = rest.slice(2, 2 + half);
+    if (rest === `a/${file} b/${file}`) return { paths: [file], exact: true };
+  }
+  const plain = (rest.length - 1) / 2;
+  if (
+    Number.isInteger(plain) &&
+    plain > 0 &&
+    rest === `${rest.slice(0, plain)} ${rest.slice(0, plain)}`
+  )
+    return { paths: [rest.slice(0, plain)], exact: true };
+  const split = rest.lastIndexOf(" b/");
+  return split > 0
+    ? { paths: [rest.slice(0, split).replace(/^a\//, ""), rest.slice(split + 3)], exact: false }
+    : { paths: [rest], exact: false };
+}
+
+/**
+ * Targets of a Codex `apply_patch` call, in patch order. Adding, deleting or moving a file replaces
+ * all of its content (`fullOverwrite`), as a whole-file write does on the other agents. Unified
+ * diffs are read file by file: creation, deletion and renames mark only their own file, and hunk
+ * lines counted by their `@@` header are never read as file headers.
+ */
 export function extractApplyPatchTargets(patchText: string): EditTarget[] {
   const targets: EditTarget[] = [];
   const lines = patchText.replaceAll("\r\n", "\n").split("\n");
   let currentPath: string | null = null;
+  let currentWhole = false;
+  let currentMove: string | null = null;
   let currentSnippet: string[] = [];
+  const unified: { section: UnifiedSection | null; old: number; new: number } = {
+    section: null,
+    old: 0,
+    new: 0,
+  };
 
   const flush = (): void => {
     if (currentPath !== null) {
       targets.push({
         path: currentPath,
         contentHint: currentSnippet.join("\n"),
+        ...(currentWhole ? { fullOverwrite: true } : {}),
       });
+      if (currentMove !== null) targets.push({ path: currentMove, fullOverwrite: true });
     }
     currentPath = null;
+    currentWhole = false;
+    currentMove = null;
     currentSnippet = [];
   };
+  const close = (): void => {
+    const { section } = unified;
+    if (section) {
+      const paths = section.paths.length > 0 ? section.paths : section.fallback;
+      for (const file of new Set(paths)) {
+        // The whole patch is the hint: a managed-block marker counts wherever a header split it.
+        targets.push({
+          path: file,
+          contentHint: patchText,
+          ...(section.whole ? { fullOverwrite: true } : {}),
+        });
+      }
+    }
+    unified.section = null;
+  };
+  const open = (): UnifiedSection => {
+    close();
+    const section = { paths: [], fallback: [], whole: false, hunks: false };
+    unified.section = section;
+    return section;
+  };
 
-  for (const line of lines) {
-    const match = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/.exec(line);
-    if (match?.[1]) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] ?? "";
+    const section = unified.section;
+    if (section && (unified.old > 0 || unified.new > 0)) {
+      // Inside a counted hunk, only lines its counts still allow are content. Anything else ends
+      // the hunk early and is read as a header, so an inflated count cannot hide the next file.
+      const removed = line.startsWith("-") && unified.old > 0;
+      const added = line.startsWith("+") && unified.new > 0;
+      const context = (line === "" || line.startsWith(" ")) && unified.old > 0 && unified.new > 0;
+      // A `---` line followed by `+++` is read as the next file's header even inside a hunk.
+      const header = line.startsWith("--- ") && lines[index + 1]?.startsWith("+++ ");
+      if (!header && (removed || added || context || line.startsWith("\\"))) {
+        if (removed || context) unified.old--;
+        if (added || context) unified.new--;
+        continue;
+      }
+      unified.old = 0;
+      unified.new = 0;
+    }
+    const match = /^\*\*\*\s+(Update|Add|Delete)\s+File:\s+(.+)$/.exec(line);
+    if (match?.[2]) {
       flush();
-      currentPath = match[1].trim();
+      close();
+      currentPath = match[2].trim();
+      // Adding over an existing file or deleting one replaces all of its content.
+      currentWhole = match[1] !== "Update";
       continue;
     }
     const moveMatch = /^\*\*\*\s+Move\s+to:\s+(.+)$/.exec(line);
-    if (moveMatch?.[1]) {
-      targets.push({ path: moveMatch[1].trim() });
-      continue;
-    }
-    const unifiedMatch = /^(?:\+\+\+|---)\s+[ab]\/(.+)$/.exec(line);
-    if (unifiedMatch?.[1] && currentPath === null) {
-      targets.push({ path: unifiedMatch[1].trim(), contentHint: patchText });
+    if (moveMatch?.[1] && currentPath !== null) {
+      // The source loses its content and the destination receives all of it.
+      currentWhole = true;
+      currentMove = moveMatch[1].trim();
       continue;
     }
     if (currentPath !== null) {
       currentSnippet.push(line);
+      continue;
+    }
+    if (line.startsWith("diff --git ")) {
+      const opened = open();
+      const header = gitHeaderPaths(line.slice("diff --git ".length));
+      if (header.exact) opened.paths.push(...header.paths);
+      else opened.fallback.push(...header.paths);
+      continue;
+    }
+    const next = lines[index + 1];
+    if (line.startsWith("--- ") && next?.startsWith("+++ ")) {
+      const opened = section && !section.hunks ? section : open();
+      const before = unifiedPath(line.slice(4));
+      const after = unifiedPath(next.slice(4));
+      for (const file of [before, after]) if (file) opened.paths.push(file);
+      if (before === null || after === null || before !== after) opened.whole = true;
+      index++;
+      continue;
+    }
+    if (!section) continue;
+    const extended = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
+    if (extended?.[1]) {
+      section.paths.push(extended[1]);
+      section.whole = true;
+      continue;
+    }
+    if (/^(?:new|deleted) file mode |^GIT binary patch$/.test(line)) {
+      section.whole = true;
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+    if (line.startsWith("@@")) section.hunks = true;
+    if (hunk) {
+      unified.old = Number(hunk[1] ?? 1);
+      unified.new = Number(hunk[2] ?? 1);
     }
   }
   flush();
+  close();
   return targets;
 }
 

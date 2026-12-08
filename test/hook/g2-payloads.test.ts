@@ -4,11 +4,16 @@ import { describe, expect, it } from "vitest";
 import {
   createCoreHookRegistry,
   dispatchHook,
+  evaluateEditTool,
   extractApplyPatchTargets,
   normalizeHookPayload,
   type AgentKind,
   type HookEventKind,
 } from "../../src/hook/index.ts";
+
+function wholeTargets(text: string): unknown[] {
+  return extractApplyPatchTargets(text).map(({ path, fullOverwrite }) => [path, fullOverwrite]);
+}
 
 interface G2PayloadFixture {
   readonly id: string;
@@ -463,10 +468,144 @@ describe("G2 raw payloads, Codex documented payloads, and total fixture budget",
     ].join("\n");
     const targets = extractApplyPatchTargets(patch);
     expect(targets.map((t) => t.path)).toEqual([
-      ".oxlintrc.json",
       "src/a.ts",
+      ".oxlintrc.json",
       ".harness/size-baseline.json",
     ]);
+  });
+
+  it("marks Codex patches that add, delete or move a file as whole-file changes", () => {
+    const patch = [
+      "*** Begin Patch",
+      "*** Add File: AGENTS.md",
+      "+# New",
+      "*** Delete File: docs/AGENTS.md",
+      "*** Update File: a/AGENTS.md",
+      "*** Move to: b/AGENTS.md",
+      "@@",
+      "-x",
+      "+y",
+      "*** Update File: src/a.ts",
+      "@@",
+      "-a",
+      "+b",
+      "*** End Patch",
+    ].join("\n");
+    expect(
+      extractApplyPatchTargets(patch).map(({ path, fullOverwrite }) => [path, fullOverwrite]),
+    ).toEqual([
+      ["AGENTS.md", true],
+      ["docs/AGENTS.md", true],
+      ["a/AGENTS.md", true],
+      ["b/AGENTS.md", true],
+      ["src/a.ts", undefined],
+    ]);
+    // One target per file; creation, deletion and renames mark only their own file.
+    expect(
+      wholeTargets(
+        [
+          "--- /dev/null",
+          "+++ b/new.ts",
+          "@@ -0,0 +1 @@",
+          "+a",
+          "--- a/AGENTS.md\t2026-01-01",
+          "+++ b/AGENTS.md\t2026-01-02",
+          "@@ -1 +1 @@",
+          "-a",
+          "+b",
+        ].join("\n"),
+      ),
+    ).toEqual([
+      ["new.ts", true],
+      ["AGENTS.md", undefined],
+    ]);
+    expect(
+      wholeTargets(
+        "diff --git a/AGENTS.md b/docs/a.md\nrename from AGENTS.md\nrename to docs/a.md",
+      ),
+    ).toEqual([
+      ["AGENTS.md", true],
+      ["docs/a.md", true],
+    ]);
+    // Lines that look like file headers are read as headers; the marker still counts.
+    const hunk = extractApplyPatchTargets(
+      [
+        "--- a/AGENTS.md",
+        "+++ b/AGENTS.md",
+        "@@ -1,3 +1,3 @@",
+        "--- removed",
+        "+++ added",
+        " <!-- od-harness:begin v1 sha256=0 -->",
+      ].join("\n"),
+    );
+    expect(hunk[0]?.path).toBe("AGENTS.md");
+    expect(hunk[0]?.contentHint).toContain("od-harness:begin");
+  });
+
+  it("keeps every file of a unified diff whose hunk counts lie", () => {
+    const inflated = ["--- a/safe.ts", "+++ b/safe.ts", "@@ -1,9 +1,9 @@", "-a", "+b"];
+    const deny = [
+      "--- a/oxlint-suppressions.json",
+      "+++ b/oxlint-suppressions.json",
+      "@@ -1 +1 @@",
+      "-{}",
+      "+[]",
+    ];
+    expect(wholeTargets([...inflated, ...deny].join("\n"))).toEqual([
+      ["safe.ts", undefined],
+      ["oxlint-suppressions.json", undefined],
+    ]);
+    expect(
+      wholeTargets(
+        [
+          "diff --git a/safe.ts b/safe.ts",
+          ...inflated,
+          "diff --git a/x.json b/x.json",
+          ...deny,
+        ].join("\n"),
+      ),
+    ).toEqual([
+      ["safe.ts", undefined],
+      ["x.json", undefined],
+      ["oxlint-suppressions.json", undefined],
+    ]);
+    expect(
+      wholeTargets(
+        [...inflated, "*** Update File: oxlint-suppressions.json", "@@", "-x"].join("\n"),
+      ),
+    ).toEqual([
+      ["safe.ts", undefined],
+      ["oxlint-suppressions.json", undefined],
+    ]);
+  });
+
+  it("treats binary patches as whole-file changes and reads paths with spaces", () => {
+    expect(
+      wholeTargets(
+        "diff --git a/AGENTS.md b/AGENTS.md\nindex 1..2 100644\nGIT binary patch\nliteral 3",
+      ),
+    ).toEqual([["AGENTS.md", true]]);
+    expect(
+      wholeTargets(
+        "diff --git a/my dir/a.ts b/my dir/a.ts\n--- a/my dir/a.ts\t\n+++ b/my dir/a.ts\t\n@@ -1 +1 @@\n-a\n+b",
+      ),
+    ).toEqual([["my dir/a.ts", undefined]]);
+    expect(
+      wholeTargets(
+        "diff --git a/oxlint-suppressions.json copy.txt b/oxlint-suppressions.json copy.txt\nnew file mode 100644",
+      ),
+    ).toEqual([["oxlint-suppressions.json copy.txt", true]]);
+  });
+
+  it("asks Codex for code owner review when a patch replaces AGENTS.md", () => {
+    const ctx = { agent: "codex", repoRoot: "/repo", cwd: "/repo", platform: "linux" } as const;
+    const replaced = "*** Begin Patch\n*** Add File: AGENTS.md\n+# New\n*** End Patch";
+    const appended = "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n+More notes\n*** End Patch";
+    expect(evaluateEditTool(extractApplyPatchTargets(replaced), ctx)).toMatchObject({
+      ruleId: "edit-gate-file",
+      decision: "allow-with-notice",
+    });
+    expect(evaluateEditTool(extractApplyPatchTargets(appended), ctx).decision).toBe("allow");
   });
 
   const registry = createCoreHookRegistry();
