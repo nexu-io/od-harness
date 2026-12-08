@@ -7,6 +7,8 @@ import {
   readProjectFile,
 } from "./agent-project.ts";
 import { checkCodexTrust } from "./codex-hooks.ts";
+import { readHarnessHooks } from "./config.ts";
+import { guardrailLines, guardrailStatus, type Guardrail } from "./guardrails.ts";
 import { declaredHarnessVersions } from "./harness-source.ts";
 import { shellCommand } from "./verify-process.ts";
 
@@ -49,15 +51,17 @@ function spotlightNote(root: string, platform: NodeJS.Platform): string | undefi
 export async function runDoctor(
   cwd: string,
   platform: NodeJS.Platform = process.platform,
-): Promise<{ ok: boolean; errors: string[]; notes: string[] }> {
+): Promise<{ ok: boolean; errors: string[]; notes: string[]; guardrails: Guardrail[] }> {
   const root = projectRoot(cwd);
   const errors = checkInstallation(root);
-  const notes =
-    errors.length === 0 ? [`${HARNESS_PACKAGE} is installed at the declared version.`] : [];
+  const installed = errors.length === 0;
+  const notes = installed ? [`${HARNESS_PACKAGE} is installed at the declared version.`] : [];
+  let codexTrusted: boolean | null = null;
   try {
     const trustErrors = await checkCodexTrust(root);
     errors.push(...trustErrors);
-    if (trustErrors.length === 0) notes.push("Codex project hooks are enabled and trusted.");
+    codexTrusted = trustErrors.length === 0;
+    if (codexTrusted) notes.push("Codex project hooks are enabled and trusted.");
   } catch (error) {
     errors.push(
       `Could not inspect Codex trust (${(error as Error).message}). Check that Codex CLI with hooks/list is on PATH.`,
@@ -65,5 +69,13 @@ export async function runDoctor(
   }
   const advisory = spotlightNote(root, platform);
   if (advisory) notes.push(advisory);
-  return { ok: errors.length === 0, errors, notes };
+  let guardrails: Guardrail[] = [];
+  try {
+    guardrails = guardrailStatus(root, readHarnessHooks(root), installed, codexTrusted);
+    notes.push(...guardrailLines(guardrails));
+  } catch (error) {
+    // fail-open: The guardrail summary is advisory; doctor's checks above decide the exit code.
+    notes.push(`Could not summarize guardrails (${(error as Error).message}).`);
+  }
+  return { ok: errors.length === 0, errors, notes, guardrails };
 }

@@ -22,4 +22,12 @@ If either command reports `disableAllHooks`, remove the setting from `.claude/se
 
 `od-harness doctor` checks the package under the repository's `node_modules` against the declared version. It reads project configuration and hook trust from the local Codex app-server. It starts no agent session and changes no trust settings.
 
+It then lists each guardrail in three states, `configured / active / exercised`:
+
+- **configured**: the repository asks for it. A hook set counts when every current od-harness hook command is in the agent's settings file; a partial set names the missing events.
+- **active**: it will run on this machine. Hooks need the package installed at the declared version, and Codex hooks also need trust. `unknown` means doctor cannot tell, for example when Codex cannot be inspected.
+- **exercised**: how often it ran here in the last 14 days, from the local decision log (pre-tool decisions, independent reviews, watched-file notices) and from session state (sessions in which Stop ran). `unknown` when the decision log is off (`OD_HARNESS_HOOK_LOG=0`) or unreadable, and for guardrails nothing records locally: the OS sandbox and CI.
+
+The list is informational. Only the installation and Codex trust checks above set the exit code.
+
 The repository's CI gates determine merge eligibility. Keep root `AGENTS.md` within 12,288 bytes, each instruction file within 24,000 bytes, and each instruction chain within 28,672 bytes.

@@ -37,6 +37,8 @@ export interface RepositoryState {
   protectedChanges: Record<string, FileStamp | null>;
   protectionBlocked: boolean;
   checked?: { fingerprint: string | null; status: 0 | 1 | 2; notice: string };
+  /** Hash of the watched files last reported (`hooks.watchFiles`). */
+  watched?: string;
 }
 
 export interface ReviewReservation {

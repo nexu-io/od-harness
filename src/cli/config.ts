@@ -24,7 +24,33 @@ export interface HarnessHooks extends HookConfig {
   readonly sandbox?: readonly SandboxAgent[];
   readonly stopCommand?: readonly [string, ...string[]];
   readonly base?: string;
+  /** Paths whose changes Stop reports in an advisory notice (docs/hooks.md#watched-files). */
+  readonly watchFiles?: readonly string[];
 }
+
+/** `hooks.watchFiles: true`: tests, test data and the configuration that decides whether checks pass. */
+export const DEFAULT_WATCH_FILES: readonly string[] = [
+  "**/*.test.*",
+  "**/*.spec.*",
+  "**/__tests__/**",
+  "**/test/**",
+  "**/tests/**",
+  "**/__snapshots__/**",
+  "**/*.snap",
+  "**/fixtures/**",
+  "**/testdata/**",
+  "**/golden/**",
+  ".harness/**",
+  ".oxlintrc.json",
+  "oxlint-suppressions.json",
+  "**/vitest.config.*",
+  "**/vitest.workspace.*",
+  "**/jest.config.*",
+  "**/playwright.config.*",
+  "**/tsconfig*.json",
+  "knip.json",
+  ".github/workflows/**",
+];
 
 const EXAMPLE = `{"size": {"ignore": ["path/pattern/**"]}, "clones": {"ignore": ["**/generated/**"]}}`;
 
@@ -127,6 +153,7 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     sandbox?: SandboxAgent[];
     stopCommand?: [string, ...string[]];
     base?: string;
+    watchFiles?: readonly string[];
   } = {};
   if (hooks !== undefined) {
     if (typeof hooks !== "object" || hooks === null || Array.isArray(hooks)) {
@@ -145,6 +172,14 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
       result.independentReview = fields.independentReview;
     }
     if (fields.sandbox !== undefined) result.sandbox = sandboxAgents(fields.sandbox);
+    if (fields.watchFiles === true) result.watchFiles = DEFAULT_WATCH_FILES;
+    else if (Array.isArray(fields.watchFiles))
+      result.watchFiles = strings(fields.watchFiles, "watchFiles");
+    else if (fields.watchFiles !== undefined && fields.watchFiles !== false) {
+      throw new HarnessConfigError(
+        `${HARNESS_CONFIG}: hooks.watchFiles must be a boolean or a list of path patterns`,
+      );
+    }
     if (fields.stopCommand !== undefined) {
       const command: unknown = fields.stopCommand;
       if (

@@ -93,7 +93,7 @@ od-harness unused --base <ref>        no unused files, exports, dependencies tha
 od-harness comments --base <ref>      report excess added comment lines as a notice
 od-harness baseline move <from> <to>  move lint suppression entries along with moved files
 od-harness init [--check]             generate or check repository agent configuration
-od-harness doctor                     check the installed harness version and Codex hook trust
+od-harness doctor                     check the installed version and Codex hook trust; list guardrail states
 od-harness hooks report [--days N] [--format text|json]  summarize local hook decisions
 od-harness verify [--quick | --ci --base <ref>] [--skip lint-scope] [--format text|json|github]
 od-harness --version                  print the version
