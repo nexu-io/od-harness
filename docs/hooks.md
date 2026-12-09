@@ -266,7 +266,7 @@ Paths are normalized (POSIX `/` and Windows `\` separators, `.` and `..` resolut
 - `.github/**`
 - `package.json`, lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`), `pnpm-workspace.yaml`
 - `.gitattributes`
-- `.claude/settings.json`, `.claude/settings.local.json`, `.codex/config.toml`, `.agents/plugins/**`
+- `.claude/settings.json`, `.claude/settings.local.json`, `.codex/config.toml`, `.harness/sandbox.generated.json`, `.agents/plugins/**`
 - `AGENTS.md` (for edit tools, gated **only** when the edit touches `<!-- od-harness:begin … -->` / `<!-- od-harness:end -->` or replaces the whole file, including a Codex patch that adds, deletes or moves it; shell writes to `AGENTS.md` are always denied)
 - Repository additions in `hooks.gateFiles`
 

@@ -169,16 +169,19 @@ pnpm hit-compare <snapshot-dir>...  # ESLint vs Oxlint hits on real code (after 
 pnpm overhead [--repo <dir>]        # bytes, estimated tokens and wall time each hook adds per call (after pnpm build)
 ```
 
-| Path                      | Contents                                                                                                                    |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `src/plugin/`             | the `od` plugin: one file per rule in `rules/`, shared helpers in `utils/`                                                  |
-| `src/eslint-comments/`    | the eslint-comments plugin as the presets load it (bundled into dist): upstream rules with the Oxlint fixes of `wrapper.ts` |
-| `src/cli/`                | `od-harness lint-scope`, `size`, `ratchet`, `clones`, `unused` and `baseline move`                                          |
-| `presets/`                | consumer presets; `presets/rules/` holds the rule sets without the plugin binding                                           |
-| `test/`                   | RuleTester cases (`test/rules/*.cases.ts`), Oxlint conformance, CLI, presets, workflow tests                                |
-| `docs/`                   | rule pages, adoption guide, decision records; upstream issue drafts (`docs/upstream/`, not packed)                          |
-| `tools/ts-eslint-parser/` | tests and `scripts/hit-compare.ts` only: typescript-eslint's parser pinned to TypeScript 6                                  |
-| `scripts/`                | `smoke-pack.ts`, `trial.ts`, `hit-compare.ts`, `overhead.ts`, `check-harness-source.ts` and `check-harness-bin.ts`          |
+| Path                      | Contents                                                                                                                                                                                                  |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/plugin/`             | the `od` plugin: one file per rule in `rules/`, shared helpers in `utils/`                                                                                                                                |
+| `src/eslint-comments/`    | the eslint-comments plugin as the presets load it (bundled into dist): upstream rules with the Oxlint fixes of `wrapper.ts`                                                                               |
+| `src/config.ts`           | the `./config` export: the `OxlintConfig` type and preset paths                                                                                                                                           |
+| `src/cli/`                | the `od-harness` command: `lint-scope`, `size`, `ratchet`, `clones`, `unused`, `comments`, `baseline move`, `agents`, `verify`, `init`, `doctor` and `hooks report`; `report.ts` is the `./report` export |
+| `src/hook/`               | the agent hooks: shell parsing (`shell/`), policy rules (`rules/`), protected paths, agent adapters (`adapters/`) and the runtime behind the `./hook` export (`runtime/`)                                 |
+| `presets/`                | consumer presets; `presets/rules/` holds the rule sets without the plugin binding                                                                                                                         |
+| `test/`                   | RuleTester cases (`test/rules/*.cases.ts`), Oxlint conformance, CLI, presets, workflow tests                                                                                                              |
+| `docs/`                   | rule pages, adoption guide, decision records; upstream issue drafts (`docs/upstream/`, not packed)                                                                                                        |
+| `tools/ts-eslint-parser/` | tests and `scripts/hit-compare.ts` only: typescript-eslint's parser pinned to TypeScript 6                                                                                                                |
+| `scripts/`                | `smoke-pack.ts`, `trial.ts`, `hit-compare.ts`, `overhead.ts`, `check-harness-source.ts` and `check-harness-bin.ts`                                                                                        |
+| `skills/`                 | agent skills that `od-harness init` installs into a repository (`od-feature-intake`, `od-pre-pr-review`)                                                                                                  |
 
 This repository lints itself with the base rule set (`.oxlintrc.json` loads both plugins from `src/`) and, as od-platform does, the `import` and `vitest` plugins, the `suspicious` category, `typescript/no-explicit-any` and `import/no-cycle`. `vitest/valid-expect` allows Vitest's message argument (`expect(value, message)`), `vitest/expect-expect` counts helpers named `expect*` and `assert*` as assertions, and `vitest/valid-title` accepts test names taken from fixtures. `unicorn/no-array-sort` requires `toSorted()`. `vitest/no-conditional-expect` stays off because the table-driven tests only check a message in the cases that expect one. Splitting those tables would duplicate them.
 
