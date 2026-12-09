@@ -25,6 +25,16 @@ const entry = new URL("../../src/hook/runtime/index.ts", import.meta.url);
 const cli = fileURLToPath(new URL("../../src/cli/index.ts", import.meta.url));
 const protectedFile = ".codex/hooks.json";
 const content = "test edit contents";
+// Log names and the report window follow the UTC day of Date.now(). Hook and report processes see
+// Date.now() moved by one offset, fixed when this file loads, that puts the start of the run at noon
+// UTC. A run that spans UTC midnight still writes and reads the files the tests name, and time keeps
+// moving forward across processes. Only Date.now() moves, not file times, so this clock does not
+// suit tests of lock expiry, Stop review leases or mtime windows.
+const started = Date.now();
+const startDay = new Date(started);
+const noon = Date.UTC(startDay.getUTCFullYear(), startDay.getUTCMonth(), startDay.getUTCDate(), 12);
+const clock = `const now = Date.now; Date.now = () => now() + ${noon - started};`;
+const clockArgs = ["--import", `data:text/javascript,${encodeURIComponent(clock)}`];
 let root: string;
 let tmp: string;
 let state: string;
@@ -36,7 +46,7 @@ beforeEach(() => {
   root = path.join(sandbox, "repo");
   tmp = path.join(sandbox, "tmp");
   state = path.join(tmp, process.getuid ? `od-harness-${process.getuid()}` : "od-harness");
-  nodeArgs = [];
+  nodeArgs = clockArgs;
   mkdirSync(root);
   mkdirSync(tmp);
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
@@ -118,7 +128,7 @@ function sha256(text: string): string {
 }
 
 function day(daysAgo = 0): string {
-  return new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
+  return new Date(noon - daysAgo * 86_400_000).toISOString().slice(0, 10);
 }
 
 function todaysLog(): { file: string; text: string } {
@@ -289,7 +299,11 @@ describe("pre-tool decision logs", () => {
         };
         syncBuiltinESMExports();
       `;
-      nodeArgs = ["--import", `data:text/javascript,${encodeURIComponent(foreignParent)}`];
+      nodeArgs = [
+        ...clockArgs,
+        "--import",
+        `data:text/javascript,${encodeURIComponent(foreignParent)}`,
+      ];
       chmodSync(tmp, 0o777);
       expect(invoke("cc", "pre-bash", payload)).toBe(expected);
       expect(existsSync(state)).toBe(false);
