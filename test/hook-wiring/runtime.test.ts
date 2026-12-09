@@ -1086,7 +1086,11 @@ describe("wiring review regressions", () => {
     const closed = new Promise((resolve) => child.once("exit", resolve));
     try {
       child.stdin.end(JSON.stringify(stop("cc")));
-      await expect.poll(() => existsSync(path.join(root, "running"))).toBe(true);
+      // Starting the hook and its check takes over a second on a busy CI runner; the default poll
+      // timeout is one second. The rest of the test takes up to 4 seconds on CI, hence 15 in all.
+      await expect
+        .poll(() => existsSync(path.join(root, "running")), { timeout: 7_000 })
+        .toBe(true);
       const started = performance.now();
       expect(decision(invoke("cc", "pre-bash", bash("cc", "ls")))).toBe("allow");
       expect(performance.now() - started).toBeLessThan(1200);
@@ -1095,7 +1099,7 @@ describe("wiring review regressions", () => {
       await closed;
     }
     expect(decision(invoke("cc", "pre-bash", bash("cc", "pwd")))).toBe("allow");
-  }, 10_000);
+  }, 15_000);
 
   it("E16 recovers immediately from a lock left by a dead process", () => {
     const owner = spawnSync(process.execPath, ["-e", ""]);
