@@ -111,6 +111,8 @@ function interpolate(template: string, data: Record<string, string> | undefined)
   return new RegExp(`^${pattern}$`, "s");
 }
 
+// One Oxlint process per RuleTester case. On a GitHub-hosted runner this takes 60-120 seconds
+// (16 seconds on a 12-core laptop), so the limit leaves room for a slow runner.
 beforeAll(async () => {
   root = mkdtempSync(path.join(tmpdir(), "od-harness-conformance-"));
   const queue = [...jobs];
@@ -121,7 +123,7 @@ beforeAll(async () => {
     }
   });
   await Promise.all(workers);
-}, 120_000);
+}, 300_000);
 
 afterAll(() => {
   if (root) rmSync(root, { recursive: true, force: true });
