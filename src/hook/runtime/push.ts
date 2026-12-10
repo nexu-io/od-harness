@@ -6,20 +6,51 @@ import type { HookIO } from "./io.ts";
 const HEADS = "refs/heads/";
 const TAGS = "refs/tags/";
 
-function currentBranch(io: HookIO, cwd: string): string | undefined {
-  const ref = io.git(cwd, ["symbolic-ref", "--quiet", "HEAD"], 1)?.trimEnd();
-  return ref?.startsWith(HEADS) ? ref.slice(HEADS.length) : undefined;
+// A pre-tool hook decides before the command runs, so the repository does not change while it
+// does. pushTargets and followedTags both read the work tree check, the branch and the config of
+// the same directory. Each Git process costs 50-300 ms on Windows, so one hook run (one HookIO)
+// reads each of them once.
+const reads = new WeakMap<HookIO, Map<string, unknown>>();
+
+function once<T>(io: HookIO, key: readonly string[], read: () => T): T {
+  let cache = reads.get(io);
+  if (!cache) {
+    cache = new Map();
+    reads.set(io, cache);
+  }
+  const id = JSON.stringify(key);
+  if (cache.has(id)) return cache.get(id) as T;
+  const value = read();
+  cache.set(id, value);
+  return value;
 }
 
-function gitConfig(io: HookIO, cwd: string): Map<string, string[]> {
-  const settings = new Map<string, string[]>();
-  const output = io.git(cwd, ["config", "--includes", "--null", "--list"]) ?? "";
-  for (const [key, value] of configEntries(output)) {
-    const values = settings.get(key) ?? [];
-    values.push(value ?? "true");
-    settings.set(key, values);
-  }
-  return settings;
+function insideWorkTree(io: HookIO, cwd: string): boolean {
+  return once(
+    io,
+    ["inside", cwd],
+    () => io.git(cwd, ["rev-parse", "--is-inside-work-tree"], 128) !== null,
+  );
+}
+
+function currentBranch(io: HookIO, cwd: string): string | undefined {
+  return once(io, ["branch", cwd], () => {
+    const ref = io.git(cwd, ["symbolic-ref", "--quiet", "HEAD"], 1)?.trimEnd();
+    return ref?.startsWith(HEADS) ? ref.slice(HEADS.length) : undefined;
+  });
+}
+
+function gitConfig(io: HookIO, cwd: string): ReadonlyMap<string, readonly string[]> {
+  return once(io, ["config", cwd], () => {
+    const settings = new Map<string, string[]>();
+    const output = io.git(cwd, ["config", "--includes", "--null", "--list"]) ?? "";
+    for (const [key, value] of configEntries(output)) {
+      const values = settings.get(key) ?? [];
+      values.push(value ?? "true");
+      settings.set(key, values);
+    }
+    return settings;
+  });
 }
 
 function target(ref: string, force = false, deletion = false): PushTargetInfo {
@@ -99,7 +130,7 @@ export function pushTargets(
   explicitRemote: string | null,
   implicit: boolean,
 ): readonly PushTargetInfo[] {
-  if (io.git(cwd, ["rev-parse", "--is-inside-work-tree"], 128) === null) return [];
+  if (!insideWorkTree(io, cwd)) return [];
   if (!implicit) {
     const branch = currentBranch(io, cwd);
     return branch ? [target(branch)] : [];
@@ -132,7 +163,7 @@ export function followedTags(
   explicitRemote: string | null,
   explicitSources: readonly (string | null)[] | null,
 ): readonly PushTargetInfo[] | null {
-  if (io.git(cwd, ["rev-parse", "--is-inside-work-tree"], 128) === null) return [];
+  if (!insideWorkTree(io, cwd)) return [];
   const { branch, remote, upstream, specs, merges, mode, followTags } = pushConfig(
     io,
     cwd,
