@@ -18,7 +18,7 @@ import {
 import { hookLogMode } from "../../cli/child-env.ts";
 import { recordDecision } from "./decision-log.ts";
 import { canonicalAlias, HookIO } from "./io.ts";
-import { followedTags, pushTargets } from "./push.ts";
+import { followedTags, pushReads, pushTargets } from "./push.ts";
 import { repositories, worktreePolicy } from "./repository.ts";
 import {
   advisory,
@@ -84,6 +84,7 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
         let ask: HookOutcome | undefined;
         const pushCache = new Map<string, ReturnType<typeof pushTargets>>();
         const tagCache = new Map<string, ReturnType<typeof followedTags>>();
+        const reads = pushReads(io);
         for (const repo of repos) {
           const outcome = evaluatePreToolCall(normalized, {
             agent: normalized.agent,
@@ -96,7 +97,7 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
               const key = JSON.stringify([directory, remote, sources]);
               const existing = tagCache.get(key);
               if (existing !== undefined) return existing;
-              const tags = followedTags(io, directory, remote, sources);
+              const tags = followedTags(reads, directory, remote, sources);
               tagCache.set(key, tags);
               return tags;
             },
@@ -104,7 +105,7 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
               const key = JSON.stringify([directory, remote, implicit]);
               const existing = pushCache.get(key);
               if (existing) return existing;
-              const targets = pushTargets(io, directory, remote, implicit);
+              const targets = pushTargets(reads, directory, remote, implicit);
               pushCache.set(key, targets);
               return targets;
             },

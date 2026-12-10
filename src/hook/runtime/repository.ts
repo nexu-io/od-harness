@@ -61,7 +61,9 @@ export function repositories(
       throw new Error("CLAUDE_PROJECT_DIR must be an absolute path");
     }
     root = realpathSync.native(projectDir);
-    if (top(io, root) !== root) throw new Error("Start Claude Code from the repository root");
+    // The session usually runs at the project root; that Git process already answered then.
+    const rootTop = cwdExists && cwd === root ? cwdRoot : top(io, root);
+    if (rootTop !== root) throw new Error("Start Claude Code from the repository root");
     if (cwdRoot && cwdRoot !== root && commonGitDir(io, cwdRoot) === commonGitDir(io, root)) {
       linked = cwdRoot;
       notice =

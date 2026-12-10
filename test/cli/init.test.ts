@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { runAgentsDocs } from "../../src/cli/agents/docs.ts";
 import { childEnv } from "../../src/cli/child-env.ts";
 import { runInit } from "../../src/cli/init.ts";
@@ -57,6 +57,28 @@ function packageLock(name = PACKAGE, ...aliases: string[]): void {
     ),
   });
 }
+
+// The first PowerShell start on a fresh Windows runner takes about 2 seconds idle and up to 10 on a
+// busy runner; later starts take under half a second. Start it once here, so the per-launch limit
+// in shellRun times the generated Codex command and its parsing, not that one-time cost. These
+// tests do not cover the cold start of a real Codex session.
+beforeAll(() => {
+  if (process.platform !== "win32") return;
+  const warm = spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", "exit 0"],
+    {
+      encoding: "utf8",
+      timeout: 60_000,
+      windowsHide: true,
+    },
+  );
+  if (warm.status !== 0) {
+    throw new Error(
+      `PowerShell did not start (status ${warm.status}, signal ${warm.signal}, ${String(warm.error)}): ${warm.stderr}`,
+    );
+  }
+}, 60_000);
 
 beforeEach(() => {
   repo = createRepo();
