@@ -6,44 +6,48 @@ import type { HookIO } from "./io.ts";
 const HEADS = "refs/heads/";
 const TAGS = "refs/tags/";
 
-// A pre-tool hook decides before the command runs, so the repository does not change while it
-// does. pushTargets and followedTags both read the work tree check, the branch and the config of
-// the same directory. Each Git process costs 50-300 ms on Windows, so one hook run (one HookIO)
-// reads each of them once.
-const reads = new WeakMap<HookIO, Map<string, unknown>>();
+/**
+ * Git reads that the push checks of one pre-tool decision share. The hook decides before the
+ * command runs, so the repository does not change in between. pushTargets and followedTags both
+ * need the work tree check, the branch and the config of the same directory, and each Git process
+ * costs 50-250 ms on a busy Windows machine. Create one per decision, never across a change.
+ */
+export interface PushReads {
+  readonly io: HookIO;
+  readonly cache: Map<string, unknown>;
+}
 
-function once<T>(io: HookIO, key: readonly string[], read: () => T): T {
-  let cache = reads.get(io);
-  if (!cache) {
-    cache = new Map();
-    reads.set(io, cache);
-  }
+export function pushReads(io: HookIO): PushReads {
+  return { io, cache: new Map() };
+}
+
+function once<T>(reads: PushReads, key: readonly string[], read: () => T): T {
   const id = JSON.stringify(key);
-  if (cache.has(id)) return cache.get(id) as T;
+  if (reads.cache.has(id)) return reads.cache.get(id) as T;
   const value = read();
-  cache.set(id, value);
+  reads.cache.set(id, value);
   return value;
 }
 
-function insideWorkTree(io: HookIO, cwd: string): boolean {
+function insideWorkTree(reads: PushReads, cwd: string): boolean {
   return once(
-    io,
+    reads,
     ["inside", cwd],
-    () => io.git(cwd, ["rev-parse", "--is-inside-work-tree"], 128) !== null,
+    () => reads.io.git(cwd, ["rev-parse", "--is-inside-work-tree"], 128) !== null,
   );
 }
 
-function currentBranch(io: HookIO, cwd: string): string | undefined {
-  return once(io, ["branch", cwd], () => {
-    const ref = io.git(cwd, ["symbolic-ref", "--quiet", "HEAD"], 1)?.trimEnd();
+function currentBranch(reads: PushReads, cwd: string): string | undefined {
+  return once(reads, ["branch", cwd], () => {
+    const ref = reads.io.git(cwd, ["symbolic-ref", "--quiet", "HEAD"], 1)?.trimEnd();
     return ref?.startsWith(HEADS) ? ref.slice(HEADS.length) : undefined;
   });
 }
 
-function gitConfig(io: HookIO, cwd: string): ReadonlyMap<string, readonly string[]> {
-  return once(io, ["config", cwd], () => {
+function gitConfig(reads: PushReads, cwd: string): ReadonlyMap<string, readonly string[]> {
+  return once(reads, ["config", cwd], () => {
     const settings = new Map<string, string[]>();
-    const output = io.git(cwd, ["config", "--includes", "--null", "--list"]) ?? "";
+    const output = reads.io.git(cwd, ["config", "--includes", "--null", "--list"]) ?? "";
     for (const [key, value] of configEntries(output)) {
       const values = settings.get(key) ?? [];
       values.push(value ?? "true");
@@ -63,7 +67,7 @@ function target(ref: string, force = false, deletion = false): PushTargetInfo {
 }
 
 function configuredTargets(
-  io: HookIO,
+  reads: PushReads,
   cwd: string,
   branch: string | undefined,
   specs: readonly string[],
@@ -84,7 +88,7 @@ function configuredTargets(
       source === "HEAD" || source === "@"
         ? branch && `${HEADS}${branch}`
         : (
-            io.git(
+            reads.io.git(
               cwd,
               ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", source],
               128,
@@ -99,9 +103,9 @@ function configuredTargets(
   });
 }
 
-function pushConfig(io: HookIO, cwd: string, explicitRemote: string | null) {
-  const branch = currentBranch(io, cwd);
-  const config = gitConfig(io, cwd);
+function pushConfig(reads: PushReads, cwd: string, explicitRemote: string | null) {
+  const branch = currentBranch(reads, cwd);
+  const config = gitConfig(reads, cwd);
   const get = (name: string): string | undefined => config.get(name)?.at(-1);
   const upstream = branch && get(`branch.${branch}.remote`);
   const remote =
@@ -125,24 +129,24 @@ function pushConfig(io: HookIO, cwd: string, explicitRemote: string | null) {
 }
 
 export function pushTargets(
-  io: HookIO,
+  reads: PushReads,
   cwd: string,
   explicitRemote: string | null,
   implicit: boolean,
 ): readonly PushTargetInfo[] {
-  if (!insideWorkTree(io, cwd)) return [];
+  if (!insideWorkTree(reads, cwd)) return [];
   if (!implicit) {
-    const branch = currentBranch(io, cwd);
+    const branch = currentBranch(reads, cwd);
     return branch ? [target(branch)] : [];
   }
   const { branch, remote, upstream, specs, merges, mirror, mode } = pushConfig(
-    io,
+    reads,
     cwd,
     explicitRemote,
   );
   if (mirror)
     throw new Error("Git push configuration enables mirroring. Review the remote configuration");
-  if (specs) return configuredTargets(io, cwd, branch, specs);
+  if (specs) return configuredTargets(reads, cwd, branch, specs);
   if (!branch || mode === "matching" || mode === "nothing") return [];
   if (
     (mode === "upstream" || mode === "tracking" || mode === "simple") &&
@@ -158,20 +162,21 @@ export function pushTargets(
 }
 
 export function followedTags(
-  io: HookIO,
+  reads: PushReads,
   cwd: string,
   explicitRemote: string | null,
   explicitSources: readonly (string | null)[] | null,
 ): readonly PushTargetInfo[] | null {
-  if (!insideWorkTree(io, cwd)) return [];
+  if (!insideWorkTree(reads, cwd)) return [];
   const { branch, remote, upstream, specs, merges, mode, followTags } = pushConfig(
-    io,
+    reads,
     cwd,
     explicitRemote,
   );
   if (!followTags) return [];
   const tags =
-    io.git(cwd, ["for-each-ref", "--format=%(objecttype)%09%(refname)", "refs/tags/v*"]) ?? "";
+    reads.io.git(cwd, ["for-each-ref", "--format=%(objecttype)%09%(refname)", "refs/tags/v*"]) ??
+    "";
   if (!tags.startsWith("tag\t") && !tags.includes("\ntag\t")) return [];
 
   let sources = explicitSources;
@@ -195,12 +200,12 @@ export function followedTags(
   const reachable = new Set<string>();
   for (const source of new Set(sources)) {
     if (!source) continue;
-    const commit = io
+    const commit = reads.io
       .git(cwd, ["rev-parse", "--verify", "--end-of-options", `${source}^{commit}`], 128)
       ?.trim();
     if (!commit) continue;
     const merged =
-      io.git(cwd, [
+      reads.io.git(cwd, [
         "for-each-ref",
         "--merged",
         commit,
@@ -213,14 +218,14 @@ export function followedTags(
     }
   }
   if (reachable.size === 0) return sources.includes(null) ? null : [];
-  const urls = io
+  const urls = reads.io
     .git(cwd, ["remote", "get-url", "--push", "--all", "--", remote], 2)
     ?.trimEnd()
     .split("\n") ?? [remote];
   let unknown = sources.includes(null);
   const missing = new Set<string>();
   for (const url of urls) {
-    const advertisement = io.git(
+    const advertisement = reads.io.git(
       cwd,
       [
         "-c",
