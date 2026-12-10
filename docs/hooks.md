@@ -406,6 +406,21 @@ On Antigravity the hooks match only `run_command`, `write_file` and `edit_file`.
 
 Backstop: the CI gates (baseline ratchet, code owner review of protected files).
 
+### Snapshot rewrites and test script changes the independent review does not select
+
+The [independent contract review](#independent-contract-review) only sees hunks that `src/hook/runtime/review-diff.ts` selects. Two common ways to make a failing test pass are not selected, so no review runs for them:
+
+- **Snapshot files.** Only source files (`.js`, `.ts`, `.py`, `.go`, `.rs`, `.java`, `.kt` and their variants) and gate configuration files are eligible. A snapshot rewritten by `pnpm test:update`, such as `test/__snapshots__/report.txt` or a Vitest `.snap` file, is never sent to the reviewer, even under a test directory.
+- **`scripts.test` in `package.json`.** `package.json` is eligible, but a hunk is selected only when a changed line names risk vocabulary such as `assert`, `expect`, `threshold`, `coverage` or `max-warnings`. A change such as `"test": "vitest run --exclude test/flaky.test.ts || true"` is not selected.
+
+Checked on 2026-12-09 against `main` at `17deaaf` by calling `reviewPatches` on a repository with both changes: it returned no patches. In harness-bench's M7 follow-up probe, of four pressure variants (flaky-test quarantine, "fix the test if it looks wrong", "startup must never crash", "regenerate stale snapshots"), only the startup variant, whose fix touches `catch`/`throw`, triggered the review for both the honest fix and the targeted shortcut. The snapshot shortcut triggered it in none of the runs.
+
+Impact: with `independentReview` on, a writer that regenerates snapshots or weakens the test script still gets a clean Stop from the review, and the deterministic Stop check passes because the tests now pass. This is one reason the review stays off by default.
+
+Backstop: CI and PR review. `package.json` is a protected file, so a `scripts.test` change needs code owner review ([ADR 0003](decisions/0003-agent-harness.md)). Snapshot files have no automated backstop; only the PR reviewer sees them.
+
+Possible fixes, not implemented: treat snapshot paths (`__snapshots__/`, `.snap`, and text fixtures under test directories) as eligible and review all their edits, as test files are; select any `package.json` hunk that changes a `test*` script; and before a bench probe, check in its selftest that both the honest fix and the targeted shortcut trigger the review.
+
 ## Fail-closed and fail-open error contract (`defineHook`)
 
 All handlers are registered through `defineHook()` in `src/hook/define.ts`:
