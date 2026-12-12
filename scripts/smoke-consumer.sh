@@ -8,8 +8,9 @@ case "$version" in
   0.7.0-alpha.2) sri='sha512-1eaGODP83dlzonmELaS5ydNo9svYBiSLmQTYs/tZLJtbaDSOa9F+nwgs8SFqsB93QXNC4vB/L7f7SexlkEbl3g==' ;;
   *) exit 1 ;;
 esac
+root=$PWD
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'cd "$root" && rm -rf "$work"' EXIT
 node --input-type=module <<'JS' > "$work/gate.sh"
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
@@ -26,7 +27,7 @@ cat > package.json <<JSON
 JSON
 if [[ "$manager" == npm ]]; then
   npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-  [[ "$(node -p 'require("./package-lock.json").packages["node_modules/@opendesignai/harness"].integrity')" == "$sri" ]]
+  [[ "$(node -p 'require("./package-lock.json").packages["node_modules/@opendesignai/harness"].integrity')" == "$sri" ]] || exit 1
   npm ci --ignore-scripts --no-audit --no-fund
 elif [[ "$manager" == pnpm ]]; then
   pnpm install --lockfile-only --ignore-scripts
@@ -76,7 +77,7 @@ HARNESS_BASE_REF=$(git rev-parse HEAD)
 export HARNESS_LINT_SCOPE=true HARNESS_LINT=true HARNESS_SIZE=true HARNESS_RATCHET=true
 export HARNESS_CLONES=false HARNESS_UNUSED=false HARNESS_COMMANDS=""
 export GITHUB_STEP_SUMMARY="$work/summary"
-[[ "$(node node_modules/@opendesignai/harness/dist/cli.mjs --version)" == "$version" ]]
+[[ "$(node node_modules/@opendesignai/harness/dist/cli.mjs --version)" == "$version" ]] || exit 1
 node --input-type=module <<'JS'
 import { spawnSync } from "node:child_process";
 import { hookCommand } from "@opendesignai/harness/hook";
