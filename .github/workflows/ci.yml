@@ -9,10 +9,10 @@ on:
 permissions:
   contents: read
 
-# Only pull request events can cancel a run already in progress. A newer run can replace a
-# pending run in the same concurrency group for any event.
+# GitHub replaces pending runs in a shared group. Only PRs can supersede one another.
+# A distinct run ID keeps every push and queue entry eligible to finish.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -26,7 +26,9 @@ jobs:
       ratchet: false
       clones: false
       unused: false
+      fetch-depth: 0
       commands: |
+        bash scripts/check-ci-base.sh
         pnpm check
         node dist/cli.mjs lint-scope
         node dist/cli.mjs ratchet --base "$HARNESS_BASE_REF"
