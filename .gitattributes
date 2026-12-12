@@ -1,2 +1,5 @@
 # Keep packaged skills byte-identical across checkouts.
 /skills/** -text
+
+# Shell fixtures must also run from Windows checkouts.
+*.sh text eol=lf
