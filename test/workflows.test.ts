@@ -426,6 +426,9 @@ describe("gates.yml messages", () => {
 describe("ci.yml", () => {
   it("allows only pull request events to cancel runs already in progress", () => {
     const ci = load("ci.yml") as { concurrency: Record<string, unknown> };
+    expect(ci.concurrency.group).toBe(
+      "ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+    );
     expect(ci.concurrency["cancel-in-progress"]).toBe("${{ github.event_name == 'pull_request' }}");
   });
 
@@ -442,6 +445,8 @@ describe("ci.yml", () => {
       clones: false,
       unused: false,
     });
+    expect(gate?.with["fetch-depth"]).toBe(0);
+    expect(gate?.with.commands).toContain("bash scripts/check-ci-base.sh");
     expect(gate?.with.commands).toContain("pnpm check");
     expect(gate?.with.commands).toContain("node dist/cli.mjs lint-scope");
     for (const command of ["ratchet", "clones", "unused"]) {
