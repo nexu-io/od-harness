@@ -33,7 +33,7 @@ interface HookGroup {
 }
 
 function group(agent: AgentKind, event: HookEventKind, matcher?: string): HookGroup {
-  const { onFailure, ...command } = { onFailure: undefined, ...hookCommand(agent, event) };
+  const { onFailure, ...command } = hookCommand(agent, event);
   const hook = {
     ...command,
     ...(agent === "agy" ? {} : { statusMessage: `${STATUS_PREFIX}${event}` }),

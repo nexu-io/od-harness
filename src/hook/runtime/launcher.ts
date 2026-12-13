@@ -14,8 +14,7 @@ const RUN = [
   "run().catch(fail)",
 ];
 
-// Claude Code blocks on exit 2 and on `onFailure: "block"`; Codex blocks on exit 2. Both commands
-// are part of each agent's trust or review surface, so this text must not change (ADR 0003).
+// Keep the command text stable for hook trust and review (ADR 0003).
 const LAUNCHER = [
   ...PRELUDE,
   "function fail(err){process.stderr.write('od-harness hook could not load ('+(err.code||err.name||'error')+'). Run npm ci or pnpm install --frozen-lockfile.\\n');process.exitCode=pre||!route?2:0}",
@@ -81,6 +80,7 @@ interface ShellHookCommand {
   readonly type: "command";
   readonly command: string;
   readonly timeout: number;
+  readonly onFailure?: "block";
 }
 
 function agyCommand(event: HookEventKind): string {
@@ -93,6 +93,10 @@ function agyCommand(event: HookEventKind): string {
 }
 
 export function hookCommand(agent: "cc", event: HookEventKind): ExecHookCommand;
+export function hookCommand(
+  agent: "agy",
+  event: HookEventKind,
+): Omit<ShellHookCommand, "onFailure">;
 export function hookCommand(agent: "codex" | "agy", event: HookEventKind): ShellHookCommand;
 export function hookCommand(
   agent: AgentKind,
@@ -103,13 +107,15 @@ export function hookCommand(
   event: HookEventKind,
 ): ExecHookCommand | ShellHookCommand {
   if (!isAgentKind(agent) || !isHookEventKind(event)) throw new Error("Unknown hook route");
+  const failurePolicy =
+    event === "pre-bash" || event === "pre-edit" ? { onFailure: "block" as const } : {};
   if (agent === "cc") {
     return {
       type: "command",
       command: "node",
       args: ["-e", LAUNCHER, agent, event],
       timeout: event === "stop" ? 180 : 5,
-      ...(event === "pre-bash" || event === "pre-edit" ? { onFailure: "block" } : {}),
+      ...failurePolicy,
     };
   }
   if (agent === "agy") {
@@ -123,5 +129,6 @@ export function hookCommand(
     type: "command",
     command: `node -e "${LAUNCHER}" ${agent} ${event}`,
     timeout: event === "stop" ? 180 : 10,
+    ...failurePolicy,
   };
 }
