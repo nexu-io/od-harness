@@ -28,7 +28,17 @@ function deny(ctx: HookEvalContext, detail: string): RuleVerdict {
 
 export function checkSecret(file: string, text: string, ctx: HookEvalContext): RuleVerdict | null {
   const insensitive = isCaseInsensitivePlatform(ctx.platform);
-  const { relPath } = resolveRepoRelative(file, ctx.cwd, ctx.repoRoot, insensitive);
+  let { relPath } = resolveRepoRelative(file, ctx.cwd, ctx.repoRoot, insensitive);
+  // Windows agents may send a DOS short path while the repository root uses
+  // long names. Only apply exemptions after the real path resolves inside it.
+  if (relPath === null && ctx.platform === "win32" && ctx.resolvePath) {
+    relPath = resolveRepoRelative(
+      ctx.resolvePath(file, ctx.cwd),
+      ctx.cwd,
+      ctx.repoRoot,
+      true,
+    ).relPath;
+  }
   if (
     relPath &&
     ctx.config?.secretIgnorePaths?.some((pattern) => matchGlob(relPath, pattern, insensitive))

@@ -125,3 +125,20 @@ describe.each(ALL_AGENTS)(
     });
   },
 );
+
+it("resolves Windows short names before applying repository exceptions", () => {
+  const root = "C:/Users/runneradmin/repo";
+  const context = {
+    ...ctx,
+    repoRoot: root,
+    cwd: root,
+    platform: "win32" as const,
+    config: { secretIgnorePaths: ["fixtures/**"] },
+    resolvePath: (file: string) => file.replace("RUNNER~1", "runneradmin"),
+  };
+  const edit = (path: string) =>
+    evaluateEditTool([{ path, contentHint: sample }], context).decision;
+  expect(edit("C:/Users/RUNNER~1/repo/fixtures/key")).toBe("allow");
+  expect(edit("C:/Users/RUNNER~1/other/fixtures/key")).toBe("deny");
+  expect(edit("C:/Users/RUNNER~1/repo/config/key")).toBe("deny");
+});
