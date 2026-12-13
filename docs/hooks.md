@@ -256,8 +256,8 @@ compared the same way.
 
 All agents reject automated attribution in Git commits, Git notes and GitHub pull
 request titles and bodies. The hook checks repeated and attached message flags,
-message files, explicit trailers, and the previous commit when an amendment reuses
-its message. It reads local Git objects without fetching. Supply literal text, a
+message files, local PR templates, explicit trailers, and commit text reused by an
+amendment or an amend/reword fixup. It reads local Git objects without fetching. Supply literal text, a
 quoted here-document on standard input (`-F -`), or a readable local file up to
 1 MiB prepared in a separate call. Unresolved message inputs are denied.
 

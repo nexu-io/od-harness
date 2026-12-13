@@ -11,8 +11,6 @@ function credited(text: string, markers: readonly string[]): boolean {
       markers.some((marker) => marker.trim() && line.toLowerCase().includes(marker.toLowerCase()))
     )
       return true;
-    if (/\bgenerated\s+(?:with|by|using)\b/i.test(line) && ASSISTANT_IDENTITIES.test(line))
-      return true;
     if (ATTRIBUTION_LINES.some((pattern) => pattern.test(line)))
       return ASSISTANT_IDENTITIES.test(line) || /(?<![.@/])\bAI\b/i.test(line);
     if (
@@ -58,9 +56,10 @@ const GIT_FIELDS = [
   "--template",
   "--reuse-message",
   "--reedit-message",
+  "--fixup",
   "--amend",
 ];
-const PR_FIELDS = ["--title", "--body", "--body-file"];
+const PR_FIELDS = ["--title", "--body", "--body-file", "--template"];
 // Values can themselves be "--" or look like message flags.
 const OTHER_VALUES = {
   pr: [
@@ -80,8 +79,6 @@ const OTHER_VALUES = {
     "--project",
     "-r",
     "--reviewer",
-    "-T",
-    "--template",
     "--recover",
     "--add-assignee",
     "--remove-assignee",
@@ -93,10 +90,10 @@ const OTHER_VALUES = {
     "--remove-reviewer",
   ],
   notes: ["--ref", "-s", "--strategy"],
-  commit: ["--author", "--date", "--cleanup", "--fixup", "--squash", "--pathspec-from-file"],
+  commit: ["--author", "--date", "--cleanup", "--squash", "--pathspec-from-file"],
 };
 const MESSAGE_FLAGS = {
-  pr: /^-[dfw]*([tbF])(.*)$/s,
+  pr: /^-[dfw]*([tbFT])(.*)$/s,
   notes: /^-[ef]*([mFcC])(.*)$/s,
   commit: /^-[aeinoqsvpz]*([mFtcC])(.*)$/s,
 };
@@ -106,6 +103,7 @@ const SHORT: Record<string, string> = {
   F: "--file",
   c: "--reedit-message",
   C: "--reuse-message",
+  T: "--template",
   t: "--template",
   b: "--body",
 };
@@ -187,7 +185,7 @@ export function checkMessage(
       continue;
     }
     const other = pr
-      ? OTHER_VALUES.pr.includes(token) || /^-[dfw]*[RaBHlmprT]$/.test(token)
+      ? OTHER_VALUES.pr.includes(token) || /^-[dfw]*[RaBHlmpr]$/.test(token)
       : !token.includes("=") &&
         (OTHER_VALUES[kind].includes(token) ||
           (resolveLongOption(token, [...GIT_FIELDS, ...OTHER_VALUES[kind]]) !== null &&
@@ -220,6 +218,11 @@ export function checkMessage(
     const value = attached ?? messageValue(valueArg);
     if (value == null) {
       invalid = true;
+      continue;
+    }
+    if (option === "--fixup") {
+      const inherited = /^(?:amend|reword):(.+)$/.exec(value)?.[1];
+      if (inherited) load("commit", inherited);
       continue;
     }
     if (option !== "--trailer" && option !== "--template") replaces = true;
