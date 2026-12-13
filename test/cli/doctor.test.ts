@@ -330,6 +330,9 @@ describe("guardrail summary", () => {
     repo.remove(".claude/settings.local.json");
     delete settings.hooks["PreToolUse"]?.[0]?.hooks[0]?.["onFailure"];
     repo.write(".claude/settings.json", JSON.stringify(settings));
+    const codex = JSON.parse(JSON.stringify(CODEX_SETTINGS)) as typeof settings;
+    delete codex.hooks["PreToolUse"]?.[0]?.hooks[0]?.["onFailure"];
+    repo.write(HOOKS, JSON.stringify(codex));
     repo.write(
       ".agents/hooks.json",
       JSON.stringify({ backup: AGY_SETTINGS["od-harness"], "od-harness": {} }),
@@ -337,7 +340,7 @@ describe("guardrail summary", () => {
     const weakened = await runDoctor(repo.dir);
     expect(summary(weakened.guardrails).slice(0, 3)).toEqual([
       "Claude Code hooks: false false 0",
-      "Codex hooks: true true 0",
+      "Codex hooks: false false 0",
       "Antigravity hooks: false false 0",
     ]);
   });

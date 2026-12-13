@@ -366,6 +366,11 @@ export function runInit(
     } else {
       replaceFile(path.join(root, file), expected, mode);
       notes.push(`Wrote ${file}`);
+      if (file === CODEX_HOOKS && mode !== undefined) {
+        notes.push(
+          "Review and trust changed hooks again in Codex /hooks, then run od-harness doctor. Codex skips untrusted hooks.",
+        );
+      }
     }
   }
   const claude = files.find(({ file }) => file === CLAUDE_SETTINGS)?.expected;

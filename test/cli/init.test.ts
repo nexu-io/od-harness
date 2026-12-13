@@ -111,6 +111,28 @@ it("generates byte-identical Codex hooks in two clones and gives each a clean re
   }
 });
 
+it("upgrades the Codex pre-tool hook and prompts for new trust only when rewriting it", () => {
+  const initial = runInit(repo.dir, false);
+  expect(initial.ok).toBe(true);
+  expect(initial.notes).not.toContainEqual(expect.stringContaining("Codex /hooks"));
+  const current = read(CODEX);
+  expect(current.match(/"onFailure"/g)).toHaveLength(1);
+  expect(agentHooks("codex").pre).toMatchObject([
+    { matcher: "^(Bash|apply_patch)$", hooks: [{ onFailure: "block" }] },
+  ]);
+  const legacy = current.replace(/,\s*"onFailure": "block"/, "");
+  repo.write(CODEX, legacy);
+  expect(runInit(repo.dir, true).errors).toEqual([expect.stringContaining(CODEX)]);
+  expect(read(CODEX)).toBe(legacy);
+  expect(runInit(repo.dir, false).notes).toEqual([
+    `Wrote ${CODEX}`,
+    expect.stringContaining("Codex /hooks"),
+  ]);
+  expect(read(CODEX)).toBe(current);
+  expect(runInit(repo.dir, false).notes).toEqual([]);
+  expect(runInit(repo.dir, true).ok).toBe(true);
+});
+
 it("checks via the CLI without writing and restores a hand-edited hook", () => {
   vi.spyOn(console, "log").mockImplementation(() => undefined);
   vi.spyOn(console, "error").mockImplementation(() => undefined);

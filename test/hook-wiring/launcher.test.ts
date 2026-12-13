@@ -11,8 +11,7 @@ import { hookCommand } from "../../src/hook/runtime/launcher.ts";
 import type { AgentKind, HookEventKind } from "../../src/hook/types.ts";
 
 // Launcher failure contract per agent (docs/hooks.md, "Fail-closed and fail-open error contract"):
-// - Claude Code blocks on exit 2 and on `onFailure: "block"` (failed start, timeout, other codes).
-// - Codex blocks on exit 2.
+// - Claude Code and Codex (0.173+) block on exit 2 and on failed starts and timeouts with onFailure.
 // - Antigravity 1.5.25 lets every execution error through, so the launcher must print
 //   `{"decision":"deny"}` and exit 0 for a pre-tool event.
 
@@ -107,17 +106,21 @@ function agyDecision(stdout: string): { decision: string; reason?: string } {
 }
 
 describe("hook launcher failure contract", () => {
-  it("keeps the Claude Code and Codex commands byte-identical (Codex trust hash, ADR 0003)", () => {
+  it("changes only onFailure on Codex pre-tool commands since the original trust snapshot", () => {
     const hash = createHash("sha256");
     for (const agent of ["cc", "codex"] as const) {
-      for (const event of EVENTS) hash.update(JSON.stringify(hookCommand(agent, event)));
+      for (const event of EVENTS) {
+        const hook = hookCommand(agent, event);
+        const pre = event === "pre-bash" || event === "pre-edit";
+        expect(hook.onFailure).toBe(pre ? "block" : undefined);
+        const original = agent === "codex" && pre ? { ...hook, onFailure: undefined } : hook;
+        hash.update(JSON.stringify(original));
+      }
     }
     expect(hash.digest("hex")).toBe(
       "8ca5b1df1c3fedff13bef84f0b29a9e4ca93e02ee71dfbeced549f28551a2af9",
     );
-    for (const event of ["pre-bash", "pre-edit"] as const) {
-      expect(hookCommand("cc", event)).toMatchObject({ onFailure: "block" });
-    }
+    for (const event of EVENTS) expect(hookCommand("agy", event)).not.toHaveProperty("onFailure");
   });
 
   it.each(["pre-bash", "pre-edit"] as const)(
