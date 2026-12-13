@@ -31,6 +31,7 @@ export interface PushTargetInfo {
 }
 
 export interface HookConfig {
+  readonly kubeWriteContexts?: readonly string[];
   /**
    * Additional integration branches where any push is denied.
    * Built-in integration branches (`main`, `master`, `release/*`, `cloud/main`) are always enforced.
@@ -44,6 +45,10 @@ export interface HookConfig {
 }
 
 export interface HookEvalContext {
+  readonly externalKubeDiff?: boolean;
+  readonly externalKubeEditor?: boolean;
+  readonly kubeConfigOverride?: boolean;
+  readonly helmOverride?: boolean;
   readonly agent: AgentKind;
   /** Realpath-resolved repository root. */
   readonly repoRoot: string;

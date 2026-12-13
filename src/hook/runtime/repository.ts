@@ -14,6 +14,9 @@ export interface Repository {
 
 export function worktreePolicy(project: HookConfig, worktree: HookConfig): HookConfig {
   return {
+    kubeWriteContexts: (project.kubeWriteContexts ?? []).filter((name) =>
+      worktree.kubeWriteContexts?.includes(name),
+    ),
     denyFiles: [...new Set([...(project.denyFiles ?? []), ...(worktree.denyFiles ?? [])])],
     gateFiles: [...new Set([...(project.gateFiles ?? []), ...(worktree.gateFiles ?? [])])],
     integrationBranches: [

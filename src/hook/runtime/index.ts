@@ -15,7 +15,7 @@ import {
   type PlatformKind,
   type RenderedHookOutput,
 } from "../types.ts";
-import { hookLogMode } from "../../cli/child-env.ts";
+import { hookEnv, hookLogMode } from "../../cli/child-env.ts";
 import { recordDecision } from "./decision-log.ts";
 import { canonicalAlias, HookIO } from "./io.ts";
 import { followedTags, pushReads, pushTargets } from "./push.ts";
@@ -85,8 +85,14 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
         const pushCache = new Map<string, ReturnType<typeof pushTargets>>();
         const tagCache = new Map<string, ReturnType<typeof followedTags>>();
         const reads = pushReads(io);
+        const { kubeConfigOverride, helmOverride, externalKubeDiff, externalKubeEditor } =
+          hookEnv();
         for (const repo of repos) {
           const outcome = evaluatePreToolCall(normalized, {
+            externalKubeDiff,
+            externalKubeEditor,
+            kubeConfigOverride,
+            helmOverride,
             agent: normalized.agent,
             event,
             repoRoot: repo.root,

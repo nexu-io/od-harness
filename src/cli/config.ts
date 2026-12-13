@@ -191,6 +191,7 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
   const result: {
     evidence?: EvidenceRule[];
     integrationBranches?: string[];
+    kubeWriteContexts?: string[];
     gateFiles?: string[];
     denyFiles?: string[];
     independentReview?: boolean;
@@ -206,7 +207,12 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
       throw new HarnessConfigError(`${HARNESS_CONFIG}: hooks must be an object`);
     }
     const fields = hooks as Record<string, unknown>;
-    for (const key of ["integrationBranches", "gateFiles", "denyFiles"] as const) {
+    for (const key of [
+      "integrationBranches",
+      "kubeWriteContexts",
+      "gateFiles",
+      "denyFiles",
+    ] as const) {
       if (fields[key] !== undefined) result[key] = strings(fields[key], key);
     }
     if (fields.independentReview !== undefined) {
