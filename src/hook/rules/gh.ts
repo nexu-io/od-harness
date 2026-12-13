@@ -2,6 +2,7 @@
 import type { AnalyzedCommand, ResolvedArg } from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
 import { SENSITIVE_GRAPHQL_MUTATIONS, SENSITIVE_REST_ENDPOINTS, isProtectedTag } from "./data.ts";
+import { checkMessage } from "./attribution.ts";
 import { evaluateOpaqueKeywordFallback } from "./opaque.ts";
 import { makeVerdict } from "./verdict.ts";
 
@@ -296,6 +297,15 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
   }
 
   if (sub === "pr") {
+    if (action === "create" || action === "edit")
+      checkMessage(
+        "pr",
+        args.slice(subIdx + 1),
+        cmd.cwdUnknown ? null : cmd.cwd,
+        cmd.messageInput,
+        ctx,
+        verdicts,
+      );
     if (action === "merge") {
       const isAdmin = hasBoolFlag(args, "--admin");
       if (isAdmin) {

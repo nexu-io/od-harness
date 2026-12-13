@@ -633,8 +633,16 @@ export function analyzeShellCommand(
       if (wt.kind === "inline-code") walkInlineExecCode(wt.target ?? wt.raw, cmdName, state);
     }
 
+    const input = redirects.findLast((r) => (r.fd === null || r.fd === 0) && r.op.startsWith("<"));
+    const messageInput =
+      input?.op === "<<<"
+        ? resolveWordStaticOnly(input.target, state).value
+        : input?.heredocQuoted || !/[$`\\]/.test(input?.heredocBody ?? "")
+          ? input?.heredocBody
+          : undefined;
     commands.push({
       name: cmdName,
+      ...(messageInput != null ? { messageInput } : {}),
       rawName: unwrapped.rawCmdName ?? cmdName,
       args: cmdArgs,
       rawCommand,

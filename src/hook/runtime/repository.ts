@@ -15,6 +15,9 @@ export interface Repository {
 export function worktreePolicy(project: HookConfig, worktree: HookConfig): HookConfig {
   return {
     denyFiles: [...new Set([...(project.denyFiles ?? []), ...(worktree.denyFiles ?? [])])],
+    attributionMarkers: [
+      ...new Set([...(project.attributionMarkers ?? []), ...(worktree.attributionMarkers ?? [])]),
+    ],
     gateFiles: [...new Set([...(project.gateFiles ?? []), ...(worktree.gateFiles ?? [])])],
     secretIgnorePaths: (project.secretIgnorePaths ?? []).filter((pattern) =>
       worktree.secretIgnorePaths?.includes(pattern),
