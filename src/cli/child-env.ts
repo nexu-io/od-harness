@@ -165,10 +165,20 @@ export function verifyThrottleEnv(
 }
 
 export function hookEnv(): {
+  kubeConfigOverride: boolean;
+  externalKubeDiff: boolean;
+  externalKubeEditor: boolean;
+  helmOverride: boolean;
   claudeProjectDir: string | undefined;
   claudeCodeTmpdir: string | undefined;
 } {
   return {
+    externalKubeDiff: Boolean(process.env["KUBECTL_EXTERNAL_DIFF"]),
+    externalKubeEditor: Boolean(
+      process.env["KUBE_EDITOR"] || process.env["EDITOR"] || process.env["VISUAL"],
+    ),
+    kubeConfigOverride: Boolean(process.env["KUBECONFIG"] || process.env["KUBERC"]),
+    helmOverride: Boolean(process.env["HELM_KUBEAPISERVER"] || process.env["HELM_KUBECONTEXT"]),
     claudeProjectDir: process.env["CLAUDE_PROJECT_DIR"],
     // Temporary directory Claude Code gives sandboxed shell commands (docs/sandbox.md).
     claudeCodeTmpdir: process.env["CLAUDE_CODE_TMPDIR"],

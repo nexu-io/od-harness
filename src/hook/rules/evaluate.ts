@@ -12,6 +12,7 @@ import type { EditTarget, HookEvalContext, PreToolDecision, RuleVerdict } from "
 import { GIT_REDIRECT_ENV_VARS, isGitConfigEnvVar } from "./data.ts";
 import { evaluateGhCommand } from "./gh.ts";
 import { evaluateGitCommand } from "./git.ts";
+import { kubeWrite, denyKubeWrite } from "./kube.ts";
 import { evaluateOpaqueKeywordFallback, evaluatePowerShellIdioms } from "./opaque.ts";
 import {
   evaluateOxlintOrHarnessCommand,
@@ -119,6 +120,11 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
       continue;
     }
 
+    if (cmd.name === "kubectl" || cmd.name === "helm") {
+      const denial = kubeWrite(cmd, ctx, analysis, command);
+      if (denial) verdicts.push(denial);
+      continue;
+    }
     if (cmd.name === "git") {
       for (const v of evaluateGitCommand(cmd, messageCtx)) verdicts.push(v);
     } else if (cmd.name === "odc" && cmd.args[0]?.value === "gh") {
@@ -161,6 +167,10 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
 
   let logNotice: string | undefined;
   for (const seg of analysis.opaqueSegments) {
+    if (/\b(?:kubectl|helm)\b/i.test(seg.raw)) {
+      verdicts.push(denyKubeWrite(ctx));
+      continue;
+    }
     if (seg.deny === true) {
       verdicts.push(
         makeVerdict("opaque-deny", ctx, `Unanalyzable shell command (${seg.reason}) is denied.`, {

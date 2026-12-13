@@ -312,6 +312,12 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
     category: "Pipe dynamic output to shell interpreter",
     decisions: DENY_ALL,
   },
+  "kube-write": {
+    id: "kube-write",
+    row: "24",
+    category: "Kubernetes write without a safe explicit context",
+    decisions: DENY_ALL,
+  },
   "opaque-deny": {
     id: "opaque-deny",
     row: "22",
