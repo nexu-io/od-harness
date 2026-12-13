@@ -96,6 +96,15 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
     );
   }
 
+  // Pre-tool file contents are stale if this command can also write them.
+  const messageCtx: HookEvalContext =
+    analysis.writeTargets.length > 0 && ctx.readMessage
+      ? {
+          ...ctx,
+          readMessage: (directory, kind, source) =>
+            kind === "file" ? null : (ctx.readMessage?.(directory, kind, source) ?? null),
+        }
+      : ctx;
   for (const cmd of analysis.commands) {
     const lowerName = cmd.name.toLowerCase();
     if (
@@ -109,9 +118,15 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
     }
 
     if (cmd.name === "git") {
-      for (const v of evaluateGitCommand(cmd, ctx)) verdicts.push(v);
+      for (const v of evaluateGitCommand(cmd, messageCtx)) verdicts.push(v);
+    } else if (cmd.name === "odc" && cmd.args[0]?.value === "gh") {
+      verdicts.push(
+        ...evaluateGhCommand({ ...cmd, name: "gh", args: cmd.args.slice(1) }, messageCtx).filter(
+          (v) => v.ruleId === "message-attribution",
+        ),
+      );
     } else if (cmd.name === "gh") {
-      for (const v of evaluateGhCommand(cmd, ctx)) verdicts.push(v);
+      for (const v of evaluateGhCommand(cmd, messageCtx)) verdicts.push(v);
     } else if (
       cmd.name === "npm" ||
       cmd.name === "pnpm" ||

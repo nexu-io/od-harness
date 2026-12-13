@@ -19,6 +19,7 @@ import { hookLogMode } from "../../cli/child-env.ts";
 import { recordDecision } from "./decision-log.ts";
 import { canonicalAlias, HookIO } from "./io.ts";
 import { followedTags, pushReads, pushTargets } from "./push.ts";
+import { readMessage } from "./message.ts";
 import { repositories, worktreePolicy } from "./repository.ts";
 import {
   advisory,
@@ -93,6 +94,7 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
             platform,
             config: repo.config,
             resolvePath: canonicalAlias,
+            readMessage: (directory, kind, source) => readMessage(io, directory, kind, source),
             resolveFollowedTags(directory, remote, sources) {
               const key = JSON.stringify([directory, remote, sources]);
               const existing = tagCache.get(key);

@@ -12,6 +12,7 @@ import {
 } from "./data.ts";
 import { evaluateGitCheckout, evaluateGitRestore, evaluateGitRmMv } from "./git-paths.ts";
 import { evaluateGitPush } from "./git-push.ts";
+import { checkMessage } from "./attribution.ts";
 import { evaluateOpaqueKeywordFallback } from "./opaque.ts";
 import { makeVerdict } from "./verdict.ts";
 
@@ -375,6 +376,15 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
   const sub = parsed.subcommand;
   const subArgs = parsed.subArgs;
   if (!sub) return verdicts;
+  if (sub === "commit" || sub === "notes")
+    checkMessage(
+      sub,
+      subArgs,
+      parsed.cwdUnknown ? null : parsed.effectiveCwd,
+      cmd.messageInput,
+      ctx,
+      verdicts,
+    );
   const pathCtx = { cwd: parsed.effectiveCwd, cwdUnknown: parsed.cwdUnknown, caseInsensitive };
 
   switch (sub) {

@@ -39,6 +39,7 @@ export interface HookConfig {
   readonly integrationBranches?: readonly string[];
   /** Extra repository-specific gate files (G-class) as repo-relative paths or globs. */
   readonly gateFiles?: readonly string[];
+  readonly attributionMarkers?: readonly string[];
   /** Extra repository-specific deny files (D-class) as repo-relative paths or globs. */
   readonly denyFiles?: readonly string[];
 }
@@ -52,6 +53,11 @@ export interface HookEvalContext {
   /** Target OS platform for case-sensitivity (`darwin` and `win32` are case-insensitive). */
   readonly platform?: PlatformKind;
   readonly config?: HookConfig;
+  readonly readMessage?: (
+    cwd: string,
+    kind: "file" | "commit" | "blob",
+    source: string,
+  ) => string | null;
   /**
    * Optional pre-resolved push targets supplied by the stateful runtime (A4-1b) for bare `git push`.
    * In the stateless core (A4-1a) this is omitted, so bare pushes are treated as unresolved.

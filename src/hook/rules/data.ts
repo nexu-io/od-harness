@@ -216,6 +216,12 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
     category: "Package publish or release tag mutation",
     decisions: DENY_ALL,
   },
+  "message-attribution": {
+    id: "message-attribution",
+    row: "25",
+    category: "Assistant or bot credit in a commit, note or pull request",
+    decisions: DENY_ALL,
+  },
   "gh-pr-merge": {
     id: "gh-pr-merge",
     row: "10",
@@ -402,3 +408,11 @@ export function isGitCKeyAllowed(key: string): boolean {
 export function isGitConfigWriteKeyAllowed(key: string): boolean {
   return isGitKeyAllowed(key, GIT_CONFIG_WRITE_ALLOWLIST);
 }
+
+// Match credits, not ordinary mentions of tools or human contributors.
+export const ATTRIBUTION_LINES: readonly RegExp[] = [
+  /^[^\p{Letter}\p{Number}\n]*(?:generated|written|created|authored|powered|assisted)[\s-]+(?:by|with|using)\b/iu,
+  /^[^\p{Letter}\p{Number}]*(?:ai[- ](?:assisted|generated)|ai[- ]assistant)\s*:/iu,
+];
+export const ASSISTANT_IDENTITIES: RegExp =
+  /(?:\b(?:claude|codex|copilot|chatgpt|openai|anthropic|gemini|cursor|devin|aider|antigravity|dependabot|renovate|bot|gpt-?\d+)\b|\[bot\]|[-_]bot\b|\b(?:github[- ]copilot|claudecode|opencode|windsurf|codeium|tabnine|amazon q)\b)/i;

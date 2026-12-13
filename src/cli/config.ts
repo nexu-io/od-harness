@@ -150,6 +150,7 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     gateFiles?: string[];
     denyFiles?: string[];
     independentReview?: boolean;
+    attributionMarkers?: string[];
     sandbox?: SandboxAgent[];
     stopCommand?: [string, ...string[]];
     base?: string;
@@ -171,6 +172,8 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
       }
       result.independentReview = fields.independentReview;
     }
+    if (fields.attributionMarkers !== undefined)
+      result.attributionMarkers = strings(fields.attributionMarkers, "attributionMarkers");
     if (fields.sandbox !== undefined) result.sandbox = sandboxAgents(fields.sandbox);
     if (fields.watchFiles === true) result.watchFiles = DEFAULT_WATCH_FILES;
     else if (Array.isArray(fields.watchFiles)) {
