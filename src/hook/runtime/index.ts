@@ -17,6 +17,7 @@ import {
 } from "../types.ts";
 import { hookLogMode } from "../../cli/child-env.ts";
 import { recordDecision } from "./decision-log.ts";
+import { scanNewFiles } from "./new-files.ts";
 import { canonicalAlias, HookIO } from "./io.ts";
 import { followedTags, pushReads, pushTargets } from "./push.ts";
 import { repositories, worktreePolicy } from "./repository.ts";
@@ -101,6 +102,8 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
               tagCache.set(key, tags);
               return tags;
             },
+            scanNewFiles: (directory, paths, force, literal, update, inspect) =>
+              scanNewFiles(io, directory, paths, force, literal, update, inspect),
             resolvePushTargets(directory, remote, implicit) {
               const key = JSON.stringify([directory, remote, implicit]);
               const existing = pushCache.get(key);

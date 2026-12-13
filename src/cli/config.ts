@@ -153,6 +153,7 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     sandbox?: SandboxAgent[];
     stopCommand?: [string, ...string[]];
     base?: string;
+    secretIgnorePaths?: string[];
     watchFiles?: readonly string[];
   } = {};
   if (hooks !== undefined) {
@@ -172,6 +173,8 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
       result.independentReview = fields.independentReview;
     }
     if (fields.sandbox !== undefined) result.sandbox = sandboxAgents(fields.sandbox);
+    if (fields.secretIgnorePaths !== undefined)
+      result.secretIgnorePaths = strings(fields.secretIgnorePaths, "secretIgnorePaths");
     if (fields.watchFiles === true) result.watchFiles = DEFAULT_WATCH_FILES;
     else if (Array.isArray(fields.watchFiles)) {
       result.watchFiles = strings(fields.watchFiles, "watchFiles");

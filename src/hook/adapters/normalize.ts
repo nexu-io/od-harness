@@ -63,7 +63,14 @@ function extractCcEditTargets(toolName: string, toolInput: JsonRecord): EditTarg
     if (!filePath) return [];
     const oldStr = asString(toolInput["old_string"]) ?? "";
     const newStr = asString(toolInput["new_string"]) ?? "";
-    return [{ path: filePath, contentHint: `${oldStr}\n${newStr}`, fullOverwrite: false }];
+    return [
+      {
+        path: filePath,
+        inserted: newStr,
+        contentHint: `${oldStr}\n${newStr}`,
+        fullOverwrite: false,
+      },
+    ];
   }
   if (toolName === "Write") {
     const filePath = asString(toolInput["file_path"]);
@@ -76,14 +83,23 @@ function extractCcEditTargets(toolName: string, toolInput: JsonRecord): EditTarg
     const filePath = asString(toolInput["file_path"]);
     if (!filePath) return [];
     const snippets: string[] = [];
+    const inserted: string[] = [];
     const edits = toolInput["edits"];
     if (Array.isArray(edits)) {
       for (const item of edits) {
         if (!isRecord(item)) continue;
+        inserted.push(asString(item["new_string"]) ?? "");
         snippets.push(asString(item["old_string"]) ?? "", asString(item["new_string"]) ?? "");
       }
     }
-    return [{ path: filePath, contentHint: snippets.join("\n"), fullOverwrite: false }];
+    return [
+      {
+        path: filePath,
+        inserted: inserted.join("\n"),
+        contentHint: snippets.join("\n"),
+        fullOverwrite: false,
+      },
+    ];
   }
   if (toolName === "NotebookEdit") {
     const nbPath = asString(toolInput["notebook_path"]) ?? asString(toolInput["file_path"]);
@@ -106,10 +122,14 @@ function extractAgyEditTargets(toolName: string, args: JsonRecord): EditTarget[]
     const filePath = asString(args["Path"]);
     if (!filePath) return [];
     const snippets: string[] = [];
+    const inserted: string[] = [];
     const target = asString(args["Target"]);
     const replacement = asString(args["Replacement"]);
     if (target) snippets.push(target);
-    if (replacement) snippets.push(replacement);
+    if (replacement) {
+      snippets.push(replacement);
+      inserted.push(replacement);
+    }
     const edits = args["Edits"];
     if (Array.isArray(edits)) {
       for (const item of edits) {
@@ -117,10 +137,20 @@ function extractAgyEditTargets(toolName: string, args: JsonRecord): EditTarget[]
         const t = asString(item["Target"]);
         const r = asString(item["Replacement"]);
         if (t) snippets.push(t);
-        if (r) snippets.push(r);
+        if (r) {
+          snippets.push(r);
+          inserted.push(r);
+        }
       }
     }
-    return [{ path: filePath, contentHint: snippets.join("\n"), fullOverwrite: false }];
+    return [
+      {
+        path: filePath,
+        inserted: inserted.join("\n"),
+        contentHint: snippets.join("\n"),
+        fullOverwrite: false,
+      },
+    ];
   }
   return [];
 }
