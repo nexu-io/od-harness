@@ -50,6 +50,7 @@ Commands:
   agents docs [--json]       Check references in agent instruction files.
   agents size [--json]       Check expanded agent instruction sizes and AGENTS.md chains.
   verify [--quick | --ci]    Run the repository checks together. CI requires --base <ref>.
+    --evidence               Capture runtime evidence for matching local changes.
                              --no-slot  bypass host verification slots
   baseline move <from> <to>  After moving files (git mv, staged), move their lint suppression
                              entries to the new paths. Each new file must be a rename git
@@ -74,7 +75,7 @@ Run from the repository root.`;
 }
 
 const VERIFY_USAGE =
-  "Usage: od-harness verify [--quick | --ci] [--base <ref>] [--skip lint-scope] [--no-slot] [--json | --format text|json|github]";
+  "Usage: od-harness verify [--quick | --ci] [--evidence] [--base <ref>] [--skip lint-scope] [--no-slot] [--json | --format text|json|github]";
 
 /** An option's value, which must not be empty. */
 function nonEmpty(option: string, value: string): string {

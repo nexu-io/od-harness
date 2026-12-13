@@ -6,6 +6,7 @@ export type LocalVerifyMode = "quick" | "default";
 
 interface VerifyArgs {
   quick?: boolean;
+  evidence?: boolean;
   ci?: boolean;
   base?: string;
   skip?: string;
@@ -17,6 +18,7 @@ interface VerifyArgs {
 
 export type VerifyOptions = {
   format: Format;
+  evidence?: boolean;
   skipLintScope: boolean;
   noSlot: boolean;
 } & ({ mode: "ci"; base: string } | { mode: LocalVerifyMode; base: string | undefined });
@@ -26,6 +28,7 @@ export function parseVerifyArgs(args: string[]): VerifyArgs {
     args,
     options: {
       quick: { type: "boolean" },
+      evidence: { type: "boolean" },
       ci: { type: "boolean" },
       base: { type: "string" },
       skip: { type: "string" },
@@ -38,6 +41,8 @@ export function parseVerifyArgs(args: string[]): VerifyArgs {
 }
 
 export function verifyOptions(values: VerifyArgs): VerifyOptions {
+  if (values.evidence && values.ci)
+    throw new UsageError("--ci selects evidence through verify.evidence[].ci");
   if (values.quick && values.ci) throw new UsageError("use either --quick or --ci");
   if (values.skip !== undefined && values.skip !== "lint-scope") {
     throw new UsageError("--skip accepts lint-scope");
@@ -50,6 +55,7 @@ export function verifyOptions(values: VerifyArgs): VerifyOptions {
   }
   const options = {
     format: values.json ? ("json" as const) : requested,
+    evidence: values.evidence ?? false,
     skipLintScope: values.skip === "lint-scope",
     noSlot: values["no-slot"] ?? false,
   };

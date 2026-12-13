@@ -1,11 +1,14 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, realpathSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { captureEvidence, checkEvidence, matchingEvidence } from "../hook/runtime/evidence.ts";
+import { changesFingerprint } from "../hook/runtime/fingerprints.ts";
+import { HookIO } from "../hook/runtime/io.ts";
 import { snapshotForVerifyReceipt, writeVerifyReceipt } from "../hook/runtime/receipt.ts";
 import { hasUnverifiedStop } from "../hook/runtime/state.ts";
 import { compilePathPatterns } from "../plugin/utils/paths.ts";
 import { agentDiagnostics, instructionPathsChanged, runAgentsDocs } from "./agents/docs.ts";
-import { isGitHubActions, verifyThrottleEnv } from "./child-env.ts";
+import { childEnv, isGitHubActions, verifyThrottleEnv } from "./child-env.ts";
 import {
   diagnosticMessage,
   type Diagnostic,
@@ -343,7 +346,49 @@ function checkRegistry(
       },
     });
   }
-  return [...tasks, ...prepare, ...typecheck, ...tests, ...extra];
+  const checks = [...tasks, ...prepare, ...typecheck, ...tests, ...extra];
+  // The enclosing Stop owns this check, even when it reuses a verification receipt.
+  if (!ci && childEnv({}).OD_HARNESS_STOP_CHECK === "1") return checks;
+  const rules = config.evidence.filter((rule) => !ci || rule.ci);
+  if (!rules.length) return checks;
+  const root = realpathSync.native(cwd);
+  const io = new HookIO(10_000);
+  const selected = matchingEvidence(io, root, base, rules);
+  if (!selected.length) return checks;
+  const fingerprint = changesFingerprint(io, root, base);
+  if (!fingerprint) throw new EnvironmentError("The change moved before runtime verification.");
+  const change = { root, base, fingerprint };
+  for (const rule of selected) {
+    const id = `evidence/${rule.id}`;
+    checks.push({
+      id,
+      after: [...checks],
+      async run() {
+        const current = new HookIO(10_000);
+        if (changesFingerprint(current, root, base) !== fingerprint)
+          return failedCheck(
+            id,
+            "The change moved during verification.",
+            "Rerun on the final change.",
+          );
+        const result =
+          ci || options.evidence
+            ? await captureEvidence(change, rule, ci, runProcess)
+            : checkEvidence(current, change, rule);
+        return result.status === "passed"
+          ? { ...success(), notes: [result.detail] }
+          : failedCheck(
+              id,
+              result.detail,
+              ci
+                ? "Fix the evidence producer and rerun CI."
+                : "Run od-harness verify --quick --evidence and attach the resulting files.",
+              result.status === "unavailable" ? "error" : "failed",
+            );
+      },
+    });
+  }
+  return checks;
 }
 
 export async function runVerify(options: Options): Promise<number> {
@@ -368,13 +413,17 @@ export async function runVerify(options: Options): Promise<number> {
   let exitCode = 2;
   try {
     slot = await acquireVerifySlot(options);
-    const runProcess: VerifyInvoke = (bin, args) =>
+    const runProcess: VerifyInvoke = (bin, args, extraEnv, timeout) =>
       invoke(
         cwd,
         base,
         bin,
         args,
-        slot && { ...verifyThrottleEnv(slot.activeSlots), OD_HARNESS_NO_SLOT: "1" },
+        {
+          ...extraEnv,
+          ...(slot && { ...verifyThrottleEnv(slot.activeSlots), OD_HARNESS_NO_SLOT: "1" }),
+        },
+        timeout,
       );
     exitCode = await verifyChecks(options, config, base, start, runProcess);
     return exitCode;

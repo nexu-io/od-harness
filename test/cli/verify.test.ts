@@ -805,3 +805,20 @@ it("runs configured full test and extra commands in CI regardless of changed pat
     ["extra/ci", "passed"],
   ]);
 });
+
+it("rejects malformed or ambiguous runtime evidence rules", () => {
+  const valid = { id: "shell.png", kind: "screenshot", paths: ["apps/**"], run: "capture" };
+  for (const invalid of [
+    { id: "../unsafe" },
+    { kind: "" },
+    { paths: [] },
+    { paths: ["apps/{one,two}"] },
+    { run: "" },
+    { ci: "true" },
+  ]) {
+    config({ evidence: [{ ...valid, ...invalid }] });
+    expectVerifyError(["--quick"], "verify.evidence[0]");
+  }
+  config({ evidence: [valid, valid] });
+  expectVerifyError(["--quick"], "verify.evidence[1].id");
+});

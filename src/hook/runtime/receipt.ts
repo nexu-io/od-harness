@@ -40,19 +40,26 @@ function receiptName(root: string): string {
   return `verify-${createHash("sha256").update(root).digest("hex")}.json`;
 }
 
-function receiptFile(root: string, create: boolean): string {
-  return path.join(stateDirectory(create), receiptName(root));
+export function writeReceipt(name: string, receipt: object): void {
+  const file = path.join(stateDirectory(), name);
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
 }
 
 /**
  * The host receipt, then, for a Claude Code session with the sandbox preset on, receipts written
  * by a verify inside the sandbox.
  */
-function receiptCandidates(root: string, sandbox: boolean): string[] {
-  const files = [receiptFile(root, false)];
+export function receiptCandidates(name: string, sandbox: boolean): string[] {
+  const files = [path.join(stateDirectory(false), name)];
   for (const temp of sandbox ? sandboxTempDirectories() : []) {
     try {
-      files.push(path.join(stateDirectory(false, temp), receiptName(root)));
+      files.push(path.join(stateDirectory(false, temp), name));
     } catch {
       // fail-open: A missing or unsafe sandbox directory holds no usable receipt.
     }
@@ -95,14 +102,7 @@ export function writeVerifyReceipt(snapshot: VerifySnapshot, exitCode: number): 
       exitCode,
       completedAt: Date.now(),
     };
-    const file = receiptFile(root, true);
-    const temporary = `${file}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(temporary, JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
-      renameSync(temporary, file);
-    } finally {
-      rmSync(temporary, { force: true });
-    }
+    writeReceipt(receiptName(root), receipt);
   } catch {
     // fail-open: Receipt storage and fingerprinting cannot change the verify exit code.
   }
@@ -154,7 +154,7 @@ export function localStopVerify(
     }
     if (argv[0] !== "od-harness" || argv[1] !== "verify") return undefined;
     const values = parseVerifyArgs(argv.slice(2));
-    if (values.help) return undefined;
+    if (values.help || values.evidence) return undefined;
     const options = verifyOptions(values);
     if (options.mode === "ci") return undefined;
     return { mode: options.mode, base: options.base, skipLintScope: options.skipLintScope };
@@ -175,7 +175,7 @@ export function canReuseVerifyReceipt(
   const options = localStopVerify(root, command);
   if (!options) return false;
   try {
-    const receipt = receiptCandidates(root, sandbox)
+    const receipt = receiptCandidates(receiptName(root), sandbox)
       .map((file) => {
         try {
           const contents = readOptional(file);

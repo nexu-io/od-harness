@@ -94,6 +94,7 @@ export class HookIO {
     cwd: string,
     executable: string,
     args: readonly string[],
+    env?: NodeJS.ProcessEnv,
   ): Promise<{ status: number; output: string }> {
     return new Promise((resolve, reject) => {
       const command =
@@ -105,6 +106,7 @@ export class HookIO {
       const child = spawn(file, argv, {
         cwd,
         stdio: ["ignore", "pipe", "pipe"],
+        env,
         windowsHide: true,
         ...options,
       });

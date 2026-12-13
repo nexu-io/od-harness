@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { parse } from "yaml";
+import { childEnv } from "../../cli/child-env.ts";
+import { stopEvidence } from "./evidence.ts";
 import { verifyBase } from "../../cli/verify-config.ts";
 import type { HookOutcome, NormalizedHookInput, PlatformKind } from "../types.ts";
 import { analyzeShellCommand } from "../shell/expand.ts";
@@ -240,8 +242,11 @@ async function runStopCheck(
   root: string,
   [executable, ...args]: readonly [string, ...string[]],
   fingerprint: string,
+  deferEvidence: boolean,
 ): Promise<NonNullable<RepositoryState["checked"]>> {
-  const result = await io.commandTail(root, executable, args);
+  // Stop checks receipts separately, including on a static check cache hit.
+  const env = deferEvidence ? childEnv({ OD_HARNESS_STOP_CHECK: "1" }) : undefined;
+  const result = await io.commandTail(root, executable, args, env);
   const detail = result.output.trim().slice(-4000);
   const status = result.status === 0 || result.status === 1 ? result.status : 2;
   const notice =
@@ -256,7 +261,7 @@ ${detail}`;
 async function checkChangesForStop(
   io: HookIO,
   repo: Repository,
-  command: readonly [string, ...string[]],
+  command: Repository["config"]["stopCommand"],
   cached: RepositoryState["checked"],
   sandbox: boolean,
 ) {
@@ -270,14 +275,25 @@ async function checkChangesForStop(
     const needsCheck =
       fingerprint !== null && (cached?.fingerprint !== fingerprint || cached.status === 2);
     const reused =
-      needsCheck && canReuseVerifyReceipt(checkIO, repo.root, command, base, fingerprint, sandbox);
+      needsCheck &&
+      !!command &&
+      canReuseVerifyReceipt(checkIO, repo.root, command, base, fingerprint, sandbox);
     const checked =
-      needsCheck && !reused
-        ? await runStopCheck(checkIO, repo.root, command, fingerprint)
+      needsCheck && !reused && command
+        ? await runStopCheck(checkIO, repo.root, command, fingerprint, !!repo.config.evidence)
         : undefined;
     const stillCurrent =
       !checked || changesFingerprint(checkIO, repo.root, resolveBase()) === fingerprint;
-    return { base, fingerprint, checked, stillCurrent, reused };
+    const evidence =
+      repo.config.evidence && fingerprint && stillCurrent
+        ? stopEvidence(
+            checkIO,
+            { root: repo.root, base, fingerprint },
+            repo.config.evidence,
+            sandbox,
+          )
+        : undefined;
+    return { base, fingerprint, checked, stillCurrent, reused, evidence };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const checked = {
@@ -378,16 +394,17 @@ export async function stop(
     if (!command) {
       if (repo.config.independentReview)
         messages.push("NOT VERIFIED: Independent review requires a configured hooks.stopCommand.");
-      continue;
+      if (!repo.config.evidence) continue;
     }
 
-    const { base, fingerprint, checked, stillCurrent, reused } = await checkChangesForStop(
-      io,
-      repo,
-      command,
-      original.checked,
-      input.agent === "cc" && (repo.config.sandbox ?? []).includes("claude"),
-    );
+    const { base, fingerprint, checked, stillCurrent, reused, evidence } =
+      await checkChangesForStop(
+        io,
+        repo,
+        command,
+        original.checked,
+        input.agent === "cc" && (repo.config.sandbox ?? []).includes("claude"),
+      );
     let result = await updateState(io, input.agent, session, (state): StopResult => {
       const entry = state.repositories[repo.root];
       const progress = state.stopProgress[project.root];
@@ -404,18 +421,24 @@ export async function stop(
         delete entry.checked;
         return ALLOW;
       }
+      const verified = (): StopResult => {
+        entry.dirty = !!evidence || (!!command && repo.config.independentReview === true);
+        if (evidence?.block && progress && progress.blocks < 2) {
+          progress.blocks++;
+          return { decision: "block", reason: evidence.notice };
+        }
+        setStopUnverified(repo.root, !!evidence);
+        if (evidence) messages.push(`NOT VERIFIED: ${evidence.notice}`);
+        return reused ? "reused-receipt" : "verified";
+      };
+      if (!command && !checked) return verified();
       const prior = entry.checked;
-      if (prior?.fingerprint === fingerprint && prior.status !== 2) {
-        if (prior.status !== 0) return advisory(prior.notice);
-        entry.dirty = repo.config.independentReview === true;
-        return "verified";
-      }
+      if (prior?.fingerprint === fingerprint && prior.status !== 2)
+        return prior.status === 0 ? verified() : advisory(prior.notice);
       if (reused || checked) entry.stopChecks = (entry.stopChecks ?? 0) + 1;
       if (reused) {
-        setStopUnverified(repo.root, false);
-        entry.dirty = repo.config.independentReview === true;
         delete entry.checked;
-        return "reused-receipt";
+        return verified();
       }
       if (!checked) return ALLOW;
       if (stillCurrent) {
@@ -424,8 +447,7 @@ export async function stop(
       }
       if (checked.status === 0) {
         if (!stillCurrent) return ALLOW;
-        entry.dirty = repo.config.independentReview === true;
-        return "verified";
+        return verified();
       }
       if (progress && progress.blocks < 2) {
         progress.blocks++;
@@ -439,12 +461,13 @@ export async function stop(
     });
     if (result === "reused-receipt") reusedReceipt = true;
     if (result === "verified" || result === "reused-receipt") {
-      if (!repo.config.independentReview || !fingerprint || !base) continue;
+      if (!command || !repo.config.independentReview || !fingerprint || !base) continue;
       result = await reviewVerifiedChange(io, {
         agent: input.agent,
         session,
         round: snapshot.round,
         revision: original.revision,
+        evidencePending: !!evidence,
         paths: original.reviewPaths,
         repo,
         base,
