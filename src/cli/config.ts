@@ -18,7 +18,16 @@ export interface HarnessConfig {
   clonesIgnore: string[];
 }
 
+export interface EvidenceRule {
+  id: string;
+  kind: string;
+  paths: string[];
+  run: string;
+  ci: boolean;
+}
+
 export interface HarnessHooks extends HookConfig {
+  readonly evidence?: EvidenceRule[];
   readonly independentReview?: boolean;
   /** Agents whose OS sandbox `od-harness init` configures for shell commands (docs/sandbox.md). */
   readonly sandbox?: readonly SandboxAgent[];
@@ -143,9 +152,44 @@ function sandboxAgents(value: unknown): SandboxAgent[] {
   );
 }
 
+export function evidenceRules(verify: unknown): EvidenceRule[] {
+  const entries = (verify as { evidence?: unknown } | null)?.evidence;
+  if (entries === undefined) return [];
+  if (!Array.isArray(entries))
+    throw new HarnessConfigError(`${HARNESS_CONFIG}: verify.evidence must be an array`);
+  const ids = new Set<string>();
+  return entries.map((value: unknown, i) => {
+    const { id, kind, paths, run, ci = false } = (value ?? {}) as Record<string, unknown>;
+    const key = `${HARNESS_CONFIG}: verify.evidence[${i}]`;
+    if (typeof id !== "string" || !/^[\w-][\w.-]{0,79}$/.test(id) || ids.has(id))
+      throw new HarnessConfigError(
+        `${key}.id must be a unique file name (1-80 letters, digits, _, - or .)`,
+      );
+    ids.add(id);
+    if (typeof kind !== "string" || !/^[\w-]{1,64}$/.test(kind))
+      throw new HarnessConfigError(`${key}.kind must be a short name (letters, digits, _ or -)`);
+    if (
+      !Array.isArray(paths) ||
+      !paths.length ||
+      !paths.every(
+        (p) =>
+          typeof p === "string" && p.trim() && !/[{}[\]\\\0]|^!|^\/|(?:^|\/)\.\.(?:\/|$)/.test(p),
+      )
+    )
+      throw new HarnessConfigError(
+        `${key}.paths must list repository-relative patterns using *, ** or ?`,
+      );
+    if (typeof run !== "string" || !run.trim() || run.includes("\0"))
+      throw new HarnessConfigError(`${key}.run must be a non-empty command`);
+    if (typeof ci !== "boolean") throw new HarnessConfigError(`${key}.ci must be a boolean`);
+    return { id, kind, paths, run, ci };
+  });
+}
+
 export function readHarnessHooks(cwd: string): HarnessHooks {
   const { hooks, verify } = readHarnessSettings(cwd);
   const result: {
+    evidence?: EvidenceRule[];
     integrationBranches?: string[];
     gateFiles?: string[];
     denyFiles?: string[];
@@ -155,6 +199,8 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     base?: string;
     watchFiles?: readonly string[];
   } = {};
+  const evidence = evidenceRules(verify);
+  if (evidence.length) result.evidence = evidence;
   if (hooks !== undefined) {
     if (typeof hooks !== "object" || hooks === null || Array.isArray(hooks)) {
       throw new HarnessConfigError(`${HARNESS_CONFIG}: hooks must be an object`);

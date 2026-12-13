@@ -511,3 +511,101 @@ it("selects edits in a catch context without treating inline header text as a ne
   repo.write(file, before.replace("pending = true", "pending = false"));
   expect(patches().map((p) => p.path)).toEqual([file]);
 });
+
+it("keeps the review attempt and one block for the continuation after evidence collection", async () => {
+  const review = vi
+    .spyOn(reviewer, "runReviewer")
+    .mockResolvedValue(["Fix the exception contract."]);
+  repo.write(file, modified);
+  repo.write(
+    ".harness/config.json",
+    JSON.stringify({
+      hooks: { independentReview: true, stopCommand: [process.execPath, "-e", "process.exit(0)"] },
+      verify: {
+        lint: false,
+        size: false,
+        ratchet: false,
+        evidence: [
+          {
+            id: "read.json",
+            kind: "http",
+            paths: ["src/**"],
+            run: 'printf "{}" > "$OD_HARNESS_EVIDENCE_FILE"',
+          },
+        ],
+      },
+    }),
+  );
+  await dirty("cc");
+  expect(await finish("cc")).toMatchObject({
+    decision: "block",
+    reason: expect.stringContaining("read.json"),
+  });
+  expect(review).not.toHaveBeenCalled();
+  const cli = path.resolve(import.meta.dirname, "../../src/cli/index.ts");
+  execFileSync(process.execPath, [cli, "verify", "--quick", "--skip", "lint-scope", "--evidence"], {
+    cwd: repo.dir,
+    env: childEnv({}),
+    stdio: "pipe",
+  });
+  expect(await finish("cc", "first", true)).toMatchObject({
+    decision: "block",
+    reason: expect.stringContaining("Fix the exception contract."),
+  });
+  expect(review).toHaveBeenCalledTimes(1);
+  expect((await finish("cc", "first", true)).decision).toBe("allow-with-notice");
+});
+
+it("rechecks unavailable evidence after a clean review without another edit", async () => {
+  const review = vi.spyOn(reviewer, "runReviewer").mockResolvedValue([]);
+  repo.write(file, modified);
+  repo.write(
+    ".harness/config.json",
+    JSON.stringify({
+      hooks: { independentReview: true, stopCommand: [process.execPath, "-e", "process.exit(0)"] },
+      verify: {
+        lint: false,
+        size: false,
+        ratchet: false,
+        evidence: [
+          {
+            id: "read.json",
+            kind: "http",
+            paths: ["src/**"],
+            run: 'test -f .tmp/ready || exit 69; printf "{}" > "$OD_HARNESS_EVIDENCE_FILE"',
+          },
+        ],
+      },
+    }),
+  );
+  await dirty("cc");
+  const collect = () =>
+    spawnSync(
+      process.execPath,
+      [
+        path.resolve(import.meta.dirname, "../../src/cli/index.ts"),
+        "verify",
+        "--quick",
+        "--skip",
+        "lint-scope",
+        "--evidence",
+      ],
+      {
+        cwd: repo.dir,
+        env: childEnv({}),
+        stdio: "pipe",
+      },
+    );
+  expect(collect().status).toBe(2);
+  expect(await finish("cc")).toMatchObject({
+    decision: "allow-with-notice",
+    notice: expect.stringContaining("unavailable"),
+  });
+  expect(hasUnverifiedStop(repo.dir)).toBe(true);
+  expect((await finish("cc", "first", true)).decision).toBe("allow-with-notice");
+  repo.write(".tmp/ready", "yes");
+  expect(collect().status).toBe(0);
+  expect((await finish("cc", "first", true)).decision).toBe("allow");
+  expect(hasUnverifiedStop(repo.dir)).toBe(false);
+  expect(review).toHaveBeenCalledTimes(1);
+});

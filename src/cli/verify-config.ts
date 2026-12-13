@@ -1,5 +1,11 @@
 import { childEnv } from "./child-env.ts";
-import { HARNESS_CONFIG, HarnessConfigError, readHarnessSettings } from "./config.ts";
+import {
+  evidenceRules,
+  type EvidenceRule,
+  HARNESS_CONFIG,
+  HarnessConfigError,
+  readHarnessSettings,
+} from "./config.ts";
 import { mergeBase } from "./git.ts";
 
 interface Command {
@@ -37,6 +43,7 @@ export interface VerifyConfig {
   typecheck: Project[];
   tests: TestProject[];
   extra: Extra[];
+  evidence: EvidenceRule[];
   agentsDocs: { paths: string[] } | undefined;
 }
 
@@ -127,6 +134,7 @@ export function readVerifyConfig(cwd: string): VerifyConfig {
         run: optional(item.run, `${key}.run`),
       };
     }),
+    evidence: evidenceRules(config),
     extra: entries(config.extra, "extra", (item, key) => ({
       id: string(item.id, `${key}.id`),
       run: string(item.run, `${key}.run`),

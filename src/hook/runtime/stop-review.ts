@@ -50,6 +50,7 @@ interface VerifiedChange {
   repo: Repository;
   round: string | undefined;
   revision: number | undefined;
+  evidencePending: boolean;
   paths: readonly string[] | undefined;
   base: string;
   fingerprint: string;
@@ -77,7 +78,7 @@ export async function reviewVerifiedChange(
       return unverified("The worktree changed before independent review.");
     if (!entry.dirty) return ALLOW;
     if (!patches.length && !detail) {
-      entry.dirty = false;
+      entry.dirty = change.evidencePending;
       return ALLOW;
     }
     const previous = progress.review;
@@ -92,7 +93,7 @@ export async function reviewVerifiedChange(
     }
     if (previous.notice === undefined)
       return unverified("Independent review already started in this round.");
-    entry.dirty = false;
+    entry.dirty = change.evidencePending;
     const same = previous.root === root && previous.fingerprint === fingerprint;
     if (same && !previous.notice) return ALLOW;
     setStopUnverified(root, true);
@@ -159,8 +160,8 @@ export async function reviewVerifiedChange(
     }
     progress.review.notice = detail;
     const block = result === "finding" && progress.blocks < 2;
-    entry.dirty = block || moved;
-    setStopUnverified(root, result !== "clean" && !block);
+    entry.dirty = block || moved || change.evidencePending;
+    setStopUnverified(root, change.evidencePending || (result !== "clean" && !block));
     if (block) {
       progress.blocks++;
       return { decision: "block", reason: detail };

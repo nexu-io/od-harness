@@ -237,12 +237,27 @@ it("passes the nested verify bypass to child commands while holding the only slo
     repo.write(
       ".harness/config.json",
       JSON.stringify({
-        verify: { lint: false, size: false, ratchet: false, extra: [{ id: "slot", run }] },
+        verify: {
+          lint: false,
+          size: false,
+          ratchet: false,
+          extra: [{ id: "slot", run }],
+          evidence: [
+            {
+              id: "slot.txt",
+              kind: "test",
+              paths: ["slot-input"],
+              run: run + ' && echo yes > "$OD_HARNESS_EVIDENCE_FILE"',
+            },
+          ],
+        },
       }),
     );
     repo.commit();
-    const result = runVerify(repo.dir);
+    repo.write("slot-input", "1");
+    const result = runVerify(repo.dir, "--evidence");
     expect(result.status, result.stderr || result.stdout).toBe(0);
+    expect(result.stdout).toContain("evidence/slot.txt");
   } finally {
     repo.cleanup();
   }

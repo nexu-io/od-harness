@@ -9,16 +9,17 @@ od-harness verify --format json
 od-harness verify --ci --base "$HARNESS_BASE_REF"
 ```
 
-| Check               | Quick                                                                      | Default                                                | CI                           |
-| ------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------- |
-| Oxlint              | Changed JavaScript and TypeScript files                                    | Changed JavaScript and TypeScript files                | Entire repository            |
-| Lint scope          | Entire repository                                                          | Entire repository                                      | Entire repository            |
-| Size and ratchet    | Entire repository                                                          | Entire repository                                      | Entire repository            |
-| Typecheck           | Affected configured projects                                               | Affected configured projects                           | All configured projects      |
-| Agent instructions  | If instructions, manifests, ignore rules, config or reference paths change | Same as quick                                          | Every run                    |
-| Repository commands | Entries marked `quick: true` whose `when` matches                          | According to `when`                                    | All entries                  |
-| Clones and unused   | Skipped                                                                    | When enabled                                           | When enabled                 |
-| Tests               | Skipped                                                                    | Matching tests and changed tests for affected projects | All configured test projects |
+| Check               | Quick                                                                      | Default                                                | CI                                       |
+| ------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------- |
+| Oxlint              | Changed JavaScript and TypeScript files                                    | Changed JavaScript and TypeScript files                | Entire repository                        |
+| Lint scope          | Entire repository                                                          | Entire repository                                      | Entire repository                        |
+| Size and ratchet    | Entire repository                                                          | Entire repository                                      | Entire repository                        |
+| Typecheck           | Affected configured projects                                               | Affected configured projects                           | All configured projects                  |
+| Agent instructions  | If instructions, manifests, ignore rules, config or reference paths change | Same as quick                                          | Every run                                |
+| Repository commands | Entries marked `quick: true` whose `when` matches                          | According to `when`                                    | All entries                              |
+| Runtime evidence    | Validate matching receipts, capture with `--evidence`                      | Same as quick                                          | Capture matching entries with `ci: true` |
+| Clones and unused   | Skipped                                                                    | When enabled                                           | When enabled                             |
+| Tests               | Skipped                                                                    | Matching tests and changed tests for affected projects | All configured test projects             |
 
 Quick and default mode compare the working tree with the merge base of `HEAD` and the selected ref. This includes committed, staged, unstaged and unignored untracked changes. Local lint runs on files that still exist. A deleted source file can trigger typecheck, surviving related tests and extras for its path. Verify skips a local test project if its only candidates are deleted and no matching tests survive. Deletions still participate in the ratchet and can trigger a check for broken instruction references. Git compares changed lines as text, including files marked `binary` or `-diff`. When Oxlint reports a rule above its frozen count, verify identifies diagnostics on changed lines and groups the other occurrences.
 
@@ -31,6 +32,40 @@ The local base ref comes from `--base <ref>`, then a nonblank `OD_HARNESS_BASE`,
 ## Local verification receipts
 
 Quick and default runs from the worktree root save a receipt in the private [hook state directory](hooks.md#runtime-and-configuration) when the before and after change fingerprints agree. The receipt records the resolved base SHA, fingerprint, harness version, mode, skipped checks, exit code and completion time. A successful receipt can save a matching [Stop check](hooks.md#reusing-a-local-verification) for the same worktree. `verify` always runs its selected checks, and `verify --ci` neither reads nor writes receipts.
+
+## Runtime evidence
+
+Use `verify.evidence` in `.harness/config.json` to request one file per matching rule. For example, a shell screenshot and a sanitized HTTP response can use separate producers.
+
+```json
+{
+  "verify": {
+    "evidence": [
+      {
+        "id": "shell.png",
+        "kind": "screenshot",
+        "paths": ["apps/shell/src/**", "apps/shell/index.html"],
+        "run": "node scripts/capture-shell.mjs"
+      },
+      {
+        "id": "route.json",
+        "kind": "http",
+        "paths": ["apps/gateway/**"],
+        "run": "node scripts/check-route.mjs",
+        "ci": true
+      }
+    ]
+  }
+}
+```
+
+- Choose a unique `id` of up to 80 letters, digits, underscores, hyphens and dots, starting with a character other than a dot. Include a file extension if the producer needs one. The `kind` label accepts up to 64 letters, digits, underscores and hyphens.
+- List one or more repository-relative `paths` using `*`, `**` and `?`. Selection includes committed changes, staged paths, unstaged changes, deletions, both sides of renames and unignored untracked files. A rule runs once even if several paths match.
+- Supply a trusted Bash `run` command. It receives the resolved `HARNESS_BASE_REF`, local package binaries on `PATH` and a fresh absolute path in `OD_HARNESS_EVIDENCE_FILE`. Write one nonempty regular file there, for example with `await page.screenshot({ path: process.env.OD_HARNESS_EVIDENCE_FILE })`. Validate the expected page or response before exiting zero. Avoid changing the checkout. Exclude credentials and private data. Put safe diagnostics on stderr. On failure the CLI shows its last 2,000 characters. Receipts omit command output.
+- Exit 1 for a failed assertion and 69 for missing prerequisites such as an unavailable browser. Launch errors, a 120-second timeout and exits 126 or 127 also indicate unavailable tooling. Verify reports setup errors with exit 2. [Stop](hooks.md#runtime-evidence) warns for five minutes after an unavailable result for that change.
+- `ci` defaults to false. When enabled, `verify --ci --base <ref>` runs the producer for matching changes and checks fresh output. Ensure the runner has the required services and dependencies. CI ignores local receipts.
+
+Run `od-harness verify --quick --evidence` or `od-harness verify --evidence` from the root to collect files. Producers run in order after the other checks. Inspect and attach the listed files to your report. A normal quick or default verify checks the receipts and reports failures as `evidence/<id>`. Recollect after any edit, after staging, after a base or producer change, or after one hour. Evidence lives in the private temporary hook directory and may disappear during cleanup. [Receipt format and trust boundary](decisions/0009-runtime-evidence.md)
 
 ## Local concurrency
 

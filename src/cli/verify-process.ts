@@ -10,7 +10,12 @@ export interface ProcessOutput {
   problem: string | null;
 }
 
-export type VerifyInvoke = (bin: string, args: string[]) => Promise<ProcessOutput>;
+export type VerifyInvoke = (
+  bin: string,
+  args: string[],
+  extraEnv?: Record<string, string>,
+  timeout?: number,
+) => Promise<ProcessOutput>;
 
 export function vitestBin(cwd: string, config: string | undefined): string | undefined {
   const project = config ? path.dirname(path.resolve(cwd, config)) : cwd;
@@ -34,26 +39,32 @@ export function invoke(
   bin: string,
   args: string[],
   extraEnv?: Record<string, string>,
+  timeout = 0,
 ): Promise<ProcessOutput> {
   const env = childEnv({ ...extraEnv, HARNESS_BASE_REF: base });
   env.PATH = [path.join(cwd, "node_modules", ".bin"), env.PATH]
     .filter(Boolean)
     .join(path.delimiter);
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       bin,
       args,
-      { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+      { cwd, env, timeout, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
       (error, stdout, stderr) => {
         const code = error ? (typeof error.code === "number" ? error.code : null) : 0;
-        resolve({
-          code,
-          stdout,
-          stderr,
-          problem: code === null ? (error?.message ?? "Process aborted") : null,
-        });
+        let problem: string | null = null;
+        if (code === null) {
+          problem = error?.message ?? "Process aborted";
+          if (timeout) {
+            problem = error?.killed
+              ? `timed out after ${timeout} ms`
+              : String(error?.code ?? "terminated");
+          }
+        }
+        resolve({ code, stdout, stderr, problem });
       },
     );
+    if (timeout) child.stdin?.end();
   });
 }
 

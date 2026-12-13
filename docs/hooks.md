@@ -125,6 +125,18 @@ Stop can reuse a successful [verification receipt](verify.md#local-verification-
 
 Eligible commands are `od-harness verify`, `pnpm exec od-harness verify` and `npx --no-install od-harness verify` with local verify options. `pnpm verify` and `pnpm run verify` are also eligible if the root `package.json` has a plain `od-harness verify` script with literal arguments and no `preverify` or `postverify` scripts. An unavailable or incompatible receipt leaves the configured check in place. `verify --ci` always runs independently of receipts. Receipts share the trust boundary of the hook session state: a process running as the same user can write them, so they only skip local work, and CI remains the merge gate.
 
+### Runtime evidence
+
+Set [`verify.evidence`](verify.md#runtime-evidence) to require local files such as screenshots or HTTP responses for selected paths. Stop checks each matching rule after a successful command, including on a cache hit. Rules also work without `hooks.stopCommand`. A local verify launched by Stop defers the evidence checks to the hook through `OD_HARNESS_STOP_CHECK=1`. Keep `--evidence` out of the Stop command.
+
+When a receipt is missing, expired or invalid, run the following from the affected worktree and attach the files listed in the output after inspecting them for sensitive data.
+
+```sh
+pnpm exec od-harness verify --quick --evidence
+```
+
+The hook never launches the producers itself. Claude Code and Codex receive `block`. A fully idle Antigravity session receives `continue`. All outstanding files share one request per Stop and the existing two-block budget with other checks. An unavailable producer or exhausted budget allows completion with a visible `NOT VERIFIED` warning. Report what could not be checked. Fix the setup and rerun collection to clear an unavailable result. [Decision and receipt format](decisions/0009-runtime-evidence.md)
+
 ### Watched files
 
 A change that edits tests, test data or the configuration that decides whether checks pass can
