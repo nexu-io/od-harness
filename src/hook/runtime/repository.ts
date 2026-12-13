@@ -16,6 +16,9 @@ export function worktreePolicy(project: HookConfig, worktree: HookConfig): HookC
   return {
     denyFiles: [...new Set([...(project.denyFiles ?? []), ...(worktree.denyFiles ?? [])])],
     gateFiles: [...new Set([...(project.gateFiles ?? []), ...(worktree.gateFiles ?? [])])],
+    secretIgnorePaths: (project.secretIgnorePaths ?? []).filter((pattern) =>
+      worktree.secretIgnorePaths?.includes(pattern),
+    ),
     integrationBranches: [
       ...new Set([
         ...(project.integrationBranches ?? DEFAULT_CONFIG_INTEGRATION_BRANCHES),

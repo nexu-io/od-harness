@@ -270,6 +270,12 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
     category: "Opaque bulk write covering repository root",
     decisions: ASK_CC_DENY_OTHERS,
   },
+  "plaintext-secret": {
+    id: "plaintext-secret",
+    row: "26",
+    category: "Plaintext credential in an edit or new file",
+    decisions: DENY_ALL,
+  },
   "edit-deny-file": {
     id: "edit-deny-file",
     row: "17",

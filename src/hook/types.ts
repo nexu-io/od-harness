@@ -41,6 +41,7 @@ export interface HookConfig {
   readonly gateFiles?: readonly string[];
   /** Extra repository-specific deny files (D-class) as repo-relative paths or globs. */
   readonly denyFiles?: readonly string[];
+  readonly secretIgnorePaths?: readonly string[];
 }
 
 export interface HookEvalContext {
@@ -57,6 +58,14 @@ export interface HookEvalContext {
    * In the stateless core (A4-1a) this is omitted, so bare pushes are treated as unresolved.
    */
   readonly resolvedPushTargets?: readonly PushTargetInfo[];
+  readonly scanNewFiles?: (
+    cwd: string,
+    paths: readonly string[],
+    force: boolean,
+    literal: boolean,
+    update: boolean,
+    inspect: (file: string, content: string) => boolean,
+  ) => boolean;
   readonly resolvePath?: (target: string, cwd: string) => string;
   readonly resolveFollowedTags?: (
     cwd: string,
@@ -95,6 +104,8 @@ export interface RuleVerdict {
 }
 
 export interface EditTarget {
+  /** Only inserted text. The managed-block hint also contains deletions and context. */
+  readonly inserted?: string;
   readonly path: string;
   /** Optional raw content or patch snippet used to detect managed-block edits on `AGENTS.md`. */
   readonly contentHint?: string;

@@ -18,6 +18,7 @@ import {
   evaluateRmAndBulkWriteCommands,
   evaluateWriteTargets,
 } from "./pkg-and-fs.ts";
+import { checkAdd, checkSecret } from "./secrets.ts";
 import { evaluatePackageManagerCommand } from "./pkg.ts";
 import { makeVerdict } from "./verdict.ts";
 
@@ -97,6 +98,7 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
   }
 
   for (const cmd of analysis.commands) {
+    if (cmd.name === "git") checkAdd(cmd, analysis, ctx, verdicts);
     const lowerName = cmd.name.toLowerCase();
     if (
       lowerName === "remove-item" ||
@@ -172,6 +174,7 @@ function unifiedPath(text: string): string | null {
 }
 
 interface UnifiedSection {
+  inserted: string[];
   paths: string[];
   /** Paths from an ambiguous `diff --git` line, used only when no other header names the file. */
   fallback: string[];
@@ -222,10 +225,19 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
     if (currentPath !== null) {
       targets.push({
         path: currentPath,
+        inserted: currentSnippet
+          .filter((l) => l.startsWith("+"))
+          .map((l) => l.slice(1))
+          .join("\n"),
         contentHint: currentSnippet.join("\n"),
         ...(currentWhole ? { fullOverwrite: true } : {}),
       });
-      if (currentMove !== null) targets.push({ path: currentMove, fullOverwrite: true });
+      if (currentMove !== null)
+        targets.push({
+          path: currentMove,
+          inserted: targets.at(-1)?.inserted ?? "",
+          fullOverwrite: true,
+        });
     }
     currentPath = null;
     currentWhole = false;
@@ -240,6 +252,7 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
         // The whole patch is the hint: a managed-block marker counts wherever a header split it.
         targets.push({
           path: file,
+          inserted: section.inserted.join("\n"),
           contentHint: patchText,
           ...(section.whole ? { fullOverwrite: true } : {}),
         });
@@ -249,7 +262,7 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
   };
   const open = (): UnifiedSection => {
     close();
-    const section = { paths: [], fallback: [], whole: false, hunks: false };
+    const section = { paths: [], fallback: [], whole: false, hunks: false, inserted: [] };
     unified.section = section;
     return section;
   };
@@ -266,6 +279,7 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
       // A `---` line followed by `+++` is read as the next file's header even inside a hunk.
       const header = line.startsWith("--- ") && lines[index + 1]?.startsWith("+++ ");
       if (!header && (removed || added || context || line.startsWith("\\"))) {
+        if (added) section.inserted.push(line.slice(1));
         if (removed || context) unified.old--;
         if (added || context) unified.new--;
         continue;
@@ -311,6 +325,7 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
       continue;
     }
     if (!section) continue;
+    if (line.startsWith("+")) section.inserted.push(line.slice(1));
     const extended = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line);
     if (extended?.[1]) {
       section.paths.push(extended[1]);
@@ -348,6 +363,8 @@ export function evaluateEditTool(
     : [];
   for (const target of [...targets, ...aliases]) {
     const resolved = resolveRepoRelative(target.path, ctx.cwd, ctx.repoRoot, caseInsensitive);
+    const denial = checkSecret(target.path, target.inserted ?? target.contentHint ?? "", ctx);
+    if (denial) return denial;
     if (resolved.relPath === null) continue;
 
     const touchesManagedBlock = detectsManagedBlockTouch(
