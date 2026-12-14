@@ -293,7 +293,7 @@ export -f stub pnpm npx
     const env = { HARNESS_LINT: "false", HARNESS_MASKING: "true" };
     expect(runGates({ HARNESS_LINT: "false" }, cwd).summary).not.toContain("advisory");
     const enabled = runGates(env, cwd);
-    expect(enabled.summary).toContain("advisory");
+    expect(enabled.summary).toContain("~~~text\nadvisory\n~~~");
     expect(enabled.summary).not.toContain("private");
     expect(enabled.status).toBe(0);
     const unavailable = runGates({ ...env, ADVISORY_STATUS: "2" }, cwd);

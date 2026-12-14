@@ -369,7 +369,7 @@ jobs:
           masking_cli=node_modules/.bin/od-harness
           if [ "${HARNESS_MASKING:-}" = true ] && [ -x "$masking_cli" ]; then
             if hints=$("$masking_cli" masking --base "$HARNESS_BASE_REF" 2>/dev/null) && [ -n "$hints" ]; then
-              printf '```text\n%s\n```\n\n' "$hints" >> "$GITHUB_STEP_SUMMARY" || :
+              printf '~~~text\n%s\n~~~\n\n' "$hints" >> "$GITHUB_STEP_SUMMARY" || :
             fi
           fi
           {
