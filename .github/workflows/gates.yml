@@ -372,7 +372,7 @@ jobs:
             fi
           fi
           masking_cli=node_modules/.bin/od-harness
-          if [ "$HARNESS_KNOWN_ISSUES" = true ] && [ -x "$masking_cli" ]; then
+          if [ "${HARNESS_KNOWN_ISSUES:-}" = true ] && [ -x "$masking_cli" ]; then
             if hints=$("$masking_cli" history --known-only 2>/dev/null) && [ -n "$hints" ]; then
               printf '~~~text\n%s\n~~~\n\n' "$hints" >> "$GITHUB_STEP_SUMMARY" || :
             fi

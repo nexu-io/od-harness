@@ -70,8 +70,10 @@ export function collect(repo: string, api: Reader): History {
           !object(artifacts) ||
           !Array.isArray(artifacts.artifacts) ||
           Number(artifacts.total_count) > artifacts.artifacts.length
-        )
+        ) {
           partial = true;
+          artifacts = undefined;
+        }
       } catch {
         partial = true;
       }
@@ -104,6 +106,7 @@ export function collect(repo: string, api: Reader): History {
 
 // Read one named member to memory. Never extract paths supplied by the archive.
 function casesJson(data: Buffer, timeout: number): unknown {
+  if (data.length > 2_000_000) throw new Error("Oversized artifact");
   const temp = mkdtempSync(path.join(tmpdir(), "od-cases-"));
   try {
     const zip = path.join(temp, "cases.zip");

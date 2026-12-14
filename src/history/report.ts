@@ -1,3 +1,4 @@
+import { repositoryRoot, repositoryPrefix } from "../cli/git.ts";
 import { childEnv } from "../cli/child-env.ts";
 import { history, type History } from "./actions.ts";
 import { fixes, type Finding } from "./evidence.ts";
@@ -62,14 +63,20 @@ export function render(cwd: string, observed: History, changed: string[] = []): 
 
 export function historyReport(cwd: string, offline = false, changed: string[] = []): string {
   try {
-    const observations = offline ? { repo: "", findings: [], partial: false } : history(cwd);
+    const root = repositoryRoot(cwd);
+    const prefix = changed.length ? repositoryPrefix(cwd) : "";
+    const observations = offline ? { repo: "", findings: [], partial: false } : history(root);
     if (
       !offline &&
       childEnv({}).GITHUB_ACTIONS !== "true" &&
       (!observations.partial || observations.findings.length)
     )
-      cache(cwd, observations.findings);
-    return render(cwd, observations, changed);
+      cache(root, observations.findings);
+    return render(
+      root,
+      observations,
+      changed.map((file) => prefix + file),
+    );
   } catch {
     return "Test/CI advisory unavailable.";
   }

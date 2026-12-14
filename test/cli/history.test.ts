@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { analyze, runs, type Attempt } from "../../src/history/evidence.ts";
 import { collect } from "../../src/history/actions.ts";
 import { cache, hintsFor, known } from "../../src/history/known.ts";
-import { render } from "../../src/history/report.ts";
+import { historyReport, render } from "../../src/history/report.ts";
 import { childEnv } from "../../src/cli/child-env.ts";
 import { repo } from "./repo-fixture.ts";
 import { cli, config, run } from "./verify-fixture.ts";
@@ -45,6 +45,15 @@ function jobs(n: number, conclusion: string, step: string) {
     ],
   };
 }
+
+it.each(["passed", "failed"])("reports duplicate IDs even when both cases %s", (status) => {
+  const item = { ...c, status };
+  const repeated = {
+    ...attempt(2, status),
+    cases: { attempt: 2, profile: "linux", sha, cases: [item, item] },
+  };
+  expect(analyze(workflow, [repeated])).toMatchObject([{ kind: "ambiguous", file, attempt: 2 }]);
+});
 
 it("requires opposing observed statuses and a comparable report for a case", () => {
   const a = attempt(1, "failed");
@@ -143,6 +152,11 @@ const entry = {
   issue: "https://github.com/org/repo/issues/1",
   expires: "2099-01-01",
 };
+it("reads the same repository list from a nested working directory", () => {
+  repo.write("sub/file.ts", "export {};");
+  repo.write(".harness/known-issues.json", JSON.stringify([entry]));
+  expect(historyReport(repo.dir + "/sub", true)).toContain(entry.fingerprint);
+});
 it("checks expiry, missing fields, unsafe paths and malformed known lists", () => {
   const { write: writeFile } = repo;
   const write = (value: unknown) => writeFile(".harness/known-issues.json", JSON.stringify(value));
@@ -202,25 +216,29 @@ it("reuses only safe findings for matching files in the same session", () => {
   expect(hintsFor(repo.dir, new Set([file]), state)[0]).toContain("Wait for readiness");
   expect(hintsFor(repo.dir, new Set([file]), state)).toEqual([]);
 });
-it("reports mismatched artifacts as incomplete without downloading their content", () => {
-  const downloaded: string[] = [];
-  const result = collect("a/b", (path) => {
-    if (path.includes("event="))
-      return { workflow_runs: path.includes("pull_request") ? [] : [workflow] };
-    if (path.includes("artifacts?"))
-      return {
-        artifacts: [
-          {
-            id: 7,
-            name: "od-harness-cases-1",
-            size_in_bytes: 10,
-            workflow_run: { id: 12, head_sha: sha },
-          },
-        ],
-      };
-    if (path.endsWith("/zip")) downloaded.push(path);
-    return { jobs: [] };
-  });
-  expect(result).toMatchObject({ partial: true, findings: [] });
-  expect(downloaded).toEqual([]);
-});
+it.each(["mismatched", "truncated"])(
+  "reports %s artifacts as incomplete without downloading their content",
+  (scenario) => {
+    const downloaded: string[] = [];
+    const result = collect("a/b", (path) => {
+      if (path.includes("event="))
+        return { workflow_runs: path.includes("pull_request") ? [] : [workflow] };
+      if (path.includes("artifacts?"))
+        return {
+          total_count: scenario === "truncated" ? 2 : 1,
+          artifacts: [
+            {
+              id: 7,
+              name: "od-harness-cases-1",
+              size_in_bytes: 10,
+              workflow_run: { id: scenario === "truncated" ? 11 : 12, head_sha: sha },
+            },
+          ],
+        };
+      if (path.endsWith("/zip")) downloaded.push(path);
+      return { jobs: [] };
+    });
+    expect(result).toMatchObject({ partial: true, findings: [] });
+    expect(downloaded).toEqual([]);
+  },
+);

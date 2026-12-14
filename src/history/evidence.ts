@@ -135,7 +135,7 @@ export function analyze(run: Run, source: Attempt[]): Finding[] {
     .toSorted((a, b) => a.attempt - b.attempt);
   const cases = new Map<
     string,
-    { file: string; bad?: number; good?: number; duplicate: boolean }
+    { file: string; bad?: number; good?: number; duplicate?: number }
   >();
   const findings = new Map<string, Finding>();
   for (const { attempt, cases: report } of history) {
@@ -152,8 +152,8 @@ export function analyze(run: Run, source: Attempt[]): Finding[] {
     for (const c of report.cases) {
       if (!object(c) || !safePath(c.file) || typeof c.id !== "string" || !c.id.trim()) continue;
       const id = digest(JSON.stringify([run.workflow_id, report.profile, c.file, c.id]));
-      const record = cases.get(id) ?? { file: c.file, duplicate: false };
-      if (seen.has(id)) record.duplicate = true;
+      const record = cases.get(id) ?? { file: c.file };
+      if (seen.has(id)) record.duplicate = attempt;
       seen.add(id);
       // Retries need explicit outcomes. A retry count alone is not evidence.
       const outcomes = Array.isArray(c.outcomes) ? c.outcomes : [c.status];
@@ -163,14 +163,15 @@ export function analyze(run: Run, source: Attempt[]): Finding[] {
     }
   }
   for (const [id, c] of cases) {
-    if (!c.bad || !c.good) continue;
+    const evidence = c.duplicate ?? (c.good && c.bad);
+    if (!evidence) continue;
     const fingerprint = c.duplicate ? digest("file/" + c.file) : id;
     findings.set(fingerprint, {
       kind: c.duplicate ? "ambiguous" : "flaky",
       fingerprint,
       file: c.file,
       run: run.id,
-      attempt: c.bad,
+      attempt: evidence,
     });
   }
   return [...findings.values(), ...jobResults(run, history)];

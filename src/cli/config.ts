@@ -33,8 +33,8 @@ export interface HarnessHooks extends HookConfig {
   readonly sandbox?: readonly SandboxAgent[];
   readonly stopCommand?: readonly [string, ...string[]];
   readonly base?: string;
-  /** Paths whose changes Stop reports in an advisory notice (docs/hooks.md#watched-files). */
   readonly history?: boolean;
+  /** Paths whose changes Stop reports in an advisory notice (docs/hooks.md#watched-files). */
   readonly watchFiles?: readonly string[];
 }
 
