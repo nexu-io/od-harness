@@ -1,6 +1,7 @@
 import { mkdtempSync, realpathSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { maskingReport } from "../masking/report.ts";
 import { startLoad, verifyTimings } from "../perf/report.ts";
 import { captureEvidence, checkEvidence, matchingEvidence } from "../hook/runtime/evidence.ts";
 import { changesFingerprint } from "../hook/runtime/fingerprints.ts";
@@ -482,6 +483,10 @@ async function verifyChecks(
     printReport(report);
   } else {
     printVerify(checks, exitCode, durationMs, format, annotate);
+  }
+  if (format === "text" && childEnv({}).OD_HARNESS_MASKING === "1") {
+    const advisory = maskingReport(cwd, base);
+    if (advisory) console.log(advisory);
   }
   if (exitCode === 0 && load)
     verifyTimings(cwd, base, mode, changed, checks, durationMs, load, format === "json");

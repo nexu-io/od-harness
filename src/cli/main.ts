@@ -14,6 +14,7 @@ import { systemErrorLine } from "./fs-errors.ts";
 import { VERSION } from "../plugin/version.ts";
 import { formatOption, outputFormat, print, printGate } from "./gate-output.ts";
 import { EnvironmentError, MOVE_SIMILARITY, UsageError, requireWorkTree } from "./git.ts";
+import { maskingReport } from "../masking/report.ts";
 import { runPerf } from "./perf.ts";
 import { runHooksReport } from "./hooks-report.ts";
 import { runInit } from "./init.ts";
@@ -62,6 +63,7 @@ Commands:
   init [--check]             Generate repository agent configuration or check it without writing.
   doctor                     Check the installed harness version and Codex hook trust, and
                              list each guardrail as configured, active and exercised.
+  masking --base <ref>      Advise on skips and looser test or workflow limits.
   perf run|baseline|report   Measure or compare timings without enforcing a gate (perf --help).
   hooks report [--days N]    Summarize local hook decisions (--format text|json).
 
@@ -104,6 +106,17 @@ type SynchronousRepositoryCommand =
 function run(command: string | undefined, rest: string[], cwd: string): number | Promise<number> {
   if (command === "--version" || command === "-v") {
     console.log(VERSION);
+    return 0;
+  }
+  if (command === "masking") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { base: { type: "string" } },
+      strict: true,
+    });
+    if (!values.base) throw new UsageError("masking requires --base <ref>");
+    const report = maskingReport(cwd, values.base);
+    if (report) console.log(report);
     return 0;
   }
   if (command === "perf") return runPerf(rest, cwd);
