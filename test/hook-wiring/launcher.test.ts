@@ -341,12 +341,16 @@ describe("hook launcher failure contract", () => {
     "denies once on Antigravity when the supervisor is asked to stop",
     async (context) => {
       const { installHook, run } = launcher(context);
+      // A pending promise alone lets Node exit before the supervisor handles the signal.
       installHook(
-        'export async function runHook() { process.kill(process.ppid, "SIGTERM"); await new Promise(() => {}); }\n',
+        'export async function runHook() { setInterval(() => {}, 1000); process.kill(process.ppid, "SIGTERM"); await new Promise(() => {}); }\n',
       );
       const result = await run("agy", "pre-edit");
       expect(result.status).toBe(0);
-      expect(agyDecision(result.stdout).reason).toContain("od-harness hook was stopped.");
+      expect(agyDecision(result.stdout)).toEqual({
+        decision: "deny",
+        reason: expect.stringContaining("od-harness hook was stopped."),
+      });
     },
   );
 
