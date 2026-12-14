@@ -1,14 +1,14 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it, type TestContext } from "vitest";
 import { childEnv } from "../../src/cli/child-env.ts";
 import { hookCommand } from "../../src/hook/runtime/launcher.ts";
 import type { AgentKind, HookEventKind } from "../../src/hook/types.ts";
+import { runHookProcess } from "./run-hook.ts";
 
 // Launcher failure contract per agent (docs/hooks.md, "Fail-closed and fail-open error contract"):
 // - Claude Code and Codex (0.173+) block on exit 2 and on failed starts and timeouts with onFailure.
@@ -37,50 +37,43 @@ const SHELL_WINDOWS = path.join(
   "cmd.exe",
 );
 
-let root: string;
-
-beforeEach(() => {
-  root = mkdtempSync(path.join(tmpdir(), "od-harness-launcher-"));
-  mkdirSync(path.join(root, ".agents"));
-  writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "fixture" }));
-});
-
-afterEach(() => rmSync(root, { recursive: true, force: true }));
-
-function installHook(source: string, exports: Record<string, string> = { "./hook": "./hook.mjs" }) {
-  const dir = path.join(root, "node_modules/@opendesignai/harness");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    path.join(dir, "package.json"),
-    JSON.stringify({ name: "@opendesignai/harness", version: "1.0.0", exports }),
-  );
-  writeFileSync(path.join(dir, "hook.mjs"), source);
-}
-
 function hookEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   const env = childEnv({});
   if ("PATH" in extra) for (const key of envKeys("PATH")) delete env[key];
   return { ...env, ...extra };
 }
 
-function run(
-  agent: AgentKind,
-  event: HookEventKind,
-  env: Record<string, string> = {},
-  base: string = root,
-) {
-  const config = hookCommand(agent, event);
-  const options = {
-    cwd: agent === "agy" ? path.join(base, ".agents") : base,
-    input: PAYLOAD,
-    encoding: "utf8" as const,
-    timeout: 15_000,
-    env: hookEnv({ CLAUDE_PROJECT_DIR: base, ...env }),
-  };
-  const result =
-    "args" in config
-      ? spawnSync(config.command, [...config.args], options)
-      : spawnSync(
+function launcher({ onTestFinished }: TestContext) {
+  const root = mkdtempSync(path.join(tmpdir(), "od-harness-launcher-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, ".agents"));
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "fixture" }));
+
+  function installHook(
+    source: string,
+    exports: Record<string, string> = { "./hook": "./hook.mjs" },
+  ) {
+    const dir = path.join(root, "node_modules/@opendesignai/harness");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify({ name: "@opendesignai/harness", version: "1.0.0", exports }),
+    );
+    writeFileSync(path.join(dir, "hook.mjs"), source);
+  }
+
+  function run(agent: AgentKind, event: HookEventKind, env: Record<string, string> = {}) {
+    const config = hookCommand(agent, event);
+    const options = {
+      cwd: agent === "agy" ? path.join(root, ".agents") : root,
+      input: PAYLOAD,
+      encoding: "utf8" as const,
+      timeout: 15_000,
+      env: hookEnv({ CLAUDE_PROJECT_DIR: root, ...env }),
+    };
+    return "args" in config
+      ? runHookProcess(config.command, [...config.args], options)
+      : runHookProcess(
           process.platform === "win32" ? SHELL_WINDOWS : "/bin/sh",
           shellArgs(config.command),
           {
@@ -88,11 +81,8 @@ function run(
             windowsVerbatimArguments: process.platform === "win32",
           },
         );
-  return {
-    status: result.status,
-    stdout: result.stdout,
-    stderr: `${result.stderr}${result.error ? `\n${String(result.error)}` : ""}${result.signal ? `\nsignal ${result.signal}` : ""}`,
-  };
+  }
+  return { root, installHook, run };
 }
 
 function shellArgs(command: string): string[] {
@@ -123,16 +113,17 @@ describe("hook launcher failure contract", () => {
     for (const event of EVENTS) expect(hookCommand("agy", event)).not.toHaveProperty("onFailure");
   });
 
-  it.each(["pre-bash", "pre-edit"] as const)(
+  it.for(["pre-bash", "pre-edit"] as const)(
     "denies on Antigravity %s for a broken install, a missing export and a load error",
-    (event) => {
+    async (event, context) => {
+      const { installHook, run } = launcher(context);
       installHook("export {};\n", {});
-      const missingExport = run("agy", event);
+      const missingExport = await run("agy", event);
       expect(missingExport.status).toBe(0);
       expect(agyDecision(missingExport.stdout)).toMatchObject({ decision: "deny" });
 
       installHook('throw new Error("corrupt install");\n');
-      const broken = run("agy", event);
+      const broken = await run("agy", event);
       expect(broken.status).toBe(0);
       expect(broken.stderr).toContain("od-harness hook could not load");
       expect(agyDecision(broken.stdout)).toEqual({
@@ -142,25 +133,27 @@ describe("hook launcher failure contract", () => {
     },
   );
 
-  it("keeps blocking with exit 2 on Claude Code and Codex for a load error", () => {
+  it("keeps blocking with exit 2 on Claude Code and Codex for a load error", async (context) => {
+    const { installHook, run } = launcher(context);
     installHook('throw new Error("corrupt install");\n');
     for (const agent of ["cc", "codex"] as const) {
-      const result = run(agent, "pre-bash");
+      const result = await run(agent, "pre-bash");
       expect(result.status, agent).toBe(2);
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain("od-harness hook could not load");
     }
   });
 
-  it("still lets a fresh clone through with a notice on every agent", () => {
+  it("still lets a fresh clone through with a notice on every agent", async (context) => {
+    const { run } = launcher(context);
     for (const agent of ["cc", "codex", "agy"] as const) {
-      const result = run(agent, "pre-bash");
+      const result = await run(agent, "pre-bash");
       expect(result.status, agent).toBe(0);
       expect(result.stdout).toContain("od-harness is not installed");
     }
   });
 
-  it.each([
+  it.for<[string, string]>([
     ["returns without output", "export async function runHook() {}\n"],
     ["exits 0 without output", "export async function runHook() { process.exit(0); }\n"],
     ["exits 3 without output", "export async function runHook() { process.exit(3); }\n"],
@@ -204,16 +197,17 @@ describe("hook launcher failure contract", () => {
       "prints a decision that is neither allow nor deny",
       'export async function runHook() { process.stdout.write(\'{"decision":"ask"}\\n\'); }\n',
     ],
-  ])("denies once on Antigravity when the hook %s", (_name, source) => {
+  ])("denies once on Antigravity when the hook %s", async ([_name, source], context) => {
+    const { installHook, run } = launcher(context);
     installHook(source);
     for (const event of ["pre-bash", "pre-edit"] as const) {
-      const result = run("agy", event);
+      const result = await run("agy", event);
       expect(result.status, event).toBe(0);
       expect(agyDecision(result.stdout).decision, event).toBe("deny");
     }
   });
 
-  it.each<[string, string]>([
+  it.for<[string, string]>([
     [
       "answers and exits",
       'export async function runHook() { process.stdout.write(JSON.stringify({ decision: "allow" }) + "\\n"); process.exit(0); }\n',
@@ -240,18 +234,23 @@ describe("hook launcher failure contract", () => {
       // Outside the fixture, so Windows can delete it while the process still runs.
       'import { spawn } from "node:child_process"; import { tmpdir } from "node:os"; export async function runHook() { spawn(process.execPath, ["-e", "setTimeout(() => {}, 12500)"], { stdio: ["ignore", "ignore", "inherit"], detached: true, cwd: tmpdir() }).unref(); process.stdout.write(\'{"decision":"allow"}\\n\'); }\n',
     ],
-  ])("forwards exactly one decision on Antigravity when the hook %s", (_name, source) => {
-    installHook(source);
-    const started = Date.now();
-    const output = agyDecision(run("agy", "pre-bash").stdout);
-    expect(output.decision).toBe("allow");
-    expect(Date.now() - started).toBeLessThan(5_000);
-  });
+  ])(
+    "forwards exactly one decision on Antigravity when the hook %s",
+    async ([_name, source], context) => {
+      const { installHook, run } = launcher(context);
+      installHook(source);
+      const started = Date.now();
+      const output = agyDecision((await run("agy", "pre-bash")).stdout);
+      expect(output.decision).toBe("allow");
+      expect(Date.now() - started).toBeLessThan(5_000);
+    },
+  );
 
-  it("leaves Antigravity events other than pre-tool unchanged", () => {
+  it("leaves Antigravity events other than pre-tool unchanged", async (context) => {
+    const { installHook, run } = launcher(context);
     installHook('throw new Error("corrupt install");\n');
     for (const event of ["post-tool", "stop", "session-start", "pre-invocation"] as const) {
-      const result = run("agy", event);
+      const result = await run("agy", event);
       expect(result.status, event).toBe(0);
       expect(result.stdout, event).toBe("");
       expect(hookCommand("agy", event).command).toBe(
@@ -260,7 +259,7 @@ describe("hook launcher failure contract", () => {
     }
   });
 
-  it.each([
+  it.concurrent.for<[string, string]>([
     [
       "waits on a promise",
       "export async function runHook() { setInterval(() => {}, 1000); await new Promise(() => {}); }\n",
@@ -279,10 +278,12 @@ describe("hook launcher failure contract", () => {
     ],
   ])(
     "denies an Antigravity hook that %s before the agent's 10 second timeout",
-    (_name, source) => {
+    { timeout: 20_000 },
+    async ([_name, source], context) => {
+      const { installHook, run } = launcher(context);
       installHook(source);
       const started = Date.now();
-      const result = run("agy", "pre-edit");
+      const result = await run("agy", "pre-edit");
       const elapsed = Date.now() - started;
       expect(result.status).toBe(0);
       expect(agyDecision(result.stdout)).toEqual({
@@ -292,14 +293,14 @@ describe("hook launcher failure contract", () => {
       expect(hookCommand("agy", "pre-edit").timeout).toBe(10);
       expect(elapsed).toBeLessThan(9_500);
     },
-    20_000,
   );
 
-  it("denies on Antigravity when Node.js cannot start", () => {
+  it("denies on Antigravity when Node.js cannot start", async (context) => {
+    const { root, run } = launcher(context);
     const empty = path.join(root, "empty-bin");
     mkdirSync(empty);
     for (const event of ["pre-bash", "pre-edit"] as const) {
-      const result = run("agy", event, { PATH: empty });
+      const result = await run("agy", event, { PATH: empty });
       expect(result.status, `${event} ${result.stderr}`).toBe(0);
       expect(agyDecision(result.stdout)).toEqual({
         decision: "deny",
@@ -307,40 +308,43 @@ describe("hook launcher failure contract", () => {
       });
     }
     // Codex and Claude Code report the failed start to the agent instead.
-    expect(run("codex", "pre-bash", { PATH: empty }).status).not.toBe(0);
+    expect((await run("codex", "pre-bash", { PATH: empty })).status).not.toBe(0);
   });
 
   it.skipIf(process.platform === "win32")(
     "denies on Antigravity when the node on PATH is not executable",
-    () => {
+    async (context) => {
+      const { root, run } = launcher(context);
       const bin = path.join(root, "bin");
       mkdirSync(bin);
       writeFileSync(path.join(bin, "node"), "");
       chmodSync(path.join(bin, "node"), 0o644);
       for (const event of ["pre-bash", "pre-edit"] as const) {
-        const result = run("agy", event, { PATH: bin });
+        const result = await run("agy", event, { PATH: bin });
         expect(result.status, event).toBe(0);
         expect(agyDecision(result.stdout).reason).toContain("od-harness hook could not run.");
       }
     },
   );
 
-  it("denies once on Antigravity when the supervisor itself is killed", () => {
+  it("denies once on Antigravity when the supervisor itself is killed", async (context) => {
+    const { installHook, run } = launcher(context);
     installHook(
       'export async function runHook() { process.kill(process.ppid, "SIGKILL"); await new Promise(() => {}); }\n',
     );
-    const result = run("agy", "pre-bash");
+    const result = await run("agy", "pre-bash");
     expect(result.status).toBe(0);
     expect(agyDecision(result.stdout).reason).toContain("od-harness hook could not run.");
   });
 
   it.skipIf(process.platform === "win32")(
     "denies once on Antigravity when the supervisor is asked to stop",
-    () => {
+    async (context) => {
+      const { installHook, run } = launcher(context);
       installHook(
         'export async function runHook() { process.kill(process.ppid, "SIGTERM"); await new Promise(() => {}); }\n',
       );
-      const result = run("agy", "pre-edit");
+      const result = await run("agy", "pre-edit");
       expect(result.status).toBe(0);
       expect(agyDecision(result.stdout).reason).toContain("od-harness hook was stopped.");
     },
@@ -380,7 +384,8 @@ describe("hook launcher failure contract", () => {
     expect(proc.exits).toEqual([0]);
   });
 
-  it("runs a nested Antigravity hook as a supervisor of its own", () => {
+  it("runs a nested Antigravity hook as a supervisor of its own", async (context) => {
+    const { installHook, run } = launcher(context);
     const inner = mkdtempSync(path.join(tmpdir(), "od-harness-launcher-inner-"));
     try {
       mkdirSync(path.join(inner, ".agents"));
@@ -404,7 +409,7 @@ describe("hook launcher failure contract", () => {
           "",
         ].join("\n"),
       );
-      const result = run("agy", "pre-bash", {
+      const result = await run("agy", "pre-bash", {
         NESTED_CMD: hookCommand("agy", "pre-bash").command,
         NESTED_CWD: path.join(inner, ".agents"),
         NESTED_SHELL: SHELL_WINDOWS,

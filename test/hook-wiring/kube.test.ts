@@ -136,7 +136,7 @@ it("requires agreement across linked worktrees", () => {
   ).toEqual(["qa"]);
   expect(worktreePolicy({}, { kubeWriteContexts: ["qa"] }).kubeWriteContexts).toEqual([]);
 });
-it.each(ALL_AGENTS)("loads the list in the %s launcher", (agent) => {
+it.each(ALL_AGENTS)("loads the list in the %s launcher", async (agent) => {
   const f = new Fixture();
   try {
     for (const key of [
@@ -163,7 +163,7 @@ it.each(ALL_AGENTS)("loads the list in the %s launcher", (agent) => {
         f.write(".harness/config.json", JSON.stringify({ hooks: { kubeWriteContexts: allowed } }));
       if (id === "editor") vi.stubEnv("EDITOR", "custom");
       if (id === "inherited") vi.stubEnv("KUBECONFIG", "alternate");
-      const result = f.observe(agent, {
+      const result = await f.observe(agent, {
         id,
         command,
         rule: "kube-write",

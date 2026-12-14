@@ -88,8 +88,8 @@ describe.each(ALL_AGENTS)(
       ["dynamic", { command: 'git add "$FILE"' }, "deny"],
       ["stale", { command: "echo text > future && git add future" }, "deny"],
     ] as const) {
-      it(id, () => {
-        const result = f.observe(agent, {
+      it(id, async () => {
+        const result = await f.observe(agent, {
           id,
           ...call,
           rule: "plaintext-secret",
@@ -100,27 +100,31 @@ describe.each(ALL_AGENTS)(
         if (expected === "deny") expect(result.audit["ruleId"]).toBe("plaintext-secret");
       });
     }
-    it("checks intent-to-add and restaged files", () => {
+    it("checks intent-to-add and restaged files", async () => {
       f.git("config", "diff.relative", "true");
       f.git("add", "-N", "src/new");
       for (const command of ["git add -u", "git add --update", "git -C src add -u new"]) {
         expect(
-          f.observe(agent, {
-            id: "ita",
-            command,
-            rule: "plaintext-secret",
-            expect: { cc: "deny", agy: "deny", codex: "deny" },
-          }).decision,
+          (
+            await f.observe(agent, {
+              id: "ita",
+              command,
+              rule: "plaintext-secret",
+              expect: { cc: "deny", agy: "deny", codex: "deny" },
+            })
+          ).decision,
         ).toBe("deny");
       }
       f.git("add", "src/new");
       expect(
-        f.observe(agent, {
-          id: "restage",
-          command: "git add src/new",
-          rule: "plaintext-secret",
-          expect: { cc: "deny", agy: "deny", codex: "deny" },
-        }).decision,
+        (
+          await f.observe(agent, {
+            id: "restage",
+            command: "git add src/new",
+            rule: "plaintext-secret",
+            expect: { cc: "deny", agy: "deny", codex: "deny" },
+          })
+        ).decision,
       ).toBe("deny");
     });
   },

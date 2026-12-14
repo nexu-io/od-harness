@@ -14,40 +14,52 @@ const AUDIT_DECISION = {
   notice: "allow-with-notice",
 } as const;
 
-describe("cross-agent pre-tool corpus", () => {
-  let fixture: Fixture;
-  beforeAll(() => {
-    fixture = new Fixture();
-  });
-  afterAll(() => fixture.dispose());
+let template: Fixture;
+beforeAll(() => {
+  template = new Fixture();
+});
+afterAll(() => template.dispose());
 
-  it.each(CORPUS)("$id: one rule, text and audit record on every agent", (item) => {
-    const seen = ALL_AGENTS.map((agent) => ({ agent, ...fixture.observe(agent, item) }));
-    for (const { agent, decision, audit } of seen) {
-      const expected = item.expect[agent];
-      expect({ agent, decision }).toEqual({ agent, decision: expected });
-      expect(audit).toMatchObject({ ruleId: item.rule, decision: AUDIT_DECISION[expected] });
-    }
-    const [first, ...rest] = seen;
-    for (const other of rest) {
-      expect(other.text, other.agent).toBe(first?.text);
-      expect({ ...other.audit, decision: null }, other.agent).toEqual({
-        ...first?.audit,
-        decision: null,
-      });
-    }
-  });
+describe("cross-agent pre-tool corpus", () => {
+  // Parallelize cases, not agents. Each comparison needs the same repository hash
+  // and exactly one new decision record per invocation.
+  it.concurrent.for(CORPUS)(
+    "$id: one rule, text and audit record on every agent",
+    async (item, { onTestFinished }) => {
+      const fixture = new Fixture(template);
+      onTestFinished(() => fixture.dispose());
+      const seen = [];
+      for (const agent of ALL_AGENTS) seen.push({ agent, ...(await fixture.observe(agent, item)) });
+      for (const { agent, decision, audit } of seen) {
+        const expected = item.expect[agent];
+        expect({ agent, decision }).toEqual({ agent, decision: expected });
+        expect(audit).toMatchObject({ ruleId: item.rule, decision: AUDIT_DECISION[expected] });
+      }
+      const [first, ...rest] = seen;
+      for (const other of rest) {
+        expect(other.text, other.agent).toBe(first?.text);
+        expect({ ...other.audit, decision: null }, other.agent).toEqual({
+          ...first?.audit,
+          decision: null,
+        });
+      }
+    },
+  );
 });
 
-function across(run: (fixture: Fixture, agent: AgentKind) => Feedback[]): Feedback[][] {
-  return ALL_AGENTS.map((agent) => {
-    const fixture = new Fixture();
-    try {
-      return run(fixture, agent);
-    } finally {
-      fixture.dispose();
-    }
-  });
+function across(
+  run: (fixture: Fixture, agent: AgentKind) => Promise<Feedback[]>,
+): Promise<Feedback[][]> {
+  return Promise.all(
+    ALL_AGENTS.map(async (agent) => {
+      const fixture = new Fixture(template);
+      try {
+        return await run(fixture, agent);
+      } finally {
+        fixture.dispose();
+      }
+    }),
+  );
 }
 
 function expectSame(results: Feedback[][], decisions: Feedback["decision"][]): void {
@@ -57,23 +69,27 @@ function expectSame(results: Feedback[][], decisions: Feedback["decision"][]): v
 }
 
 describe("cross-agent post-tool and Stop sequences", () => {
-  it("reports a protected file a shell call changed, then blocks Stop once", () => {
+  it("reports a protected file a shell call changed, then blocks Stop once", async () => {
     const call: CorpusCase = {
       id: "seq-shell",
       rule: "allow",
       expect: { cc: "allow", codex: "allow", agy: "allow" },
       command: "node script.mjs",
     };
-    const results = across((fixture, agent) => {
-      fixture.observe(agent, call);
+    const results = await across(async (fixture, agent) => {
+      await fixture.observe(agent, call);
       fixture.write("oxlint-suppressions.json", '{"changed":true}\n');
-      return [fixture.after(agent, call), fixture.stop(agent, false), fixture.stop(agent, true)];
+      return [
+        await fixture.after(agent, call),
+        await fixture.stop(agent, false),
+        await fixture.stop(agent, true),
+      ];
     });
     expectSame(results, ["notice", "block", "notice"]);
     expect(results[0]?.[0]?.text).toContain("oxlint-suppressions.json");
   });
 
-  it("returns the same lint finding after an edit", () => {
+  it("returns the same lint finding after an edit", async () => {
     const call: CorpusCase = {
       id: "seq-lint",
       rule: "allow",
@@ -81,16 +97,16 @@ describe("cross-agent post-tool and Stop sequences", () => {
       file: "src/example.ts",
       edit: { kind: "replace", old: "1", new: "2" },
     };
-    const results = across((fixture, agent) => {
-      fixture.observe(agent, call);
+    const results = await across(async (fixture, agent) => {
+      await fixture.observe(agent, call);
       fixture.write("src/example.ts", "console.log(1);\n");
-      return [fixture.after(agent, call)];
+      return [await fixture.after(agent, call)];
     });
     expectSame(results, ["notice"]);
     expect(results[0]?.[0]?.text).toContain("no-console");
   });
 
-  it("blocks Stop with the same failing check and then lets it finish", () => {
+  it("blocks Stop with the same failing check and then lets it finish", async () => {
     const call: CorpusCase = {
       id: "seq-stop",
       rule: "allow",
@@ -98,7 +114,7 @@ describe("cross-agent post-tool and Stop sequences", () => {
       file: "src/example.ts",
       edit: { kind: "replace", old: "1", new: "2" },
     };
-    const results = across((fixture, agent) => {
+    const results = await across(async (fixture, agent) => {
       fixture.write(
         ".harness/config.json",
         JSON.stringify({
@@ -109,14 +125,14 @@ describe("cross-agent post-tool and Stop sequences", () => {
       );
       fixture.git("commit", "-qam", "stop command");
       fixture.git("update-ref", "refs/remotes/origin/main", "HEAD");
-      fixture.observe(agent, call);
+      await fixture.observe(agent, call);
       fixture.write("src/example.ts", "export const value = 2;\n");
-      fixture.after(agent, call);
+      await fixture.after(agent, call);
       return [
-        fixture.stop(agent, false),
-        fixture.stop(agent, true),
+        await fixture.stop(agent, false),
+        await fixture.stop(agent, true),
         // A new prompt starts a new round, but the same findings are not blocked twice.
-        fixture.stop(agent, false, "r2"),
+        await fixture.stop(agent, false, "r2"),
       ];
     });
     expectSame(results, ["block", "notice", "notice"]);
@@ -125,8 +141,8 @@ describe("cross-agent post-tool and Stop sequences", () => {
 });
 
 describe("cross-agent malformed payloads", () => {
-  it("denies an edit whose payload has an empty working directory on every agent", () => {
-    const fixture = new Fixture();
+  it("denies an edit whose payload has an empty working directory on every agent", async () => {
+    const fixture = new Fixture(template);
     try {
       const item: CorpusCase = {
         id: "empty-cwd",
@@ -136,7 +152,7 @@ describe("cross-agent malformed payloads", () => {
         edit: { kind: "replace", old: "{}", new: "[]" },
       };
       for (const agent of ALL_AGENTS) {
-        const seen = fixture.observeWith(agent, item, { cwd: "" });
+        const seen = await fixture.observeWith(agent, item, { cwd: "" });
         expect(seen.decision, agent).toBe("deny");
         expect(seen.text, agent).toContain("missing 'cwd'");
         expect(seen.audit, agent).toMatchObject({ ruleId: "hook-error", decision: "deny" });
