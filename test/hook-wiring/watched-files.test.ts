@@ -98,9 +98,9 @@ function invoke(agent: AgentKind, event: HookEventKind, payload: Record<string, 
 }
 
 /** An edit tool call that already happened, reported to post-tool. */
-function edited(agent: AgentKind, file: string): void {
+function edited(agent: AgentKind, file: string) {
   const absolute = path.join(root, file);
-  invoke(
+  return invoke(
     agent,
     "post-tool",
     agent === "agy"
@@ -164,6 +164,50 @@ function logRows(): Record<string, unknown>[] {
     .filter(Boolean)
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
+
+it.each(ALL_AGENTS)("prompts once per known issue across edit and Stop on %s", (agent) => {
+  configure({ history: true });
+  const file = "src/a.test.ts";
+  write(
+    ".harness/known-issues.json",
+    JSON.stringify([
+      {
+        file,
+        fingerprint: "a".repeat(24),
+        kind: "flaky",
+        owner: "team",
+        issue: "https://github.com/example/repo/issues/1",
+        expires: "2099-01-01",
+      },
+    ]),
+  );
+  write(file, "export const t = 2;\n");
+  expect(JSON.stringify(edited(agent, file))).toContain("Wait for readiness");
+  expect(JSON.stringify(edited(agent, file))).not.toContain("Wait for readiness");
+  expect(stop(agent).notice).not.toContain("Wait for readiness");
+});
+
+it("uses Stop for changes outside the edit target and deduplicates the next edit", () => {
+  configure({ history: true });
+  const file = "src/a.test.ts";
+  write(
+    ".harness/known-issues.json",
+    JSON.stringify([
+      {
+        file,
+        fingerprint: "b".repeat(24),
+        kind: "test",
+        owner: "team",
+        issue: "https://github.com/example/repo/issues/2",
+        expires: "2099-01-01",
+      },
+    ]),
+  );
+  write(file, "export const t = 3;\n");
+  edited("cc", "src/a.ts");
+  expect(stop("cc").notice).toContain("Check fixture setup");
+  expect(JSON.stringify(edited("cc", file))).not.toContain("Check fixture setup");
+});
 
 describe("watched files advisory", () => {
   it.each(ALL_AGENTS)(

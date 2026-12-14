@@ -41,6 +41,7 @@ export interface RepositoryState {
   stopChecks?: number;
   /** Hash of the watched files last reported (`hooks.watchFiles`). */
   watched?: string;
+  history?: string[];
 }
 
 export interface ReviewReservation {

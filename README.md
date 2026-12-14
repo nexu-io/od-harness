@@ -115,6 +115,8 @@ Run `od-harness verify` to check a change locally. It includes the lint scope ga
 
 [od-harness comments](docs/comments.md) reports excess added comments as a notice.
 
+See [Actions history and known issues](docs/history.md) for optional test and CI feedback.
+
 See [Test masking hints](docs/masking.md) for advisory checks on skips, timeouts and retries.
 
 See [Performance hints](docs/perf.md) to time existing commands, compare Vitest and GitHub Actions reports, or enable advisory verify and agent feedback.

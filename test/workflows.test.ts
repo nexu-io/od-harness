@@ -280,6 +280,23 @@ export -f stub pnpm npx
     };
   }
 
+  it("keeps known issues offline and opt-in", () => {
+    expect(inputs["known-issues"]).toMatchObject({ type: "boolean", default: false });
+    const cwd = mkdtempSync(path.join(dir, "history-"));
+    const bin = path.join(cwd, "node_modules/.bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      path.join(bin, "od-harness"),
+      '#!/bin/bash\n[ "$*" = "history --known-only" ] || exit 2\necho known-issues\n',
+      { mode: 0o755 },
+    );
+    const env = { HARNESS_LINT: "false" };
+    expect(runGates(env, cwd).summary).not.toContain("known-issues");
+    const enabled = runGates({ ...env, HARNESS_KNOWN_ISSUES: "true", FAIL: "ratchet" }, cwd);
+    expect(enabled.status).toBe(1);
+    expect(enabled.summary).toContain("known-issues");
+  });
+
   it("only includes the masking advisory on request and preserves the gate status", () => {
     expect(inputs.masking).toMatchObject({ type: "boolean", default: false });
     const cwd = mkdtempSync(path.join(dir, "masking-"));

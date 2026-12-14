@@ -59,6 +59,10 @@ on:
         description: Run `od-harness verify --ci` with .harness/config.json in place of the individual gates. Requires harness 0.3.0-alpha.0 or newer.
         type: boolean
         default: false
+      known-issues:
+        description: Review known test and CI issues offline without changing permissions.
+        type: boolean
+        default: false
       masking:
         description: Show advisory test and workflow changes in the job summary.
         type: boolean
@@ -243,6 +247,7 @@ jobs:
           HARNESS_RATCHET: ${{ inputs.ratchet }}
           HARNESS_CLONES: ${{ inputs.clones }}
           HARNESS_UNUSED: ${{ inputs.unused }}
+          HARNESS_KNOWN_ISSUES: ${{ inputs.known-issues }}
           HARNESS_MASKING: ${{ inputs.masking }}
           HARNESS_TIMINGS: ${{ inputs.timings }}
           HARNESS_RUNNER: ${{ inputs.runs-on }}
@@ -367,6 +372,11 @@ jobs:
             fi
           fi
           masking_cli=node_modules/.bin/od-harness
+          if [ "${HARNESS_KNOWN_ISSUES:-}" = true ] && [ -x "$masking_cli" ]; then
+            if hints=$("$masking_cli" history --known-only 2>/dev/null) && [ -n "$hints" ]; then
+              printf '~~~text\n%s\n~~~\n\n' "$hints" >> "$GITHUB_STEP_SUMMARY" || :
+            fi
+          fi
           if [ "${HARNESS_MASKING:-}" = true ] && [ -x "$masking_cli" ]; then
             if hints=$("$masking_cli" masking --base "$HARNESS_BASE_REF" 2>/dev/null) && [ -n "$hints" ]; then
               printf '~~~text\n%s\n~~~\n\n' "$hints" >> "$GITHUB_STEP_SUMMARY" || :
