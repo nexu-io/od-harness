@@ -530,6 +530,8 @@ describe("init with hooks.sandbox", () => {
         mkdirSync(path.dirname(local), { recursive: true });
         symlinkSync("../team/local.json", local);
       }
+      // A global Git ignore may exclude local settings from the linked worktree.
+      repo.git("add", "-f", ".claude/settings.local.json");
       repo.commit();
       const linked = `${repo.dir}-linked`;
       repo.git("worktree", "add", "-q", "--detach", linked);
