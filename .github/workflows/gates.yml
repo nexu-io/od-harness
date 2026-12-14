@@ -355,7 +355,7 @@ jobs:
               const run = env.GITHUB_RUN_ID + "-" + env.GITHUB_RUN_ATTEMPT;
               console.log(JSON.stringify({profile,run,source:env.GITHUB_SHA,metrics,success:env.GATES_OK==="true"}));
               ' "${timings[@]}"); then
-              printf '### Command timings (ms)\n\n```json\n%s\n```\n' "$sample" >> "$GITHUB_STEP_SUMMARY" || :
+              printf '### Command timings (ms)\n\n    %s\n\n' "$sample" >> "$GITHUB_STEP_SUMMARY" || :
               if [ "${#failed[@]}" -eq 0 ] && [ -x node_modules/.bin/od-harness ]; then
                 bash -eo pipefail -c "$run_bin od-harness perf report --base \"\$HARNESS_BASE_REF\" -" <<< "$sample" || :
               fi
