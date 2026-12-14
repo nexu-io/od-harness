@@ -1,5 +1,7 @@
-import { chmodSync, mkdirSync, readFileSync } from "node:fs";
+import { ChildProcess } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { thenWithRejectionHandler } from "../../src/hook/runtime/review-diff.ts";
 import { runReviewer } from "../../src/hook/runtime/reviewer.ts";
@@ -76,13 +78,52 @@ it("reads the replacement prompt from a private file outside the empty working d
   await expect(runReviewer(scratch, [], 5000)).resolves.toEqual([]);
 });
 
-it("terminates a stalled reviewer, including the process launched by a Windows shim", async () => {
+const reviewerTimeout = 1800;
+
+async function windowsReviewerPid(signal: AbortSignal): Promise<number> {
+  // The direct child is cmd.exe. Trigger the batch timer only once its descendant exists.
   stub(`
-    fs.writeFileSync("pid", String(process.pid));
+    fs.writeFileSync("pid.tmp", String(process.pid));
+    fs.renameSync("pid.tmp", "pid");
     setInterval(() => {}, 1000);
   `);
-  await expect(runReviewer(scratch, [], 1800)).rejects.toThrow("Reviewer timed out");
-  const pid = Number(readFileSync(path.join(scratch, "work/pid"), "utf8"));
+  const file = path.join(scratch, "work/pid");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const review = runReviewer(scratch, [], reviewerTimeout);
+  try {
+    while (!existsSync(file)) {
+      const result = await Promise.race([review, delay(10, undefined, { signal })]);
+      if (result) throw new Error("Reviewer exited before publishing its PID");
+    }
+    return Number(readFileSync(file, "utf8"));
+  } finally {
+    vi.advanceTimersByTime(reviewerTimeout);
+    vi.useRealTimers();
+    await expect(review).rejects.toThrow("Reviewer timed out");
+  }
+}
+
+async function directReviewerPid(): Promise<number> {
+  // execFile can kill the reviewer before it runs any JS. Observe the real kill in the parent.
+  stub("setInterval(() => {}, 1000);");
+  const kill = vi.spyOn(ChildProcess.prototype, "kill");
+  try {
+    await expect(runReviewer(scratch, [], reviewerTimeout)).rejects.toThrow("Reviewer timed out");
+    const [child] = kill.mock.contexts;
+    if (!(child instanceof ChildProcess) || !child.pid) throw new Error("Missing reviewer PID");
+    expect(child.signalCode).toBe("SIGKILL");
+    return child.pid;
+  } finally {
+    kill.mockRestore();
+  }
+}
+
+it("terminates a stalled reviewer, including the process launched by a Windows shim", async ({
+  signal,
+}) => {
+  const pid =
+    process.platform === "win32" ? await windowsReviewerPid(signal) : await directReviewerPid();
+  expect(pid).toBeGreaterThan(0);
   expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
 });
 
