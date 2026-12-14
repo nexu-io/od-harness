@@ -1,6 +1,7 @@
 import { mkdtempSync, realpathSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { startLoad, verifyTimings } from "../perf/report.ts";
 import { captureEvidence, checkEvidence, matchingEvidence } from "../hook/runtime/evidence.ts";
 import { changesFingerprint } from "../hook/runtime/fingerprints.ts";
 import { HookIO } from "../hook/runtime/io.ts";
@@ -458,6 +459,7 @@ async function verifyChecks(
         ),
     });
   }
+  const load = childEnv({}).OD_HARNESS_PERF_PROFILE ? startLoad() : undefined;
   const checks = await runTasks(tasks);
   const exitCode = checks.some(({ status }) => status === "error")
     ? 2
@@ -481,6 +483,8 @@ async function verifyChecks(
   } else {
     printVerify(checks, exitCode, durationMs, format, annotate);
   }
+  if (exitCode === 0 && load)
+    verifyTimings(cwd, base, mode, present, checks, durationMs, load, format === "json");
   return exitCode;
 }
 

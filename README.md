@@ -94,6 +94,7 @@ od-harness comments --base <ref>      report excess added comment lines as a not
 od-harness baseline move <from> <to>  move lint suppression entries along with moved files
 od-harness init [--check]             generate or check repository agent configuration
 od-harness doctor                     check the installed version and Codex hook trust; list guardrail states
+od-harness perf run|baseline|report   optional timing samples and performance hints
 od-harness hooks report [--days N] [--format text|json]  summarize local hook decisions
 od-harness verify [--quick | --ci --base <ref>] [--skip lint-scope] [--format text|json|github]
 od-harness --version                  print the version
@@ -113,6 +114,8 @@ Generate and check repository hook configuration with [the agent setup commands]
 Run `od-harness verify` to check a change locally. It includes the lint scope gate by default and can run the agent reference check when configured. [Verify guide](docs/verify.md)
 
 [od-harness comments](docs/comments.md) reports excess added comments as a notice.
+
+See [Performance hints](docs/perf.md) to time existing commands, compare Vitest and GitHub Actions reports, or enable advisory verify and agent feedback.
 
 ## CI
 

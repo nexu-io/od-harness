@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { parse } from "yaml";
 import { childEnv } from "../../cli/child-env.ts";
+import { consumeNotice } from "../../perf/notice.ts";
 import { stopEvidence } from "./evidence.ts";
 import { verifyBase } from "../../cli/verify-config.ts";
 import type { HookOutcome, NormalizedHookInput, PlatformKind } from "../types.ts";
@@ -223,6 +224,10 @@ export async function afterTool(
     } catch (error) {
       messages.push(error instanceof Error ? error.message : "Single-file lint could not complete");
     }
+  }
+  if (input.command !== null) {
+    const hint = consumeNotice(active.root, input.toolResult);
+    if (hint) messages.push(hint);
   }
   const feedback = messages.join("\n");
   if (!feedback) return ALLOW;

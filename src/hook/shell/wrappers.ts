@@ -359,6 +359,11 @@ function consumeWrapper(
   sink: WrapperCollector,
 ): WrapperStep | null {
   switch (base) {
+    case "od-harness": {
+      if (rest[0]?.value !== "perf" || rest[1]?.value !== "run") return null;
+      const divider = rest.findIndex((a) => a.value === "--");
+      return divider < 0 ? null : { nextIndex: divider + 1 };
+    }
     case "env":
       return consumeEnv(rest, sink);
 
