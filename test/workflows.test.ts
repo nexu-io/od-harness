@@ -1,7 +1,7 @@
 // The reusable gate parses as YAML, keeps the contract callers rely on, and its gate script runs
 // the default gates through the package manager (executed here with stub binaries).
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -279,6 +279,28 @@ export -f stub pnpm npx
       output: result.stdout,
     };
   }
+
+  it("only includes the masking advisory on request and preserves the gate status", () => {
+    expect(inputs.masking).toMatchObject({ type: "boolean", default: false });
+    const cwd = mkdtempSync(path.join(dir, "masking-"));
+    const bin = path.join(cwd, "node_modules/.bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      path.join(bin, "od-harness"),
+      '#!/bin/bash\n[ "$*" = "masking --base abc123" ] || exit 2\necho advisory\necho private >&2\nexit "${ADVISORY_STATUS:-0}"\n',
+      { mode: 0o755 },
+    );
+    const env = { HARNESS_LINT: "false", HARNESS_MASKING: "true" };
+    expect(runGates({ HARNESS_LINT: "false" }, cwd).summary).not.toContain("advisory");
+    const enabled = runGates(env, cwd);
+    expect(enabled.summary).toContain("advisory");
+    expect(enabled.summary).not.toContain("private");
+    expect(enabled.status).toBe(0);
+    const unavailable = runGates({ ...env, ADVISORY_STATUS: "2" }, cwd);
+    expect(unavailable.status).toBe(0);
+    expect(unavailable.summary).not.toContain("advisory");
+    expect(runGates({ ...env, FAIL: "ratchet" }, cwd).status).toBe(1);
+  });
 
   it("keeps timings opt-in, never reruns commands and preserves failures", () => {
     expect(inputs.timings).toMatchObject({ type: "boolean", default: false });
