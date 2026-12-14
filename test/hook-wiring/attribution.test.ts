@@ -88,7 +88,7 @@ it("rejects ambiguous stdin and attributed trailers", () => {
 });
 it.each(ALL_AGENTS)(
   "checks files, inherited messages and repository additions in %s",
-  (agent) => {
+  async (agent) => {
     const f = new Fixture();
     try {
       f.write(
@@ -113,7 +113,7 @@ it.each(ALL_AGENTS)(
         ["replace", "git commit --amend -F ok", "allow"],
         ["dynamic", 'git commit -m "$UNKNOWN"', "deny"],
       ] as const) {
-        const result = f.observe(agent, {
+        const result = await f.observe(agent, {
           id,
           command,
           rule: "message-attribution",

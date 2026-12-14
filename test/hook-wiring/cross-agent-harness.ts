@@ -2,8 +2,9 @@
 // tool to, and reduces the answer and the decision log record to a form the agents can be
 // compared on. Every reduction checks the agent's wire format first, so a malformed answer fails
 // instead of collapsing into a valid one.
-import { execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -20,6 +21,7 @@ import { AGY_SETTINGS, CODEX_SETTINGS, claudeSettings } from "../../src/cli/agen
 import { childEnv } from "../../src/cli/child-env.ts";
 import type { AgentKind } from "../../src/hook/types.ts";
 import type { Answer, CorpusCase } from "./cross-agent-corpus.ts";
+import { runHookProcess, type HookResult } from "./run-hook.ts";
 
 const entry = new URL("../../src/hook/runtime/index.ts", import.meta.url);
 
@@ -83,7 +85,7 @@ export class Fixture {
   readonly tmp: string = path.join(this.sandbox, "tmp");
   private seen = 0;
 
-  constructor() {
+  constructor(template?: Fixture) {
     mkdirSync(this.root);
     mkdirSync(this.tmp, { mode: 0o700 });
     this.write(
@@ -119,6 +121,11 @@ export class Fixture {
     this.write("src/example.test.ts", "expect(1)\n");
     symlinkSync("../oxlint-suppressions.json", path.join(this.root, "src/link.json"));
     mkdirSync(path.join(this.root, ".agents"));
+    if (template) {
+      // Only copy Git metadata. Recreate relative symlinks and the Oxlint junction above.
+      cpSync(path.join(template.root, ".git"), path.join(this.root, ".git"), { recursive: true });
+      return;
+    }
     this.git("init", "-q", "-b", "feat/x");
     this.git("config", "user.email", "fixture@example.invalid");
     this.git("config", "user.name", "fixture");
@@ -196,8 +203,8 @@ export class Fixture {
     return { cwd, session_id: "corpus", tool_use_id: id, tool_name: tool, tool_input: input };
   }
 
-  run(agent: AgentKind, hook: Hook, payload: Json): SpawnSyncReturns<string> {
-    return spawnSync(hook.command, hook.args ? [...hook.args] : [], {
+  run(agent: AgentKind, hook: Hook, payload: Json): Promise<HookResult> {
+    return runHookProcess(hook.command, hook.args ? [...hook.args] : [], {
       shell: hook.args === undefined,
       cwd: agent === "agy" ? path.join(this.root, ".agents") : this.root,
       env: childEnv({
@@ -214,16 +221,16 @@ export class Fixture {
   }
 
   /** A pre-tool call: the answer the agent gets and the decision log record it leaves. */
-  observe(agent: AgentKind, item: CorpusCase): Observation {
+  observe(agent: AgentKind, item: CorpusCase): Promise<Observation> {
     return this.observeWith(agent, item, {});
   }
 
   /** `observe` with fields of the agent's payload replaced. */
-  observeWith(agent: AgentKind, item: CorpusCase, fields: Json): Observation {
+  async observeWith(agent: AgentKind, item: CorpusCase, fields: Json): Promise<Observation> {
     const payload = { ...this.payload(agent, item), ...fields };
     const event =
       agent === "agy" ? { hookEventName: "PreToolUse" } : { hook_event_name: "PreToolUse" };
-    const result = this.run(agent, route(agent, "PreToolUse", toolOf(agent, item)), {
+    const result = await this.run(agent, route(agent, "PreToolUse", toolOf(agent, item)), {
       ...payload,
       ...event,
     });
@@ -233,9 +240,9 @@ export class Fixture {
   }
 
   /** A post-tool call for the same case, with "done" as the tool's own result. */
-  after(agent: AgentKind, item: CorpusCase): Feedback {
+  async after(agent: AgentKind, item: CorpusCase): Promise<Feedback> {
     const payload = this.payload(agent, item);
-    const result = this.run(
+    const result = await this.run(
       agent,
       route(agent, "PostToolUse", toolOf(agent, item)),
       agent === "agy"
@@ -245,8 +252,8 @@ export class Fixture {
     return feedback(agent, result);
   }
 
-  stop(agent: AgentKind, active: boolean, round = "r1"): Feedback {
-    const result = this.run(
+  async stop(agent: AgentKind, active: boolean, round = "r1"): Promise<Feedback> {
+    const result = await this.run(
       agent,
       route(agent, "Stop", null),
       agent === "agy"
@@ -327,7 +334,7 @@ function answer(agent: AgentKind, stdout: string): Pick<Observation, "decision" 
   return { decision: "notice", text: context };
 }
 
-function feedback(agent: AgentKind, result: SpawnSyncReturns<string>): Feedback {
+function feedback(agent: AgentKind, result: HookResult): Feedback {
   if (result.status !== 0) throw new Error(`${agent}: exit ${result.status}, ${result.stderr}`);
   const out = (result.stdout.trim() ? JSON.parse(result.stdout) : {}) as Json;
   const reason = typeof out["reason"] === "string" ? out["reason"] : "";
