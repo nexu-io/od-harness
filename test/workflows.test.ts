@@ -280,6 +280,25 @@ export -f stub pnpm npx
     };
   }
 
+  it("keeps timings opt-in, never reruns commands and preserves failures", () => {
+    expect(inputs.timings).toMatchObject({ type: "boolean", default: false });
+    const disabled = runGates({});
+    expect(disabled.summary).not.toContain("Command timings");
+    const enabled = runGates({
+      HARNESS_TIMINGS: "true",
+      HARNESS_RUNNER: "ubuntu-latest",
+      GITHUB_EVENT_NAME: "push",
+    });
+    expect(enabled.status).toBe(0);
+    expect(enabled.log).toEqual(disabled.log);
+    expect(enabled.summary).toContain("ci/gates/1-gate");
+    expect(enabled.summary).toContain('"success":true');
+    const failed = runGates({ HARNESS_TIMINGS: "true", FAIL: "ratchet" });
+    expect(failed.status).toBe(1);
+    expect(failed.log).toEqual(disabled.log);
+    expect(failed.summary).toContain('"success":false');
+  });
+
   it("runs the six gates through pnpm exec, then the extra commands", () => {
     const result = runGates({ HARNESS_COMMANDS: "# comment\n\n  pnpm test\n" });
     expect(result.status).toBe(0);

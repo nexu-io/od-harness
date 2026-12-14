@@ -59,6 +59,10 @@ on:
         description: Run `od-harness verify --ci` with .harness/config.json in place of the individual gates. Requires harness 0.3.0-alpha.0 or newer.
         type: boolean
         default: false
+      timings:
+        description: Report advisory command timings in the job summary without adding checks.
+        type: boolean
+        default: false
       commands:
         description: Extra commands to run after the gates, one per line, in order (bash; blank lines and lines starting with # are skipped).
         type: string
@@ -235,6 +239,8 @@ jobs:
           HARNESS_RATCHET: ${{ inputs.ratchet }}
           HARNESS_CLONES: ${{ inputs.clones }}
           HARNESS_UNUSED: ${{ inputs.unused }}
+          HARNESS_TIMINGS: ${{ inputs.timings }}
+          HARNESS_RUNNER: ${{ inputs.runs-on }}
           HARNESS_COMMANDS: ${{ inputs.commands }}
         run: |
           if [ "$MANAGER" = pnpm ]; then run_bin="pnpm exec"; else run_bin="npx --no-install"; fi
@@ -311,8 +317,13 @@ jobs:
             exit 1
           fi
           failed=()
+          timings=()
+          if [ "$HARNESS_TIMINGS" = true ]; then
+            export OD_HARNESS_PERF_PROFILE="gates/$GITHUB_EVENT_NAME/$HARNESS_RUNNER"
+          fi
           for command in "${commands[@]}"; do
             echo "::group::$command"
+            if [ "$HARNESS_TIMINGS" = true ]; then started=${EPOCHREALTIME:-$SECONDS}; fi
             if bash -eo pipefail -c "$command"; then
               echo "::endgroup::"
             else
@@ -321,7 +332,35 @@ jobs:
               echo "::error title=harness-gates::'$command' failed (exit $status). Its output is in the group above."
               failed+=("$command")
             fi
+            if [ "$HARNESS_TIMINGS" = true ]; then
+              timings+=("$started" "${EPOCHREALTIME:-$SECONDS}")
+            fi
           done
+          # Use a separate, best-effort report. Never re-run commands or store shell text.
+          if [ "${#timings[@]}" -gt 0 ]; then
+            export GATES_OK=false
+            if [ "${#failed[@]}" -eq 0 ]; then export GATES_OK=true; fi
+            if sample=$(printf '%s\0' "${commands[@]}" | node -e '
+              const fs = require("node:fs"), os = require("node:os"), env = process.env;
+              const commands = fs.readFileSync(0, "utf8").split("\0");
+              const metrics = {};
+              for (let i = 1; i < process.argv.length; i += 2) {
+                const command = commands[(i-1)/2];
+                const hash = require("node:crypto").createHash("sha256").update(command).digest("hex").slice(0,12);
+                const label = /^(?:pnpm|npm run) ([a-z][a-z0-9:-]*)$/.exec(command)?.[1] || "gate";
+                const id = "ci/gates/" + ((i+1)/2) + "-" + label + "-" + hash;
+                metrics[id] = Math.max(0, Math.round(1000*(process.argv[i+1]-process.argv[i])));
+              }
+              const profile = [env.OD_HARNESS_PERF_PROFILE, process.platform, process.arch, os.availableParallelism(), "node"+process.versions.node.split(".")[0]].join("/");
+              const run = env.GITHUB_RUN_ID + "-" + env.GITHUB_RUN_ATTEMPT;
+              console.log(JSON.stringify({profile,run,source:env.GITHUB_SHA,metrics,success:env.GATES_OK==="true"}));
+              ' "${timings[@]}"); then
+              printf '### Command timings (ms)\n\n    %s\n\n' "$sample" >> "$GITHUB_STEP_SUMMARY" || :
+              if [ "${#failed[@]}" -eq 0 ] && [ -x node_modules/.bin/od-harness ]; then
+                bash -eo pipefail -c "$run_bin od-harness perf report --base \"\$HARNESS_BASE_REF\" -" <<< "$sample" || :
+              fi
+            fi
+          fi
           {
             echo "### harness-gates"
             if [ ${#failed[@]} -eq 0 ]; then

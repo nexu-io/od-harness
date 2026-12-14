@@ -357,8 +357,25 @@ function consumeWrapper(
   base: string,
   rest: readonly ResolvedArg[],
   sink: WrapperCollector,
+  opaqueReasons: string[],
 ): WrapperStep | null {
   switch (base) {
+    case "od-harness": {
+      // A dynamic word can supply a subcommand or an earlier separator.
+      // Retain the whole invocation for the existing opaque-command checks.
+      let dynamic = false;
+      for (const [index, word] of rest.entries()) {
+        if (!word.isStatic || word.value === null) {
+          if (!dynamic) opaqueReasons.push("dynamic od-harness command or timer arguments");
+          dynamic = true;
+          continue;
+        }
+        if (index === 0 && word.value !== "perf") return null;
+        if (index === 1 && word.value !== "run") return null;
+        if (word.value === "--") return { nextIndex: index + 1 };
+      }
+      return null;
+    }
     case "env":
       return consumeEnv(rest, sink);
 
@@ -539,7 +556,7 @@ export function unwrapCommand(resolvedArgs: readonly ResolvedArg[], baseCwd: str
     }
 
     const base = commandBasename(first.value);
-    const consumed = consumeWrapper(base, current.slice(1), sink);
+    const consumed = consumeWrapper(base, current.slice(1), sink, opaqueReasons);
     if (consumed === null) {
       return result(base, first.value, current.slice(1));
     }

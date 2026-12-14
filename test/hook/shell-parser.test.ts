@@ -7,6 +7,23 @@ import {
 } from "../../src/hook/index.ts";
 
 describe("zero-dependency POSIX sh lexer, parser, and expander", () => {
+  it("examines commands behind the performance timer", () => {
+    const parsed = analyzeShellCommand(
+      "pnpm exec od-harness perf run check --profile linux -- git status",
+      "/repo",
+    );
+    expect(parsed.commands[0]?.name).toBe("git");
+    expect(parsed.commands[0]?.args[0]?.value).toBe("status");
+  });
+
+  it.each(["$SUB run check --", "perf $ACTION check --", "perf run check $SEP"])(
+    "preserves opaque checks for dynamic timer arguments %s",
+    (args) => {
+      const parsed = analyzeShellCommand("od-harness " + args + " git status", "/repo");
+      expect(parsed.opaqueSegments.some((s) => s.reason.includes("dynamic od-harness"))).toBe(true);
+    },
+  );
+
   it("lexes ANSI-C escapes, quote concatenation, comments, and redirections", () => {
     const lexed = lexShell("$'\\x67it' p'u's\"h\" origin main # trailing comment\n");
     expect(lexed.opaque).toBe(false);
