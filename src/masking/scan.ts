@@ -51,11 +51,27 @@ function keyOf(
   }
 }
 
+function configValue(obj: ObjectExpression, key: string): Expression | undefined {
+  let result: Expression | undefined;
+  keyOf(obj, (name, value) => {
+    if (name === key) result = value;
+  });
+  return result;
+}
+
 function chain(node: CallExpression, source: string) {
   let current = node.callee;
   const parts: string[] = [];
   let condition = "";
-  while (current.type === "MemberExpression" || current.type === "CallExpression") {
+  while (
+    current.type === "MemberExpression" ||
+    current.type === "CallExpression" ||
+    current.type === "TaggedTemplateExpression"
+  ) {
+    if (current.type === "TaggedTemplateExpression") {
+      current = current.tag;
+      continue;
+    }
     if (current.type === "CallExpression") {
       if (
         current.callee.type === "MemberExpression" &&
@@ -116,6 +132,72 @@ function tests(file: string, source: string, add: Add): void {
     });
     return timeout;
   }
+  // Walk only configuration scopes. A web server startup timeout is unrelated to a test timeout.
+  function configuration(root: ObjectExpression, project?: number) {
+    const playwright = file.includes("playwright.config.");
+    const settings = playwright ? root : configValue(root, "test");
+    const obj = settings?.type === "ObjectExpression" ? settings : undefined;
+    const name = obj && configValue(obj, "name");
+    const identity =
+      project === undefined
+        ? "root"
+        : JSON.stringify(["project", name?.type === "Literal" ? name.value : project]);
+    const scope = (playwright ? "playwright:" : "vitest:") + identity;
+    const start = obj?.start ?? root.start;
+    const limits: Kind[] = playwright ? ["timeout"] : ["testTimeout", "hookTimeout"];
+    for (const kind of limits) {
+      if (!obj || !configValue(obj, kind)) add(scope, kind, undefined, start, reasonAt(start));
+    }
+    if (!obj) return;
+    options(obj, scope, [...limits, playwright ? "retries" : "retry"], start);
+    if (playwright) {
+      const assertion = configValue(obj, "expect");
+      if (
+        assertion?.type !== "ObjectExpression" ||
+        !options(assertion, scope + ":expect", ["timeout"], assertion.start)
+      )
+        add(scope + ":expect", "timeout", undefined, start, reasonAt(start));
+    }
+    const projects = configValue(obj, "projects");
+    if (project === undefined && projects?.type === "ArrayExpression") {
+      for (const [index, item] of projects.elements.entries()) {
+        if (item?.type === "ObjectExpression") configuration(item, index);
+      }
+    }
+  }
+  // Limit comparisons to exported settings. Helper objects can contain unrelated timeouts.
+  const bindings = new Map<string, Expression>();
+  if (config.test(file)) {
+    for (const statement of parsed.program.body) {
+      if (statement.type !== "VariableDeclaration") continue;
+      for (const decl of statement.declarations) {
+        if (decl.id.type === "Identifier" && decl.init) bindings.set(decl.id.name, decl.init);
+      }
+    }
+  }
+  function readConfig(expr: Expression | undefined) {
+    const visited = new Set<Expression>();
+    while (expr && !visited.has(expr)) {
+      visited.add(expr);
+      if (expr.type === "ObjectExpression") {
+        configuration(expr);
+        return;
+      }
+      if (expr.type === "Identifier") expr = bindings.get(expr.name);
+      else if (expr.type === "CallExpression") {
+        const arg = expr.arguments[0];
+        expr = arg?.type === "SpreadElement" ? undefined : arg;
+      } else if (expr.type === "ArrowFunctionExpression" && expr.body.type !== "BlockStatement")
+        expr = expr.body;
+      else if (
+        expr.type === "TSAsExpression" ||
+        expr.type === "TSSatisfiesExpression" ||
+        expr.type === "ParenthesizedExpression"
+      )
+        expr = expr.expression;
+      else return;
+    }
+  }
   const scopes: string[] = [];
   const owners = new Set<CallExpression>();
   const seen = new Set<number>();
@@ -136,6 +218,7 @@ function tests(file: string, source: string, add: Add): void {
       const runtimeSkip =
         call.parts.includes("skip") &&
         scopes.length > 0 &&
+        (second === undefined || (second.type === "Literal" && typeof second.value === "string")) &&
         !(title?.type === "Literal" && typeof title.value === "string");
       scopes.push(runtimeSkip ? "" : name);
       owners.add(node);
@@ -170,15 +253,27 @@ function tests(file: string, source: string, add: Add): void {
     "CallExpression:exit"(node) {
       if (owners.has(node)) scopes.pop();
     },
-    ObjectExpression(node) {
+    ExportDefaultDeclaration(node) {
       if (!config.test(file)) return;
-      keyOf(node, (key, arg) => {
-        if (key === "test" && arg.type === "ObjectExpression") {
-          options(arg, "vitest", ["testTimeout", "hookTimeout", "retry"], arg.start);
-        }
-      });
-      if (file.includes("playwright.config."))
-        options(node, "playwright", ["timeout", "retries"], node.start);
+      const expr = node.declaration;
+      if (
+        expr.type !== "ClassDeclaration" &&
+        expr.type !== "FunctionDeclaration" &&
+        expr.type !== "TSInterfaceDeclaration"
+      )
+        readConfig(expr);
+    },
+    AssignmentExpression(node) {
+      const left = node.left;
+      if (
+        config.test(file) &&
+        left.type === "MemberExpression" &&
+        !left.computed &&
+        left.object.type === "Identifier" &&
+        left.object.name === "module" &&
+        left.property.name === "exports"
+      )
+        readConfig(node.right);
     },
   }).visit(parsed.program);
 }

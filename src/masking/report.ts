@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { changedFiles, readBlob, regularBlobsAt, renamesSince, resolveRef } from "../cli/git.ts";
+import { existsExactly } from "../cli/moves.ts";
 import { eligible, scan, type Entry } from "./scan.ts";
 
 function change(old: Entry | undefined, next: Entry): string | undefined {
@@ -9,7 +10,7 @@ function change(old: Entry | undefined, next: Entry): string | undefined {
   if (kind === "skipIf" || kind === "skip") return old ? "condition changed (review)" : "added";
   const retry = kind === "retry" || kind === "retries";
   const before = old?.value;
-  if (kind === "timeout" && !old && next.scope !== "playwright") return;
+  if (kind === "timeout" && !old && !next.scope.startsWith("playwright:")) return;
   if (kind === "timeout-minutes" && before === undefined) return;
   if (typeof before === "string" || typeof value === "string") return "expression changed (review)";
   if (value === undefined)
@@ -45,6 +46,8 @@ export function differences(base: Entry[], head: Entry[]): Finding[] {
     group.splice(index, 1);
     return false;
   });
+  // Match same-file edits before considering cross-file moves. Each old declaration pays for one match.
+  const pairs = remaining.map((entry) => ({ entry, old: rest.get(key(entry))?.shift() }));
   // A suite split may move declarations that Git cannot recognize as whole-file renames.
   const removed = new Map<string, number>();
   for (const group of rest.values()) {
@@ -56,14 +59,15 @@ export function differences(base: Entry[], head: Entry[]): Finding[] {
     }
   }
   const added = new Map<string, number>();
-  for (const entry of remaining) {
+  for (const { entry, old } of pairs) {
+    if (old) continue;
     const id = moveKey(entry);
     added.set(id, (added.get(id) ?? 0) + 1);
   }
-  return remaining.flatMap((entry) => {
+  return pairs.flatMap(({ entry, old }) => {
     const id = moveKey(entry);
-    if (removed.get(id) === 1 && added.get(id) === 1) return [];
-    const detail = change(rest.get(key(entry))?.shift(), entry);
+    if (!old && removed.get(id) === 1 && added.get(id) === 1) return [];
+    const detail = change(old, entry);
     return detail
       ? [{ file: entry.file, kind: entry.kind, detail, line: entry.line, reason: entry.reason }]
       : [];
@@ -89,7 +93,7 @@ export function maskingReport(cwd: string, ref: string): string {
       try {
         const target = path.join(cwd, file);
         const stat = lstatSync(target, { throwIfNoEntry: false });
-        if (!stat && moved.has(file)) continue;
+        if (moved.has(file) && !existsExactly(cwd, file)) continue;
         if (
           stat &&
           (!stat.isFile() ||

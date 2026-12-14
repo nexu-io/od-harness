@@ -144,3 +144,74 @@ it("keeps verify opt-in and preserves JSON and the underlying failure", () => {
   expect(JSON.parse(json.stdout)).toMatchObject({ exitCode: 1 });
   expect(json.stdout).not.toContain("masking");
 });
+
+it("keeps Playwright project, assertion and server timeouts separate", () => {
+  const file = "playwright.config.ts";
+  expect(
+    compare(
+      "const server={timeout:100}; export default {timeout:10,webServer:server}",
+      "export default {timeout:100}",
+      file,
+    ).map((f) => f.detail),
+  ).toEqual(["10 to 100"]);
+  expect(
+    compare("module.exports={timeout:100}", "module.exports={timeout:200}", file)[0]?.detail,
+  ).toBe("100 to 200");
+  const a = "export default {timeout:30,webServer:{timeout:120}}";
+  expect(compare(a, "export default {timeout:120}", file).map((f) => f.detail)).toEqual([
+    "30 to 120",
+  ]);
+  expect(
+    compare(
+      "export default {expect:{timeout:5},timeout:30}",
+      "export default {timeout:20,expect:{timeout:4}}",
+      file,
+    ),
+  ).toEqual([]);
+  expect(compare("export default {}", "export default {webServer:{timeout:100}}", file)).toEqual(
+    [],
+  );
+  expect(compare(a, "export default {}", file)[0]?.detail).toBe("30 to inherited (review)");
+  const projects = 'export default {projects:[{name:"a",timeout:30},{name:"b",timeout:60}]}';
+  expect(
+    compare(
+      projects,
+      projects.replace("30", "60").replace('b",timeout:60', 'b",timeout:30'),
+      file,
+    ).map((f) => f.detail),
+  ).toEqual(["30 to 60"]);
+});
+
+function projectConfig(options: string): string {
+  return "export default {test:{projects:[" + options + "]}}";
+}
+
+it("checks removal of explicit Vitest limits and matches named projects across reordering", () => {
+  const file = "vitest.config.ts";
+  const a = "export default defineConfig({test:{testTimeout:10,hookTimeout:20}})";
+  expect(compare(a, "export default defineConfig({test:{}})", file).map((f) => f.detail)).toEqual([
+    "10 to inherited (review)",
+    "20 to inherited (review)",
+  ]);
+
+  const one = '{test:{name:"a",testTimeout:30}}';
+  const two = '{test:{name:"b",testTimeout:10}}';
+  expect(
+    compare(
+      projectConfig(one + "," + two),
+      projectConfig(two.replace("10", "15") + "," + one.replace("30", "20")),
+      file,
+    ).map((f) => f.detail),
+  ).toEqual(["10 to 15"]);
+});
+
+it("recognizes tagged tables and does not reuse a changed skip for another file", () => {
+  expect(compare("", 'it.skip.each`a | b`("case", f)')[0]?.kind).toBe("skip");
+  const original = scan("a.test.ts", 'it.skipIf(a)("case", f)');
+  const copy = scan("b.test.ts", 'it.skipIf(a)("case", f)');
+  const edit = scan("a.test.ts", 'it.skipIf(b)("case", f)');
+  expect(differences(original, [...edit, ...copy]).map((f) => f.detail)).toEqual([
+    "condition changed (review)",
+    "added",
+  ]);
+});
