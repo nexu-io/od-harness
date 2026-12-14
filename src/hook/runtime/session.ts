@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { parse } from "yaml";
 import { childEnv } from "../../cli/child-env.ts";
+import { hintsFor } from "../../history/known.ts";
 import { consumeNotice } from "../../perf/notice.ts";
 import { stopEvidence } from "./evidence.ts";
 import { verifyBase } from "../../cli/verify-config.ts";
@@ -22,7 +23,7 @@ import { changedProtected, protectedSnapshot } from "./protected.ts";
 import { canReuseVerifyReceipt } from "./receipt.ts";
 import { eligibleReviewFile } from "./review-diff.ts";
 import { reviewVerifiedChange, settleInterruptedReview } from "./stop-review.ts";
-import { watchedFilesNotice } from "./watched.ts";
+import { watchedFilesNotice, historyNotice } from "./watched.ts";
 import { canonicalFile, inside, knownWorktree, type Repository } from "./repository.ts";
 import {
   repoState,
@@ -185,6 +186,7 @@ export async function afterTool(
         );
         if (files.size === 0) continue;
         const entry = repoState(state, repo.root, repo.projectRoot);
+        if (repo.config.history) messages.push(...hintsFor(repo.root, files, entry));
         markDirty(
           entry,
           repo.config.independentReview ? [...files].filter(eligibleReviewFile) : undefined,
@@ -504,6 +506,8 @@ export async function stop(
     if (!snapshot.repositories[repo.root]?.revision) continue;
     const watched = await watchedFilesNotice(io, input.agent, session, repo, platform);
     if (watched) messages.push(watched);
+    if (repo.config.history)
+      messages.push(...(await historyNotice(io, input.agent, session, repo)));
   }
   return messages.length > 0 ? advisory(messages.join("\n")) : ALLOW;
 }

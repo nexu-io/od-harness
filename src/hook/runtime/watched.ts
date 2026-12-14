@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { hintsFor } from "../../history/known.ts";
 import { verifyBase } from "../../cli/verify-config.ts";
 import { isCaseInsensitivePlatform, matchGlob } from "../paths.ts";
 import type { AgentKind, PlatformKind } from "../types.ts";
@@ -14,13 +15,37 @@ const SHOWN = 20;
  * configuration that decides whether checks pass. Committed, uncommitted and untracked changes
  * count, deletions included.
  */
-function watchedChanges(io: HookIO, repo: Repository, platform: PlatformKind): string[] {
-  const patterns = repo.config.watchFiles ?? [];
+function changedPaths(io: HookIO, repo: Repository): string[] {
   const base = verifyBase(repo.root, undefined, repo.config.base, undefined, io.git.bind(io));
   const changed = io.git(repo.root, ["diff", "--no-renames", "--name-only", "-z", base, "--"]);
   const untracked = io.git(repo.root, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  return [...new Set(`${changed ?? ""}\0${untracked ?? ""}`.split("\0"))].filter(Boolean);
+}
+
+export async function historyNotice(
+  io: HookIO,
+  agent: AgentKind,
+  session: string,
+  repo: Repository,
+): Promise<string[]> {
+  try {
+    const files = new Set(changedPaths(io, repo));
+    return (
+      (await updateState(io, agent, session, (state) => {
+        const entry = state.repositories[repo.root];
+        return entry ? hintsFor(repo.root, files, entry) : [];
+      })) ?? []
+    );
+  } catch {
+    // fail-open: History must never change the Stop decision.
+    return [];
+  }
+}
+
+function watchedChanges(io: HookIO, repo: Repository, platform: PlatformKind): string[] {
+  const patterns = repo.config.watchFiles ?? [];
   const insensitive = isCaseInsensitivePlatform(platform);
-  return [...new Set(`${changed ?? ""}\0${untracked ?? ""}`.split("\0"))]
+  return changedPaths(io, repo)
     .filter((file) => file && patterns.some((pattern) => matchGlob(file, pattern, insensitive)))
     .toSorted();
 }

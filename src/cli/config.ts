@@ -34,6 +34,7 @@ export interface HarnessHooks extends HookConfig {
   readonly stopCommand?: readonly [string, ...string[]];
   readonly base?: string;
   /** Paths whose changes Stop reports in an advisory notice (docs/hooks.md#watched-files). */
+  readonly history?: boolean;
   readonly watchFiles?: readonly string[];
 }
 
@@ -200,6 +201,7 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     stopCommand?: [string, ...string[]];
     base?: string;
     secretIgnorePaths?: string[];
+    history?: boolean;
     watchFiles?: readonly string[];
   } = {};
   const evidence = evidenceRules(verify);
@@ -230,6 +232,7 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
     if (fields.sandbox !== undefined) result.sandbox = sandboxAgents(fields.sandbox);
     if (fields.secretIgnorePaths !== undefined)
       result.secretIgnorePaths = strings(fields.secretIgnorePaths, "secretIgnorePaths");
+    if (fields.history === true) result.history = true;
     if (fields.watchFiles === true) result.watchFiles = DEFAULT_WATCH_FILES;
     else if (Array.isArray(fields.watchFiles)) {
       result.watchFiles = strings(fields.watchFiles, "watchFiles");

@@ -14,6 +14,7 @@ import { systemErrorLine } from "./fs-errors.ts";
 import { VERSION } from "../plugin/version.ts";
 import { formatOption, outputFormat, print, printGate } from "./gate-output.ts";
 import { EnvironmentError, MOVE_SIMILARITY, UsageError, requireWorkTree } from "./git.ts";
+import { historyReport } from "../history/report.ts";
 import { maskingReport } from "../masking/report.ts";
 import { runPerf } from "./perf.ts";
 import { runHooksReport } from "./hooks-report.ts";
@@ -63,6 +64,7 @@ Commands:
   init [--check]             Generate repository agent configuration or check it without writing.
   doctor                     Check the installed harness version and Codex hook trust, and
                              list each guardrail as configured, active and exercised.
+  history [--known-only]     Review Actions history or the known issues list without gating.
   masking --base <ref>      Advise on skips and looser test or workflow limits.
   perf run|baseline|report   Measure or compare timings without enforcing a gate (perf --help).
   hooks report [--days N]    Summarize local hook decisions (--format text|json).
@@ -106,6 +108,16 @@ type SynchronousRepositoryCommand =
 function run(command: string | undefined, rest: string[], cwd: string): number | Promise<number> {
   if (command === "--version" || command === "-v") {
     console.log(VERSION);
+    return 0;
+  }
+  if (command === "history") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { "known-only": { type: "boolean" } },
+      strict: true,
+    });
+    const hints = historyReport(cwd, values["known-only"]);
+    if (hints) console.log(hints);
     return 0;
   }
   if (command === "masking") {
