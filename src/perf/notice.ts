@@ -29,7 +29,9 @@ export function publish(cwd: string, finding: Finding): string {
 }
 
 export function consumeNotice(cwd: string, result: string | null): string | undefined {
-  const token = result?.slice(-8192).match(/\[od-perf:([0-9a-f]{32})\]/)?.[1];
+  const token = Array.from((result ?? "").slice(-8192).matchAll(/\[od-perf:([0-9a-f]{32})\]/g)).at(
+    -1,
+  )?.[1];
   if (!token) return;
   for (const temp of [tmpdir(), ...sandboxTempDirectories()]) {
     try {

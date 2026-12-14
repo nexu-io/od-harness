@@ -36,6 +36,7 @@ function readBaseline(options: Settings): unknown {
 
 export function report(options: Settings, samples: Sample[], json = false): void {
   if (!samples.length || samples.some((s) => s.profile !== samples[0]?.profile)) {
+    if (json) console.log("[]");
     console.error(
       "Performance: no usable samples or mixed profiles. Supply comparable successful runs.",
     );
@@ -43,8 +44,11 @@ export function report(options: Settings, samples: Sample[], json = false): void
   }
   const findings = compare(samples, readBaseline(options));
   const lines = findings.slice(0, 3).map(describeFinding);
-  if (json) console.log(JSON.stringify(findings));
-  else if (lines.length) console.log(lines.join("\n"));
+  if (json) {
+    console.log(JSON.stringify(findings));
+    return;
+  }
+  if (lines.length) console.log(lines.join("\n"));
   else console.log("Performance: no threshold crossed for comparable metrics or file budgets.");
   const summary = childEnv({}).GITHUB_STEP_SUMMARY;
   if (lines.length && isGitHubActions() && summary) {
@@ -53,7 +57,7 @@ export function report(options: Settings, samples: Sample[], json = false): void
       "\n### Performance hints\n\n" + lines.map((l) => "- `" + l + "`\n").join(""),
     );
   }
-  if (!json && findings[0] && !inCI()) console.log(publish(options.cwd, findings[0]));
+  if (findings[0] && !inCI()) console.log(publish(options.cwd, findings[0]));
 }
 
 export function startLoad(): Sample["load"] {

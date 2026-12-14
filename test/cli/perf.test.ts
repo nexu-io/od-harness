@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { runPerf } from "../../src/cli/perf.ts";
 import { childEnv } from "../../src/cli/child-env.ts";
 import {
   baseline,
@@ -66,6 +67,7 @@ it("keeps only attributable passing file spans and does not sum parallel tests",
     testResults: [
       test,
       { ...test, name: "/else/t.ts" },
+      { ...test, name: "C:/else/t.ts" },
       { ...test, name: "/work/failed.ts", status: "failed" },
       { ...test, name: "/work/a.ts", endTime: null },
       { ...test, name: "/work/b.ts", endTime: 45 },
@@ -73,6 +75,7 @@ it("keeps only attributable passing file spans and does not sum parallel tests",
     ],
   };
   expect(vitestMetrics(data, "/work")).toEqual({ "file/t.ts": 5.5 });
+  expect(vitestMetrics({ ...data, testResults: [test, test, test] }, "/work")).toEqual({});
   expect(vitestMetrics({ ...data, success: false }, "/work")).toEqual({});
   expect(
     vitestMetrics({ ...data, testResults: [{ ...test, name: "C:\\work\\test.ts" }] }, "C:\\work"),
@@ -117,6 +120,10 @@ it("imports only completed successful GitHub runs by event, workflow, attempt, j
     },
   });
   expect(Object.keys(read(data)?.metrics ?? {})).toHaveLength(4);
+  const dots = { ...job, name: "(Wait...)" };
+  const other = read({ ...data, jobs: [{ ...dots, steps: [{ ...dots, number: 1 }] }] });
+  expect(Object.keys(other?.metrics ?? {})).toHaveLength(4);
+  expect(read({ ...data, jobs: [dots, dots] })).toBeUndefined();
   expect(read({ ...data, conclusion: "failure" })).toBeUndefined();
   expect(read({ ...data, jobs: [job, job] })).toBeUndefined();
 });
@@ -219,4 +226,79 @@ it("discounts a broad load spike only for provisional file comparisons", () => {
   expect(compare(group(16000).slice(0, 1), ref)).toHaveLength(12);
   const isolated = current.map((s) => ({ ...s, metrics: { ...s.metrics, "file/case2": 14500 } }));
   expect(compare(isolated.slice(0, 1), ref).map((f) => f.id)).toEqual(["file/case2"]);
+});
+
+it("emits one JSON array for invalid and incompatible samples", () => {
+  repo.write("invalid.json", "{");
+  const args = ["perf", "report", "--json"];
+  expect(invoke([...args, "invalid.json"]).stdout).toBe("[]\n");
+  for (const profile of ["warm", "cold"])
+    repo.write(
+      profile + ".json",
+      JSON.stringify({ ...samples("command/check", 10000)[0], profile, success: true }),
+    );
+  expect(invoke([...args, "warm.json", "cold.json"]).stdout).toBe("[]\n");
+});
+
+it("imports a fresh Vitest result from the physical path of a linked checkout", async () => {
+  const linked = path.join(repo.dir, "linked");
+  symlinkSync(repo.dir, linked, "junction");
+  const script =
+    'require("node:fs").writeFileSync("test.json",JSON.stringify({success:true,testResults:[{name:process.cwd()+"/test.ts",status:"passed",startTime:10,endTime:110}]}))';
+  const status = await runPerf(
+    [
+      "run",
+      "test",
+      "--profile",
+      "warm",
+      "--out",
+      "sample.json",
+      "--vitest",
+      "test.json",
+      "--",
+      process.execPath,
+      "-e",
+      script,
+    ],
+    linked,
+  );
+  expect(status).toBe(0);
+  const sample = JSON.parse(readFileSync(path.join(repo.dir, "sample.json"), "utf8"));
+  expect(sample.metrics["file/test.ts"]).toBe(100);
+});
+
+it.skipIf(process.platform === "win32")(
+  "propagates a signal exit without recording a success",
+  () => {
+    const result = invoke([
+      "perf",
+      "run",
+      "test",
+      "--",
+      process.execPath,
+      "-e",
+      'process.kill(process.pid,"SIGTERM")',
+    ]);
+    expect(result.status).toBe(143);
+    expect(result.stdout).toBe("");
+  },
+);
+
+it("generates a reference from three successful scheduler inputs including stdin", () => {
+  const [a, b, c] = samples("command/build", 5000, 6200, 7000);
+  repo.write("first.json", JSON.stringify({ ...a, success: true }));
+  repo.write("second.json", JSON.stringify({ ...b, success: true }));
+  const output = spawnSync(
+    process.execPath,
+    [cli, "perf", "baseline", "first.json", "second.json", "-"],
+    {
+      cwd: repo.dir,
+      encoding: "utf8",
+      input: JSON.stringify({ ...c, success: true }),
+    },
+  );
+  expect(output.status, output.stderr).toBe(0);
+  expect(JSON.parse(output.stdout).groups[0].metrics).toEqual([
+    { id: "command/build", ms: 6200, count: 3 },
+  ]);
 });

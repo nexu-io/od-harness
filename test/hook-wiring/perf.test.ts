@@ -30,7 +30,7 @@ it.each(["cc", "codex", "agy"] as const)(
     );
     const marker = run.stdout.match(/\[od-perf:[0-9a-f]+\]/)?.[0];
     expect(marker, run.stderr).toBeTruthy();
-    const text = "Original output " + marker;
+    const text = "Original output [od-perf:00000000000000000000000000000000] " + marker;
     const input = {
       ...payload,
       ...(agent === "agy" ? { result: text } : { tool_response: { stdout: text } }),

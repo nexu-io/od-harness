@@ -14,9 +14,11 @@ function elapsed(start: unknown, end: unknown): number {
 
 function label(name: unknown): string {
   if (typeof name !== "string" || !name) return "";
-  const normalized =
-    name.replace(/[^a-z0-9_.-]+/gi, "-").slice(0, 60) + "-" + digest(name).slice(0, 8);
-  return validId(name) ? name : normalized;
+  if (validId(name) && name.length <= 60 && !name.includes("/")) return name;
+  const slug = String(name)
+    .replace(/[^a-z0-9_-]+/gi, "-")
+    .slice(0, 50);
+  return "id-" + slug + "-" + digest(String(name)).slice(0, 8);
 }
 
 function github(
@@ -78,7 +80,10 @@ function github(
 }
 
 function fileKey(name: string, root: string): string {
-  const paths = path.win32.isAbsolute(root) && !path.posix.isAbsolute(root) ? path.win32 : path;
+  const paths =
+    path.win32.isAbsolute(root) && !path.posix.isAbsolute(root) ? path.win32 : path.posix;
+  if (paths === path.posix && path.win32.isAbsolute(name) && !path.posix.isAbsolute(name))
+    return "";
   const file = (paths.isAbsolute(name) ? paths.relative(root, name) : name).replaceAll("\\", "/");
   return file && !paths.isAbsolute(file) && validId(file) ? "file/" + file : "";
 }
@@ -87,6 +92,7 @@ function fileKey(name: string, root: string): string {
 // The suite's wall time belongs to the wrapper, never a sum of file spans.
 export function vitestMetrics(data: unknown, root: string): Record<string, number> {
   const metrics: Record<string, number> = {};
+  const seen = new Set<string>();
   if (!object(data) || data.success !== true || !Array.isArray(data.testResults)) return metrics;
   for (const result of data.testResults as unknown[]) {
     if (
@@ -102,8 +108,11 @@ export function vitestMetrics(data: unknown, root: string): Record<string, numbe
     const ms = result.endTime - result.startTime;
     if (!id || !duration(ms)) continue;
     // Multiple Vitest projects sharing a path need separate reports.
-    if (Object.hasOwn(metrics, id)) metrics[id] = 0;
-    else metrics[id] = ms;
+    if (seen.has(id)) delete metrics[id];
+    else {
+      seen.add(id);
+      metrics[id] = ms;
+    }
   }
   return metrics;
 }

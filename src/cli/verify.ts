@@ -484,7 +484,7 @@ async function verifyChecks(
     printVerify(checks, exitCode, durationMs, format, annotate);
   }
   if (exitCode === 0 && load)
-    verifyTimings(cwd, base, mode, present, checks, durationMs, load, format === "json");
+    verifyTimings(cwd, base, mode, changed, checks, durationMs, load, format === "json");
   return exitCode;
 }
 

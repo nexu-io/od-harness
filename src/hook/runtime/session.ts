@@ -226,7 +226,7 @@ export async function afterTool(
     }
   }
   if (input.command !== null) {
-    const hint = consumeNotice(active.root, input.toolResult);
+    const hint = consumeNotice(input.cwd, input.toolResult);
     if (hint) messages.push(hint);
   }
   const feedback = messages.join("\n");

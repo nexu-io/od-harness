@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { constants } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -32,20 +32,25 @@ async function timed(
     };
     const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
     for (const signal of signals) process.on(signal, forward);
+    const finish = (status: number): void => {
+      for (const name of signals) process.off(name, forward);
+      resolve(status);
+    };
     child.once("error", (error: NodeJS.ErrnoException) => {
       console.error("perf run: command error", error.code);
-      resolve(error.code === "ENOENT" ? 127 : 126);
+      finish(error.code === "ENOENT" ? 127 : 126);
     });
     child.once("close", (status, signal) => {
-      for (const name of signals) process.off(name, forward);
-      resolve(status ?? (signal ? 128 + constants.signals[signal] : 1));
+      finish(status ?? (signal ? 128 + (constants.signals[signal] ?? 0) : 1));
     });
   });
   if (code === 0) {
     const metrics: Record<string, number> = { ["command/" + id]: performance.now() - start };
     if (file) {
       try {
-        const files = fresh ? vitestMetrics(JSON.parse(readFileSync(file, "utf8")), cwd) : {};
+        const files = fresh
+          ? vitestMetrics(JSON.parse(readFileSync(file, "utf8")), realpathSync.native(cwd))
+          : {};
         if (!Object.keys(files).length)
           console.error("Performance: no fresh passing Vitest results.");
         Object.assign(metrics, files);
@@ -117,6 +122,7 @@ export function runPerf(args: string[], cwd: string): number | Promise<number> {
     try {
       report(options, samples, values.json);
     } catch {
+      if (values.json) console.log("[]");
       console.error("Performance: unable to write advisory output.");
     }
   }
