@@ -1,6 +1,8 @@
 # Adopting od-harness in a repository
 
-The goal of the adoption change: lint, size budget, baseline ratchet and the incremental duplication (jscpd) and unused-code (knip) checks run in CI as the single required check `harness-gates / harness-gates`; all existing debt is frozen in baselines or tolerated by comparison with the base commit, and only new violations fail.
+For an optional PR check, follow [Install](#1-install) and [Start with advice](#start-with-advice). For enforcement, follow steps 1–5.
+
+The goal of the enforcement change: lint, size budget, baseline ratchet and the incremental duplication (jscpd) and unused-code (knip) checks run in CI as the single required check `harness-gates / harness-gates`; all existing debt is frozen in baselines or tolerated by comparison with the base commit, and only new violations fail.
 
 ## 1. Install
 
@@ -16,6 +18,28 @@ pnpm 12 checks every version it installs against `minimumReleaseAge` (1,440 minu
 Releases are published to npm under the `opendesignai` organization with the `alpha` dist-tag, by the release workflow through npm trusted publishing ([README, Versioning](../README.md#versioning)). To try an unreleased change, run `pnpm pack` in an od-harness checkout and install the tarball it writes (never the checkout itself, which has `catalog:` and `workspace:` specifiers), for example `"@opendesignai/harness": "file:vendor/opendesignai-harness-0.1.0-alpha.0.tgz"`.
 
 Add a `.node-version` file if the repository does not have one; CI sets up Node from it.
+
+## Start with advice
+
+After installing a harness version that includes `adopt`, run one command at the root of a clean Git checkout on the adoption branch.
+
+```sh
+pnpm exec od-harness adopt --preset product
+# or: npx --no-install od-harness adopt --preset product
+```
+
+Omit `--preset` for `base` alone. Repeat it to append presets in order. OpenTV used `product`. For a shared shell like OpenGame, choose `platform-boundary` and configure the shell and product paths in [step 2](#2-configure-oxlint). Install the backend first for [type-aware linting](#type-aware-linting).
+
+The command writes `.oxlintrc.json`, `.harness/config.json`, `oxlint-suppressions.json` and `.github/workflows/harness-advice.yml`. It runs Oxlint with `--suppress-all` once and prints the violation count. Repeating the same command preserves the baseline even if new violations appear. Different existing configs or caller content stop generation before any writes. Use the manual steps below to integrate custom files.
+
+Review the following before opening the adoption PR.
+
+- Run Oxlint and [remove unused and blanket disable comments](#3-clean-up-what-cannot-be-baselined). A successful generation can still print diagnostics that cannot be suppressed. Review the baseline for newly exposed debt after cleanup.
+- Check the build, vendor and dependency exclusions. Review i18n, generated files, API clients and other directory or file exemptions with the owner. Run `oxlint --prune-suppressions` after narrowing scope.
+- Adjust `verify.base` from `origin/main` if needed. CI uses the PR base and checks lint scope, lint, size and ratchet. Clones and unused code are off. Include the exact dependency pins, lockfile and `.node-version` in the change.
+- Leave `harness-advice / harness-gates` optional. The generated caller pins the merge of [#90](https://github.com/nexu-io/od-harness/pull/90). Any replacement ref must include its `advisory` input. See [advisory adoption](#advisory-adoption) for findings, setup failures and the later switch to enforcement.
+
+`adopt` leaves Git staging, commits, GitHub settings and agent configuration to you. Skip `init` and `init --check` for this trial. The latter validates generated agent files and requires CODEOWNERS coverage. See [agent setup](agent-setup.md) if you choose to install hooks later.
 
 ## 2. Configure Oxlint
 
