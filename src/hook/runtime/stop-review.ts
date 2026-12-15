@@ -9,7 +9,13 @@ import { HookIO } from "./io.ts";
 import type { Repository } from "./repository.ts";
 import { reviewPatches, type ReviewPatch } from "./review-diff.ts";
 import { runReviewer } from "./reviewer.ts";
-import { setStopUnverified, stateDirectory, updateState, type ReviewReservation } from "./state.ts";
+import {
+  takeStopBlock,
+  setStopUnverified,
+  stateDirectory,
+  updateState,
+  type ReviewReservation,
+} from "./state.ts";
 
 type ReviewOutcome = Extract<HookOutcome, { decision: "allow" | "allow-with-notice" | "block" }>;
 
@@ -159,11 +165,10 @@ export async function reviewVerifiedChange(
       return unverified(progress.review.notice);
     }
     progress.review.notice = detail;
-    const block = result === "finding" && progress.blocks < 2;
+    const block = result === "finding" && takeStopBlock(progress, repo);
     entry.dirty = block || moved || change.evidencePending;
     setStopUnverified(root, change.evidencePending || (result !== "clean" && !block));
     if (block) {
-      progress.blocks++;
       return { decision: "block", reason: detail };
     }
     return detail ? unverified(detail) : ALLOW;

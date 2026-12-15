@@ -8,6 +8,8 @@ export interface RuleDefinition {
   readonly row: string;
   readonly category: string;
   readonly decisions: AgentDecisionRow;
+  /** Only explicitly selected workflow rules can become notices. */
+  readonly advisory?: boolean;
 }
 
 /** Built-in integration branches where any push is always denied. */
@@ -182,6 +184,7 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
   },
   "git-push-pilot": {
     id: "git-push-pilot",
+    advisory: true,
     row: "5",
     category: "Push to non-integration pilot/* branch",
     decisions: ASK_CC_NOTICE_OTHERS,
@@ -194,6 +197,7 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
   },
   "git-push-bare": {
     id: "git-push-bare",
+    advisory: true,
     row: "7",
     category: "Bare git push with unresolved target",
     decisions: ASK_CC_NOTICE_OTHERS,
@@ -206,6 +210,7 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
   },
   "git-push-force": {
     id: "git-push-force",
+    advisory: true,
     row: "8",
     category: "Force push on ordinary branch",
     decisions: ASK_CC_NOTICE_OTHERS,
@@ -218,12 +223,14 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
   },
   "message-attribution": {
     id: "message-attribution",
+    advisory: true,
     row: "25",
     category: "Assistant or bot credit in a commit, note or pull request",
     decisions: DENY_ALL,
   },
   "gh-pr-merge": {
     id: "gh-pr-merge",
+    advisory: true,
     row: "10",
     category: "Merge or approve pull request",
     decisions: ASK_CC_NOTICE_CODEX_DENY_AGY,
@@ -242,12 +249,14 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
   },
   "gh-api-write": {
     id: "gh-api-write",
+    advisory: true,
     row: "12",
     category: "Non-sensitive gh api write operation",
     decisions: ASK_CC_NOTICE_OTHERS,
   },
   "gh-workflow-run": {
     id: "gh-workflow-run",
+    advisory: true,
     row: "13",
     category: "Trigger or rerun GitHub workflow",
     decisions: ASK_CC_NOTICE_CODEX_DENY_AGY,
@@ -290,18 +299,21 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
   },
   "edit-gate-file": {
     id: "edit-gate-file",
+    advisory: true,
     row: "18",
     category: "Edit tool targeting G-class gate file",
     decisions: ASK_CC_NOTICE_OTHERS,
   },
   "pkg-modify-deps": {
     id: "pkg-modify-deps",
+    advisory: true,
     row: "19",
     category: "Package manager dependency mutation",
     decisions: ASK_CC_NOTICE_OTHERS,
   },
   "harness-regen": {
     id: "harness-regen",
+    advisory: true,
     row: "20",
     category: "Regenerate harness configuration",
     decisions: ASK_CC_NOTICE_OTHERS,

@@ -47,6 +47,50 @@ The runtime reads `.harness/config.json` at the resolved repository root.
 }
 ```
 
+### Advisory mode
+
+Set `hooks.mode` in `.harness/config.json` to keep immediate feedback while adopting checks.
+
+```json
+{
+  "hooks": {
+    "mode": "advisory",
+    "stopCommand": ["pnpm", "exec", "od-harness", "verify", "--quick"]
+  }
+}
+```
+
+Install with `od-harness init` as usual. Switching modes requires no regeneration or new
+Codex trust. Both `init` and `init --check` validate the value. Omit it or set `"enforce"`
+for the default behavior described throughout this page. Claude Code uses the startup
+project's mode for linked worktrees, including Stop.
+
+In advisory mode, PreToolUse turns the following workflow decisions into notices:
+
+- `--no-verify` and equivalent short flags, and message attribution findings.
+- Ordinary pilot pushes, unresolved bare pushes and force pushes to ordinary branches.
+- PR merges and approvals, non-sensitive GitHub API writes and workflow triggers.
+- G-class edits through edit tools, dependency changes and harness regeneration.
+
+The notice names the rule and quotes its default policy. Claude Code and Codex receive
+`systemMessage` and `additionalContext` with no permission override. Antigravity receives
+`decision: "allow"` with a reason. PostToolUse retains single-file lint and snapshot feedback.
+
+All other PreToolUse rules keep their [matrix decisions](#complete-rule-matrix). In particular,
+D-class edits, shell writes to D/G files, baseline regeneration and changes to `core.hooksPath`
+can disable the checks themselves. They still deny, even alongside an advisory finding.
+Secrets, destructive operations, protected pushes, releases, sensitive API calls, Kubernetes
+writes and commands the analyzer cannot safely inspect retain their guardrails because CI
+cannot reliably undo their effects. Hook errors still fail closed before a tool runs. Native
+permissions, Codex rules, the OS sandbox and CI are independent of this setting.
+
+Stop never requests another turn in advisory mode. It reports failed checks, unavailable
+verification, missing evidence, unexpected protected changes and independent review findings
+without spending a block. Claude Code and Codex receive `systemMessage`. Antigravity receives
+`{}` with the warning on stderr. A successful receipt reuse is silent.
+
+### Stop command
+
 `hooks.stopCommand` is optional. It runs as an executable and argv from the repository
 root. Prefer a quick verify command as above: it scopes the checks to the change
 ([verify](verify.md)), and Stop can reuse a receipt from the agent's own passing

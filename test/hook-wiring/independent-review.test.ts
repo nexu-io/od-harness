@@ -30,11 +30,12 @@ const modified = original.replace(
 let repo: TempRepo;
 let base: string;
 
-function config(enabled?: boolean, exit = 0) {
+function config(enabled?: boolean, exit = 0, mode?: "advisory") {
   repo.write(
     ".harness/config.json",
     JSON.stringify({
       hooks: {
+        mode,
         independentReview: enabled,
         stopCommand: [process.execPath, "-e", `process.exit(${exit})`],
       },
@@ -101,6 +102,19 @@ function report() {
 function patches() {
   return reviewPatches(new HookIO(5000), repo.dir, base);
 }
+
+it("reports advisory findings without counting a review block", async () => {
+  config(true, 0, "advisory");
+  vi.spyOn(reviewer, "runReviewer").mockResolvedValue(["Check ReadError."]);
+  repo.write(file, modified);
+  await dirty("cc");
+  expect(await finish("cc")).toMatchObject({
+    decision: "allow-with-notice",
+    notice: expect.stringContaining("Check ReadError."),
+  });
+  expect(hasUnverifiedStop(repo.dir)).toBe(true);
+  expect(report().independentReview).toEqual({ triggered: 1, blocked: 0 });
+});
 
 it("selects changed risk lines, test files and gate thresholds across the index and worktree", () => {
   repo.write(file, original + "export const build = 2;\n");

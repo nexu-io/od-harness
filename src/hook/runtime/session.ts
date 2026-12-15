@@ -26,6 +26,7 @@ import { reviewVerifiedChange, settleInterruptedReview } from "./stop-review.ts"
 import { watchedFilesNotice, historyNotice } from "./watched.ts";
 import { canonicalFile, inside, knownWorktree, type Repository } from "./repository.ts";
 import {
+  takeStopBlock,
   repoState,
   setStopUnverified,
   UnsafeTempDirectoryError,
@@ -246,19 +247,21 @@ export async function afterTool(
 
 async function runStopCheck(
   io: HookIO,
-  root: string,
+  repo: Repository,
   [executable, ...args]: readonly [string, ...string[]],
   fingerprint: string,
   deferEvidence: boolean,
 ): Promise<NonNullable<RepositoryState["checked"]>> {
   // Stop checks receipts separately, including on a static check cache hit.
   const env = deferEvidence ? childEnv({ OD_HARNESS_STOP_CHECK: "1" }) : undefined;
-  const result = await io.commandTail(root, executable, args, env);
+  const result = await io.commandTail(repo.root, executable, args, env);
   const detail = result.output.trim().slice(-4000);
   const status = result.status === 0 || result.status === 1 ? result.status : 2;
+  const instruction =
+    repo.config.mode === "advisory" ? "" : " Fix the reported issues before finishing.";
   const notice =
     status === 1
-      ? `The od-harness Stop check failed. Fix the reported issues before finishing.
+      ? `The od-harness Stop check failed.${instruction}
 ${detail}`
       : `The od-harness Stop check could not run (exit ${result.status}).
 ${detail}`;
@@ -287,7 +290,7 @@ async function checkChangesForStop(
       canReuseVerifyReceipt(checkIO, repo.root, command, base, fingerprint, sandbox);
     const checked =
       needsCheck && !reused && command
-        ? await runStopCheck(checkIO, repo.root, command, fingerprint, !!repo.config.evidence)
+        ? await runStopCheck(checkIO, repo, command, fingerprint, !!repo.config.evidence)
         : undefined;
     const stillCurrent =
       !checked || changesFingerprint(checkIO, repo.root, resolveBase()) === fingerprint;
@@ -386,9 +389,8 @@ export async function stop(
           return ALLOW;
         }
         const reason = protectedNotice(unrestored);
-        if (!input.stopHookActive && !entry.protectionBlocked && progress && progress.blocks < 2) {
+        if (!input.stopHookActive && !entry.protectionBlocked && takeStopBlock(progress, repo)) {
           entry.protectionBlocked = true;
-          progress.blocks++;
           return { decision: "block", reason };
         }
         return advisory(reason);
@@ -428,10 +430,15 @@ export async function stop(
         delete entry.checked;
         return ALLOW;
       }
+      // When the command also fails, advisory Stop still reports missing runtime evidence.
+      const reportFailure = (notice: string): HookOutcome => {
+        if (repo.config.mode === "advisory" && evidence)
+          return advisory(`${notice}\nNOT VERIFIED: ${evidence.notice}`);
+        return advisory(notice);
+      };
       const verified = (): StopResult => {
         entry.dirty = !!evidence || (!!command && repo.config.independentReview === true);
-        if (evidence?.block && progress && progress.blocks < 2) {
-          progress.blocks++;
+        if (evidence?.block && takeStopBlock(progress, repo)) {
           return { decision: "block", reason: evidence.notice };
         }
         setStopUnverified(repo.root, !!evidence);
@@ -441,7 +448,7 @@ export async function stop(
       if (!command && !checked) return verified();
       const prior = entry.checked;
       if (prior?.fingerprint === fingerprint && prior.status !== 2)
-        return prior.status === 0 ? verified() : advisory(prior.notice);
+        return prior.status === 0 ? verified() : reportFailure(prior.notice);
       if (reused || checked) entry.stopChecks = (entry.stopChecks ?? 0) + 1;
       if (reused) {
         delete entry.checked;
@@ -456,15 +463,14 @@ export async function stop(
         if (!stillCurrent) return ALLOW;
         return verified();
       }
-      if (progress && progress.blocks < 2) {
-        progress.blocks++;
+      if (takeStopBlock(progress, repo)) {
         return { decision: "block", reason: checked.notice };
       }
       if (checked.status === 2) {
         setStopUnverified(repo.root, true);
-        return advisory(`NOT VERIFIED: ${checked.notice}`);
+        return reportFailure(`NOT VERIFIED: ${checked.notice}`);
       }
-      return advisory(checked.notice);
+      return reportFailure(checked.notice);
     });
     if (result === "reused-receipt") reusedReceipt = true;
     if (result === "verified" || result === "reused-receipt") {
@@ -501,7 +507,8 @@ export async function stop(
       }
     });
   }
-  if (reusedReceipt) messages.push("Reused the od-harness verify receipt for this worktree.");
+  if (reusedReceipt && project.config.mode !== "advisory")
+    messages.push("Reused the od-harness verify receipt for this worktree.");
   for (const repo of candidates) {
     if (!snapshot.repositories[repo.root]?.revision) continue;
     const watched = await watchedFilesNotice(io, input.agent, session, repo, platform);
