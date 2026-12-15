@@ -14,7 +14,7 @@ Machine-checked rules for OpenDesign repositories (od-platform, openmotion, open
 
 Existing lint debt is recorded in `oxlint-suppressions.json` under the [ratchet policy](docs/ratchet.md). Size, clones and unused code compare the change with its base commit. An oversized file can retain its base line count, and a reduction takes effect when it lands. Error messages are written for coding agents: what was violated, the correct way, and the legitimate exemption, plus a link to the rule's page.
 
-Status: alpha (0.8.0-alpha.0). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). 0.1.0-alpha.0 was published by hand; later versions are published by CI through npm trusted publishing (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
+Status: alpha (0.8.0-alpha.1). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). 0.1.0-alpha.0 was published by hand; later versions are published by CI through npm trusted publishing (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
 
 ## Rules
 
@@ -197,6 +197,14 @@ This repository's own workflows are linted by `.github/workflows/workflow-lint.y
 - Releases are published by `.github/workflows/release.yml` through npm trusted publishing: OIDC, no npm token stored anywhere, provenance added by npm. To release, a pull request sets the new `version` in `package.json`; once it is merged, a repository admin pushes the tag `v<version>` on that commit of `main` (the `v*` tag ruleset restricts creating and moving `v*` tags to admins). The workflow has two jobs. `verify` (read-only, outside the `npm` environment) checks that the tag matches the version, that a prerelease version has a `publishConfig.tag` other than `latest`, and that the commit is on `main`; runs `pnpm check` and `pnpm smoke`; packs the tarball `pnpm pack` writes (never the checkout, which would ship `catalog:` and `workspace:` specifiers) and logs the dist-tag the tarball will be published under (npm's own log says `latest` even when `publishConfig.tag` overrides it); and hands the tarball to `publish` as an artifact, with its SHA-256 as a job output. `publish` runs in the `npm` environment, which the trusted publisher on npm is bound to, with only `id-token: write`: it checks out and installs nothing, verifies the tarball against the SHA-256 from `verify`, and runs `npm publish <tarball> --access public --ignore-scripts`.
 - In every release PR, update `ADVISORY_GATES_REF` in [src/cli/adopt.ts](src/cli/adopt.ts) to the full 40-character SHA of the reviewed `main` commit used for the release preparation. Review `gates.yml`, `scripts/check-harness-source.ts` and `scripts/check-harness-bin.ts` at that commit. Run `pnpm check` with full Git history so the adoption test can execute the pinned workflow's gate script, including the advisory stale suppression case.
 - Callers reference `gates.yml` by the git tag `v1`, which never publishes. Move `v1` to a release commit only after that release has been published successfully, and only if it keeps `gates.yml` compatible for callers: a gate added in `v1` is off by default (as `clones` and `unused` are) and stays off until a caller turns it on, so moving the tag fails no caller. A gate on by default needs a new tag, `v2`. Moving `v1` also takes a repository admin.
+
+### 0.8.0-alpha.1
+
+**Security fix (E06).** If you installed agent hooks with versions 0.3.0-alpha.0 through 0.8.0-alpha.0, upgrade to 0.8.0-alpha.1 as soon as possible. Only installations with agent hooks are affected. The reusable `gates.yml` workflow is unaffected and its pin stays unchanged for this patch.
+
+When checking whether `git push` would include an unpublished release tag, the hook could ask for confirmation or show a notice instead of blocking the push if `git ls-remote` timed out or exited with code 128. In enforcement mode, the hook now blocks the push in both cases.
+
+**Windows test stability.** [#98](https://github.com/nexu-io/od-harness/pull/98) also reduces intermittent hook test failures on Windows by limiting parallel workers, allowing more time for PowerShell startup, reusing a clean Git fixture and retrying temporary directory cleanup.
 
 ### Upgrading from 0.7.0-alpha.4 to 0.8.0-alpha.0
 
