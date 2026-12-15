@@ -12,7 +12,8 @@ import { parseSuppressions, SUPPRESSIONS, type Suppressions, totals } from "./su
 
 const LINT_CONFIG = ".oxlintrc.json";
 const WORKFLOW = ".github/workflows/harness-advice.yml";
-const ADVISORY_GATES_REF = "707ebd1784ed912183cee3e2d2b0ae33fbaafd82";
+// Update on every release to the reviewed main commit used for release preparation.
+const ADVISORY_GATES_REF = "8774169dca2aef8ce63a902f3510afcee5a930da";
 const advice = `name: Harness advice
 
 on:
