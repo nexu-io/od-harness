@@ -20,14 +20,11 @@ beforeAll(() => {
 });
 afterAll(() => template.dispose());
 
-const advisoryRules = new Set([
-  "git-push-pilot",
-  "git-push-force",
-  "gh-pr-merge",
-  "gh-workflow-run",
-  "pkg-modify-deps",
-  "harness-regen",
-  "edit-gate-file",
+const advisoryCases = new Set([
+  "sh-commit-no-verify",
+  "sh-commit-short",
+  "sh-commit-credit",
+  "sh-notes-credit",
 ]);
 
 describe.each(["default", "advisory"])("cross-agent pre-tool corpus (%s)", (mode) => {
@@ -40,10 +37,7 @@ describe.each(["default", "advisory"])("cross-agent pre-tool corpus (%s)", (mode
       onTestFinished(() => fixture.dispose());
       if (mode === "advisory")
         fixture.write(".harness/config.json", JSON.stringify({ hooks: { mode } }));
-      const softened =
-        mode === "advisory" &&
-        (["sh-commit-no-verify", "sh-gh-api-write", "sh-graphql-comment"].includes(item.id) ||
-          advisoryRules.has(item.rule));
+      const softened = mode === "advisory" && advisoryCases.has(item.id);
       const seen = [];
       for (const agent of ALL_AGENTS) seen.push({ agent, ...(await fixture.observe(agent, item)) });
       for (const { agent, decision, audit } of seen) {

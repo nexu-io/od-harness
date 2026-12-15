@@ -7,6 +7,7 @@ export function makeVerdict(
   ctx: HookEvalContext,
   reason: string,
   extra?: {
+    /** Only a known local quality finding may opt in, never a whole mixed-purpose rule. */
     readonly advisory?: boolean;
     readonly opaqueFallback?: boolean;
     readonly logNotice?: string;
@@ -14,7 +15,7 @@ export function makeVerdict(
 ): RuleVerdict {
   const def = RULE_TABLE[ruleId];
   // Convert before ranking so a notice cannot mask a denial in the same command or patch.
-  const advisory = ctx.config?.mode === "advisory" && (def?.advisory || extra?.advisory);
+  const advisory = ctx.config?.mode === "advisory" && extra?.advisory;
   return {
     ruleId,
     row: def?.row ?? "?",

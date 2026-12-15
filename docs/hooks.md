@@ -65,29 +65,45 @@ Codex trust. Both `init` and `init --check` validate the value. Omit it or set `
 for the default behavior described throughout this page. Claude Code uses the startup
 project's mode for linked worktrees, including Stop.
 
-In advisory mode, PreToolUse turns the following workflow decisions into notices:
+#### Changed to notices
 
-- `--no-verify` and equivalent short flags, and message attribution findings.
-- Ordinary pilot pushes and force pushes to ordinary branches.
-- PR merges and approvals, non-sensitive GitHub API writes and workflow triggers.
-- G-class edits through edit tools, dependency changes and harness regeneration.
+Only these local PreToolUse findings and Stop decisions change:
 
-The notice names the rule and quotes its default policy. Claude Code and Codex receive
+- `git commit --no-verify` and `-n` skip Git hooks for one local commit without changing the harness or publishing anything.
+- Attribution in readable local commit messages and Git notes is a writing issue that can be corrected before a push.
+- Stop reports failed checks, unavailable verification, missing evidence, unexpected protected changes and independent review findings without another turn because CI still gates the merge.
+
+PreToolUse names the rule and quotes its default policy. Claude Code and Codex receive
 `systemMessage` and `additionalContext` with no permission override. Antigravity receives
 `decision: "allow"` with a reason. PostToolUse retains single-file lint and snapshot feedback.
 
-All other PreToolUse rules keep their [matrix decisions](#complete-rule-matrix). In particular,
-D-class edits, shell writes to D/G files, baseline regeneration and changes to `core.hooksPath`
-can disable the checks themselves. They still deny, even alongside an advisory finding.
-Secrets, destructive operations, protected pushes, releases, sensitive API calls, Kubernetes
-writes, unresolved push targets and unreadable GraphQL queries retain their guardrails because CI
-cannot reliably undo their effects. Hook errors still fail closed before a tool runs. Native
-permissions, Codex rules, the OS sandbox and CI are independent of this setting.
+Stop spends no blocks. Claude Code and Codex receive `systemMessage`. Antigravity receives
+`{}` with the warning on stderr. A successful receipt reuse is silent. Missing evidence
+keeps the worktree marked `NOT VERIFIED` even when a check also reports findings.
 
-Stop never requests another turn in advisory mode. It reports failed checks, unavailable
-verification, missing evidence, unexpected protected changes and independent review findings
-without spending a block. Claude Code and Codex receive `systemMessage`. Antigravity receives
-`{}` with the warning on stderr. A successful receipt reuse is silent.
+#### Always keep the default decision
+
+Every other PreToolUse rule keeps its [matrix decision](#complete-rule-matrix), including
+agent-specific prompts and denials. In particular:
+
+- G-class edits, including `.claude/settings*.json` and `.harness/config.json`, can disable hooks or change policy for the next call.
+- D-class edits, protected shell writes and baseline changes can remove checks or hide findings.
+- Dependency changes and harness removal can replace the tools that run the checks.
+- `od-harness init` and `agents sync` can rewrite trusted settings or managed instructions.
+- Git configuration, repository redirects and other local hook bypasses can change which checks apply or skip them across multiple commits.
+- `git push --no-verify` skips the last local check before publishing to a remote.
+- Force pushes, pilot and protected branches, bulk pushes and unresolved targets can affect shared history.
+- PR merges, automatic merges and approvals change the state of a shared review.
+- GitHub API writes, bypass flags and PR attribution findings concern actions that can change remote state.
+- Workflow runs and reruns can start CI, releases or deployments.
+- Package publication, release tags and Kubernetes writes can affect live consumers.
+- Secret exposure and destructive operations can cause loss before CI starts.
+- Unreadable messages, opaque commands, interpreter pipelines and hook errors prevent reliable inspection.
+
+For example, a G-class edit or a force push still prompts on Claude Code and gives a
+notice on Codex and Antigravity. Merges and workflow runs still prompt on Claude Code,
+give a notice on Codex and deny on Antigravity. All three deny `git push --no-verify`.
+Native permissions, Codex rules, the OS sandbox and CI are independent of this setting.
 
 ### Stop command
 

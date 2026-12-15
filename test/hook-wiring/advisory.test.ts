@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { hasUnverifiedStop } from "../../src/hook/runtime/state.ts";
 import { ALL_AGENTS } from "../../src/hook/types.ts";
-import { bash, edit, hooks, invoke, stop, write } from "./runtime-fixture.ts";
+import { bash, edit, hooks, invoke, root, stop, tmp, write } from "./runtime-fixture.ts";
 
 describe.each(ALL_AGENTS)("%s advisory hooks", (agent) => {
   it("allows a workflow violation with a notice and still rejects protected writes", () => {
@@ -71,9 +72,17 @@ it.each([0, 1, 2])("includes missing evidence with Stop command exit %i", (exit)
   ];
   const missing =
     "NOT VERIFIED: Missing, stale or invalid runtime evidence: screenshot (ui).\nRun od-harness verify --quick --evidence from the worktree root and attach the resulting files.";
-  expect(invoke("cc", "stop", stop("cc"))).toEqual({
-    status: 0,
-    stderr: "",
-    output: { systemMessage: checks[exit] + missing },
-  });
+  try {
+    for (const key of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(key, tmp);
+    for (const active of [false, true]) {
+      expect(invoke("cc", "stop", stop("cc", active))).toEqual({
+        status: 0,
+        stderr: "",
+        output: { systemMessage: checks[exit] + missing },
+      });
+      expect(hasUnverifiedStop(root)).toBe(true);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

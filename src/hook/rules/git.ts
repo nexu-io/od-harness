@@ -399,7 +399,7 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
             "git-bypass-hooks",
             ctx,
             `Bypassing git hooks in 'git ${sub}' with '--no-verify' / '-n' is denied.`,
-            { advisory: true },
+            { advisory: sub === "commit" },
           ),
         );
       }
@@ -415,7 +415,6 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
             "git-bypass-hooks",
             ctx,
             `Bypassing git hooks in 'git ${sub}' with '--no-verify' is denied.`,
-            { advisory: true },
           ),
         );
       }

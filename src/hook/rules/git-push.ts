@@ -260,7 +260,6 @@ export function evaluateGitPush(
             "git-bypass-hooks",
             ctx,
             "Bypassing git push hooks with '--no-verify' is denied.",
-            { advisory: true },
           ),
         );
       } else if (option?.startsWith("--force")) {

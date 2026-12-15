@@ -431,7 +431,11 @@ export async function stop(
         return ALLOW;
       }
       // When the command also fails, advisory Stop still reports missing runtime evidence.
-      const reportFailure = (notice: string): HookOutcome => {
+      const reportFailure = (failure: NonNullable<RepositoryState["checked"]>): HookOutcome => {
+        const notice = failure.status === 2 ? `NOT VERIFIED: ${failure.notice}` : failure.notice;
+        if (failure.status === 2) setStopUnverified(repo.root, true);
+        else if (repo.config.mode === "advisory" && stillCurrent)
+          setStopUnverified(repo.root, !!evidence);
         if (repo.config.mode === "advisory" && evidence)
           return advisory(`${notice}\nNOT VERIFIED: ${evidence.notice}`);
         return advisory(notice);
@@ -448,7 +452,7 @@ export async function stop(
       if (!command && !checked) return verified();
       const prior = entry.checked;
       if (prior?.fingerprint === fingerprint && prior.status !== 2)
-        return prior.status === 0 ? verified() : reportFailure(prior.notice);
+        return prior.status === 0 ? verified() : reportFailure(prior);
       if (reused || checked) entry.stopChecks = (entry.stopChecks ?? 0) + 1;
       if (reused) {
         delete entry.checked;
@@ -457,7 +461,8 @@ export async function stop(
       if (!checked) return ALLOW;
       if (stillCurrent) {
         entry.checked = checked;
-        if (checked.status !== 2) setStopUnverified(repo.root, false);
+        if (checked.status !== 2 && repo.config.mode !== "advisory")
+          setStopUnverified(repo.root, false);
       }
       if (checked.status === 0) {
         if (!stillCurrent) return ALLOW;
@@ -466,11 +471,7 @@ export async function stop(
       if (takeStopBlock(progress, repo)) {
         return { decision: "block", reason: checked.notice };
       }
-      if (checked.status === 2) {
-        setStopUnverified(repo.root, true);
-        return reportFailure(`NOT VERIFIED: ${checked.notice}`);
-      }
-      return reportFailure(checked.notice);
+      return reportFailure(checked);
     });
     if (result === "reused-receipt") reusedReceipt = true;
     if (result === "verified" || result === "reused-receipt") {
