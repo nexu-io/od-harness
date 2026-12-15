@@ -25,7 +25,6 @@ const advisoryRules = new Set([
   "git-push-force",
   "gh-pr-merge",
   "gh-workflow-run",
-  "gh-api-write",
   "pkg-modify-deps",
   "harness-regen",
   "edit-gate-file",
@@ -42,7 +41,9 @@ describe.each(["default", "advisory"])("cross-agent pre-tool corpus (%s)", (mode
       if (mode === "advisory")
         fixture.write(".harness/config.json", JSON.stringify({ hooks: { mode } }));
       const softened =
-        mode === "advisory" && (item.id === "sh-commit-no-verify" || advisoryRules.has(item.rule));
+        mode === "advisory" &&
+        (["sh-commit-no-verify", "sh-gh-api-write", "sh-graphql-comment"].includes(item.id) ||
+          advisoryRules.has(item.rule));
       const seen = [];
       for (const agent of ALL_AGENTS) seen.push({ agent, ...(await fixture.observe(agent, item)) });
       for (const { agent, decision, audit } of seen) {

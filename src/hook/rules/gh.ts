@@ -201,6 +201,7 @@ function evaluateGhApi(
               "gh-api-write",
               ctx,
               "GraphQL mutation via `gh api graphql` modifies remote state.",
+              { advisory: true },
             ),
           );
         }
@@ -232,6 +233,7 @@ function evaluateGhApi(
       "gh-api-write",
       ctx,
       `Write operation via \`gh api\` (${method ?? "POST"} ${endpoint}) modifies remote GitHub state.`,
+      { advisory: endpointArg?.isStatic === true && endpoint.length > 0 },
     ),
   );
 }

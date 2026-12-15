@@ -68,7 +68,7 @@ project's mode for linked worktrees, including Stop.
 In advisory mode, PreToolUse turns the following workflow decisions into notices:
 
 - `--no-verify` and equivalent short flags, and message attribution findings.
-- Ordinary pilot pushes, unresolved bare pushes and force pushes to ordinary branches.
+- Ordinary pilot pushes and force pushes to ordinary branches.
 - PR merges and approvals, non-sensitive GitHub API writes and workflow triggers.
 - G-class edits through edit tools, dependency changes and harness regeneration.
 
@@ -80,7 +80,7 @@ All other PreToolUse rules keep their [matrix decisions](#complete-rule-matrix).
 D-class edits, shell writes to D/G files, baseline regeneration and changes to `core.hooksPath`
 can disable the checks themselves. They still deny, even alongside an advisory finding.
 Secrets, destructive operations, protected pushes, releases, sensitive API calls, Kubernetes
-writes and commands the analyzer cannot safely inspect retain their guardrails because CI
+writes, unresolved push targets and unreadable GraphQL queries retain their guardrails because CI
 cannot reliably undo their effects. Hook errors still fail closed before a tool runs. Native
 permissions, Codex rules, the OS sandbox and CI are independent of this setting.
 

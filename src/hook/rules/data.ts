@@ -197,7 +197,6 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
   },
   "git-push-bare": {
     id: "git-push-bare",
-    advisory: true,
     row: "7",
     category: "Bare git push with unresolved target",
     decisions: ASK_CC_NOTICE_OTHERS,
@@ -249,7 +248,6 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
   },
   "gh-api-write": {
     id: "gh-api-write",
-    advisory: true,
     row: "12",
     category: "Non-sensitive gh api write operation",
     decisions: ASK_CC_NOTICE_OTHERS,
