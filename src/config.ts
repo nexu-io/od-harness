@@ -21,6 +21,8 @@ export interface OxlintConfig extends Oxlintrc {
 /** Preset paths for `extends` in a repository-root .oxlintrc.json. */
 export const presets = {
   base: "./node_modules/@opendesignai/harness/presets/base.json",
+  "node-runtime": "./node_modules/@opendesignai/harness/presets/node-runtime.json",
+  "test-http": "./node_modules/@opendesignai/harness/presets/test-http.json",
   "platform-boundary": "./node_modules/@opendesignai/harness/presets/platform-boundary.json",
   product: "./node_modules/@opendesignai/harness/presets/product.json",
   "react-compiler": "./node_modules/@opendesignai/harness/presets/react-compiler.json",

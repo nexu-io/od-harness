@@ -5,6 +5,7 @@ import { agentDiagnostics, runAgentsDocs } from "./agents/docs.ts";
 import { runAgentsSize } from "./agents/size.ts";
 import { runAgentsSync } from "./agents/sync.ts";
 import { runBaselineMove } from "./baseline-move.ts";
+import { runBaselineRefresh } from "./baseline-refresh.ts";
 import { runClones } from "./clones.ts";
 import { runComments } from "./comments.ts";
 import { HarnessConfigError } from "./config.ts";
@@ -33,11 +34,11 @@ function help(): string {
 Commands:
   lint-scope                 Reject alternate lint configs, .eslintignore and ignored tracked files.
   size [--base <ref>]        File size budget: 800 lines for source, 1,500 for tests and CSS.
-                             Over-budget files may only shrink relative to the comparison commit.
+                             Over-budget files may only shrink relative to the merge base.
                              --merge-base <ref>     compare from the branch point (local default)
                              --update, --init       deprecated aliases for a read-only check
   ratchet --base <ref>       Fail if oxlint-suppressions.json grew
-                             relative to <ref>, lists files <ref> does not have (unless they
+                             since the merge base, lists files absent there (unless they
                              moved there), still lists deleted files, or appears outside the
                              adoption change.
                              --merge-base <ref>     instead of --base, for local runs: compare
@@ -57,9 +58,10 @@ Commands:
                              --check  report drift without writing files
   agents docs [--json]       Check references in agent instruction files.
   agents size [--json]       Check expanded agent instruction sizes and AGENTS.md chains.
-  verify [--quick | --ci]    Run the repository checks together. CI requires --base <ref>.
+  verify [--quick | --ci]    Run checks from the merge base. CI requires --base <ref>.
     --evidence               Capture runtime evidence for matching local changes.
                              --no-slot  bypass host verification slots
+  baseline refresh           Prune unused lint suppressions in a clean working tree.
   baseline move <from> <to>  After moving files (git mv, staged), move their lint suppression
                              entries to the new paths. Each new file must be a rename git
                              sees (git diff -M${MOVE_SIMILARITY}% -l0), as ratchet requires.
@@ -317,6 +319,10 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
   }
   if (command === "baseline") {
     const [sub, ...args] = rest;
+    if (sub === "refresh") {
+      if (args.length) throw new UsageError("baseline refresh takes no arguments");
+      return print("baseline refresh", runBaselineRefresh(cwd), "");
+    }
     if (sub !== "move") throw new UsageError(`unknown baseline command "${sub ?? ""}"`);
     const { values, positionals } = parseArgs({
       args,
@@ -373,7 +379,11 @@ export function main(
       return 2;
     }
     const name =
-      command === "baseline" ? "baseline move" : command === "hooks" ? "hooks report" : command;
+      command === "baseline"
+        ? `baseline ${rest[0] === "refresh" ? "refresh" : "move"}`
+        : command === "hooks"
+          ? "hooks report"
+          : command;
     if (error instanceof EnvironmentError) {
       const prefix = error instanceof HarnessConfigError ? "od-harness" : `od-harness ${name}`;
       console.error(`${prefix}: ${error.message}`);

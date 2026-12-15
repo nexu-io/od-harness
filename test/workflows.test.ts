@@ -363,6 +363,29 @@ export -f stub pnpm npx
     expect(advice.log.at(-1)).toContain("unused");
   });
 
+  it("recognizes Oxlint's fileless stale suppression finding in advisory mode", () => {
+    const cwd = mkdtempSync(path.join(dir, "stale-"));
+    expect(spawnSync("git", ["init", "-q"], { cwd }).status).toBe(0);
+    writeFileSync(path.join(cwd, ".oxlintrc.json"), '{"rules":{"no-debugger":"error"}}');
+    writeFileSync(path.join(cwd, "file.js"), "export const x = 1;\n");
+    writeFileSync(
+      path.join(cwd, "oxlint-suppressions.json"),
+      '{"file.js":{"no-debugger":{"count":1}}}',
+    );
+    const env = {
+      HARNESS_USE_VERIFY: "false",
+      REAL_OXLINT: path.join(root, "node_modules/.bin/oxlint"),
+    };
+    expect(runGates(env, cwd).status).toBe(1);
+    const advice = runGates({ ...env, HARNESS_ADVISORY: "true" }, cwd);
+    expect(advice.status, advice.output).toBe(0);
+    expect(advice.output).toContain(
+      "::warning title=oxlint::There are suppressions that do not occur anymore.",
+    );
+    expect(advice.summary).toContain("advisory) — Findings");
+    expect(advice.output).not.toContain("Unverified");
+  });
+
   it("distinguishes a broken config from actual Oxlint findings", () => {
     const cwd = mkdtempSync(path.join(dir, "oxlint-"));
     expect(spawnSync("git", ["init", "-q"], { cwd }).status).toBe(0);
@@ -376,6 +399,10 @@ export -f stub pnpm npx
     const broken = runGates(env, cwd);
     expect(broken.status).toBe(2);
     expect(broken.summary).toContain("advisory) — Unverified");
+    writeFileSync(config, JSON.stringify({ jsPlugins: ["./missing-plugin.mjs"] }));
+    const missingPlugin = runGates(env, cwd);
+    expect(missingPlugin.status).toBe(2);
+    expect(missingPlugin.summary).toContain("advisory) — Unverified");
     writeFileSync(config, JSON.stringify({ rules: { "no-debugger": "error" } }));
     const lint = runGates(env, cwd);
     expect(lint.status).toBe(0);

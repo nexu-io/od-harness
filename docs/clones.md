@@ -2,6 +2,8 @@
 
 No new duplicated code. `od-harness clones --base <ref>` runs [jscpd](https://github.com/kucherenko/jscpd) on the working tree and on the base commit (in CI: `"$HARNESS_BASE_REF"`, the PR base) and fails when this change adds a clone. Clones the base already has are tolerated; there is no baseline file to maintain.
 
+Only projects running `clones` need the optional peer `jscpd`. Install exactly 5.4.3 with `pnpm add -D -E jscpd@5.4.3` or `npm install -D -E jscpd@5.4.3` and commit the lockfile. The CLI loads it when this check runs. A missing or incompatible version exits 2, including in `verify`.
+
 ```text
 od-harness clones --base <ref>
 ```
@@ -10,7 +12,7 @@ Exit codes: 0 no new clone, 1 a new clone (or code hidden from jscpd, below), 2 
 
 ## What counts
 
-jscpd 5.4.3 (a dependency of od-harness, pinned) runs with these settings, the ones of the maintainability report openmotion and opengame ran before:
+jscpd 5.4.3 runs with these settings, the ones of the maintainability report openmotion and opengame ran before:
 
 | Setting | Value                                                                                                           |
 | ------- | --------------------------------------------------------------------------------------------------------------- |

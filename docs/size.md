@@ -17,12 +17,12 @@ Files are those git tracks plus untracked files that are not ignored. Only regul
 ```sh
 od-harness size                         # local branch point
 od-harness size --merge-base origin/main
-od-harness size --base "$HARNESS_BASE_REF"  # exact CI commit
+od-harness size --base "$HARNESS_BASE_REF"  # integration ref in CI
 ```
 
-A new or previously in-budget file must fit its ordinary budget. A file already over budget may stay the same size or shrink. For example, if the base has a 910-line source file, 910 passes and 911 fails. Once a reduction to 850 lands on the base branch, the next change has an 850-line ceiling. Move code into smaller modules to fix a failure.
+A new or previously in-budget file must fit its ordinary budget. A file already over budget may stay the same size or shrink. For example, if the base has a 910-line source file, 910 passes and 911 fails. Once the branch incorporates a reduction to 850 from the target, the ceiling is 850. Move code into smaller modules to fix a failure.
 
-With no flag, size uses the exact commit in `HARNESS_BASE_REF` when supplied by the workflow. Otherwise a local run uses the merge base with `OD_HARNESS_BASE`, `verify.base` in `.harness/config.json`, or `origin/main`, in that order. An explicit flag takes precedence. CI needs a comparison commit. A missing ref, insufficient shared history, or the workflow's literal `HEAD` placeholder for a missing event base exits 2. Fetch the integration branch and enough history (in Actions use `fetch-depth: 0`). For a manual or first-push run, select and fetch the intended comparison commit and pass its SHA.
+Size compares from the merge base of `HEAD` and `--base` or the workflow’s `HARNESS_BASE_REF`. It reports the comparison SHA as `base` in JSON. [Choosing a base in CI](verify.md#choosing-a-base-in-ci) Otherwise a local run uses the merge base with `OD_HARNESS_BASE`, `verify.base` in `.harness/config.json`, or `origin/main`, in that order. An explicit flag takes precedence. CI needs a comparison commit. A missing ref, insufficient shared history, or the workflow's literal `HEAD` placeholder for a missing event base exits 2. Fetch the integration branch and enough history (in Actions use `fetch-depth: 0`). For a manual or first-push run, select and fetch the intended comparison commit and pass its SHA.
 
 ## Moves and splits
 

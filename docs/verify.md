@@ -22,13 +22,40 @@ od-harness verify --ci --base "$HARNESS_BASE_REF"
 | OpenAPI compat      | When enabled                                                               | When enabled                                           | When enabled                             |
 | Tests               | Skipped                                                                    | Matching tests and changed tests for affected projects | All configured test projects             |
 
-Quick and default mode compare the working tree with the merge base of `HEAD` and the selected ref. This includes committed, staged, unstaged and unignored untracked changes. Local lint runs on files that still exist. A deleted source file can trigger typecheck, surviving related tests and extras for its path. Verify skips a local test project if its only candidates are deleted and no matching tests survive. Deletions still participate in the ratchet and can trigger a check for broken instruction references. Git compares changed lines as text, including files marked `binary` or `-diff`. When Oxlint reports a rule above its frozen count, verify identifies diagnostics on changed lines and groups the other occurrences.
+All modes compare the working tree with the merge base of `HEAD` and the selected ref. This includes committed, staged, unstaged and unignored untracked changes. Local lint runs on files that still exist. A deleted source file can trigger typecheck, surviving related tests and extras for its path. Verify skips a local test project if its only candidates are deleted and no matching tests survive. Deletions still participate in the ratchet and can trigger a check for broken instruction references. Git compares changed lines as text, including files marked `binary` or `-diff`. When Oxlint reports a rule above its frozen count, verify identifies diagnostics on changed lines and groups the other occurrences.
 
 In every mode verify passes the resolved comparison commit to size. Growth in a previously oversized file fails even if its legacy JSON entry was raised. A reduction passes immediately. CI size checks also require shared history with the supplied base. [Size budgets](size.md)
 
+In every mode, when Oxlint reports only “There are suppressions that do not occur anymore.”, lint passes with a note in `checks[].notes` and a GitHub notice when annotations are enabled. Run [`od-harness baseline refresh`](ratchet.md#refresh-the-lint-baseline) from a clean worktree. New violations, warnings and unused disable directives still fail lint. The separate ratchet check still checks growth and missing files.
+
 The `lint-scope` check guards alternate lint configs and ignored tracked files in every mode. To omit it for a run, pass `--skip lint-scope`.
 
-The local base ref comes from `--base <ref>`, then a nonblank `OD_HARNESS_BASE`, then `verify.base`, then `origin/main`. For example, the pilot branch can commit `"verify": {"base": "origin/pilot/mfe"}` in `.harness/config.json`. Verify resolves this base before running any checks, including ratchet. An unavailable ref or history without a merge base exits 2 with a fetch hint. For a remote-free task sandbox, set `OD_HARNESS_BASE` to the initial snapshot SHA before starting the agent. The fixed SHA also covers changes the agent later commits. CI requires `--base <ref>` and compares directly with that commit, which must be available in the checkout.
+The local base ref comes from `--base <ref>`, then a nonblank `OD_HARNESS_BASE`, then `verify.base`, then `origin/main`. For example, the pilot branch can commit `"verify": {"base": "origin/pilot/mfe"}` in `.harness/config.json`. Verify resolves this base before running any checks, including ratchet. An unavailable ref or history without a merge base exits 2 with a fetch hint. For a remote-free task sandbox, set `OD_HARNESS_BASE` to the initial snapshot SHA before starting the agent. The fixed SHA also covers changes the agent later commits. CI requires `--base <ref>`.
+
+## Choosing a base in CI
+
+Fetch full history with `fetch-depth: 0`. Verify, size and ratchet report the actual comparison SHA in text and in the JSON field `base`. Verify passes this SHA to its checks and exports it as `HARNESS_BASE_REF` for project commands. Lint scope always inspects the whole checkout.
+
+For a custom `pull_request` job using the default Actions checkout, compare the synthetic merge with its first parent, the target actually used for that merge. After installing dependencies, run the verification step shown here.
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0
+    persist-credentials: false
+# Install locked dependencies here.
+- name: Verify the PR merge
+  run: |
+    test "$(git rev-parse HEAD^2)" = "${{ github.event.pull_request.head.sha }}"
+    base=$(git merge-base HEAD HEAD^1)
+    pnpm exec od-harness verify --ci --base "$base"
+```
+
+GitHub can rebuild the merge on a newer target than `github.event.pull_request.base.sha`. When given that event SHA, the CLI uses the newer first parent only on a matching Actions PR merge ref, with `HEAD` equal to `GITHUB_SHA`, the PR head as second parent and the event base an ancestor of the first parent.
+
+For a job checking out the **topic branch itself**, fetch the current target and set `base=$(git merge-base HEAD "refs/remotes/origin/$GITHUB_BASE_REF")`. This also works after the topic merges the target. The first parent of a topic merge belongs to the topic and can hide committed changes if used as the base. An old SHA already in the topic’s history is its own merge base. Without matching event metadata the CLI keeps that SHA, so refresh the target ref before computing the base.
+
+Verify includes working-tree differences. If an unexpected path remains, compare `git diff --name-only "$base" HEAD` with `git status --short`. Checkout filters such as Git LFS can leave files modified before the job runs.
 
 ## Local verification receipts
 
@@ -112,7 +139,7 @@ Set repository-specific checks in the owner-reviewed `.harness/config.json`. A r
 }
 ```
 
-- `lint`, `size` and `ratchet` default to true. `clones`, `unused` and `openapiCompat` default to false, matching the default workflow inputs. Set the booleans to match the gates enabled in CI. [OpenAPI compatibility gate](openapi-compat.md)
+- `lint`, `size` and `ratchet` default to true. `clones`, `unused` and `openapiCompat` default to false, matching the default workflow inputs. Set the booleans to match the gates enabled in CI. Install the [optional gate tools](adopting.md#3a-configure-the-incremental-checks) before enabling `clones` or `unused`. [OpenAPI compatibility gate](openapi-compat.md)
 - `prepare` commands run in order before selected typechecks and tests. `when` accepts `typecheck`, `tests` and `typecheck|tests` (the default). CI runs all preparation commands.
 - `typecheck[].paths` and `tests[].paths` select affected projects locally and default to all paths. Patterns are repository-relative and accept `*`, `**` and `?`. CI selects all projects.
 - `tests[].roots` adds directories, searched recursively, to the source file's own directory. For each changed JavaScript or TypeScript source, verify takes the basename before the first dot and looks for `<stem>*.test.*`. For example `Dock.view.tsx` matches `DockTabs.test.tsx`. Changed tests must be in project paths or roots and match the glob when one is configured. Verify passes absolute paths to the runner so it can select files below a custom Vitest root. A project with a current test candidate and zero matched files fails, as does a runner that reports zero tests or files.

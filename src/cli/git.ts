@@ -1,4 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { childEnv } from "./child-env.ts";
 
 export class UsageError extends Error {
   override name = "UsageError";
@@ -55,6 +57,13 @@ export function requireWorkTree(cwd: string): void {
       `not inside a git work tree (${said}). Run od-harness from the root of a git checkout.`,
     );
   }
+}
+
+export function isCleanWorkTree(cwd: string): boolean {
+  return (
+    git(cwd, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]) ===
+    ""
+  );
 }
 
 export function repositoryRoot(cwd: string): string {
@@ -179,13 +188,54 @@ export function mergeBase(cwd: string, ref: string, read: typeof readGitRef = re
       `cannot resolve ${JSON.stringify(ref)}. Run \`${fetch}\` or select an available base commit from this branch's history.`,
     );
   }
-  const commit = read(cwd, ["merge-base", "HEAD", sha.trim()], 1)?.trim();
+  return sharedAncestor(cwd, sha.trim(), ref, read);
+}
+
+function sharedAncestor(cwd: string, sha: string, ref: string, read = readGitRef): string {
+  const commit = read(cwd, ["merge-base", "HEAD", sha], 1)?.trim();
   if (!commit) {
     throw new EnvironmentError(
       `no merge base with ${JSON.stringify(ref)}. In a shallow clone, run \`git fetch --unshallow\`. For unrelated histories, select the intended base from this branch's history.`,
     );
   }
   return commit;
+}
+
+/**
+ * A GitHub PR merge ref can be rebuilt on a newer target than the event base.
+ * Only advance that exact event SHA on the matching synthetic merge. A feature
+ * branch merging main has the opposite parent order and must keep its own edits.
+ */
+function eventTarget(cwd: string, sha: string): string {
+  const env = childEnv({});
+  if (
+    env.GITHUB_ACTIONS !== "true" ||
+    env.GITHUB_EVENT_NAME !== "pull_request" ||
+    !/^refs\/pull\/\d+\/merge$/.test(env.GITHUB_REF ?? "") ||
+    !env.GITHUB_EVENT_PATH
+  )
+    return sha;
+
+  const [head, target, topic, extra] = git(cwd, ["rev-list", "--parents", "-1", "HEAD"])
+    .trim()
+    .split(" ");
+  if (head !== env.GITHUB_SHA || !target || !topic || extra || sha === target) return sha;
+  let pr: { base?: { sha?: string }; head?: { sha?: string } } | undefined;
+  try {
+    pr = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")).pull_request;
+  } catch {
+    throw new EnvironmentError(
+      "Cannot read the GitHub pull request event to verify the comparison base.",
+    );
+  }
+  if (pr?.base?.sha !== sha || pr.head?.sha !== topic) return sha;
+  return readGitRef(cwd, ["merge-base", "--is-ancestor", sha, target], 1) === null ? sha : target;
+}
+
+/** The comparison point for verify --ci, size and ratchet with an explicit base. */
+export function comparisonBase(cwd: string, ref: string): string {
+  const sha = resolveRef(cwd, ref);
+  return sharedAncestor(cwd, eventTarget(cwd, sha), ref);
 }
 
 /** `<commit>:<path>` with the path read relative to the working directory, like the working tree. */

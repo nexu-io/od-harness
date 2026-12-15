@@ -5,6 +5,7 @@ import { docsUrl, message } from "../meta.ts";
 import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
 import { compileRegExp, isInTypePosition, isModuleSource } from "../utils/ast.ts";
+import { inDataField } from "../utils/data-field.ts";
 
 const RULE = "no-cjk-literal";
 const DEFAULT_PATTERN =
@@ -20,7 +21,10 @@ export const noCjkLiteral: RuleModule = {
     schema: [
       {
         type: "object",
-        properties: { pattern: { type: "string" } },
+        properties: {
+          ignoreFields: { type: "array", items: { type: "string" } },
+          pattern: { type: "string" },
+        },
         additionalProperties: false,
       },
     ],
@@ -36,11 +40,12 @@ export const noCjkLiteral: RuleModule = {
   },
   create(context: RuleContext): RuleListener {
     const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
+    const fields = new Set(options.ignoreFields);
     const re = compileRegExp(options.pattern ?? DEFAULT_PATTERN, "u", "pattern");
 
     function check(node: Node, text: string): void {
       const match = re.exec(text);
-      if (!match) return;
+      if (!match || inDataField(node, fields)) return;
       const start = Math.max(0, match.index - 8);
       const sample = JSON.stringify(text.slice(start, match.index + 12).trim());
       context.report({ node, messageId: "cjk", data: { sample } });

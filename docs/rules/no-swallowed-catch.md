@@ -49,14 +49,45 @@ try {
 
 ## Exemptions
 
-`// fail-open: <reason>` (the reason is required). Cleanup calls listed in `cleanupCallees` are allowed without a comment. Inline disable comments are rejected.
+Start a line or block comment with lowercase `fail-open:` followed by a reason containing at least one non-whitespace character. Leading whitespace is fine. A bare `fail-open:`, a general explanation or a marker in the middle of the comment still reports. Place the comment inside the handler, or end it on the line of the `catch` keyword (the `catch` or `then` property for promises) or the immediately preceding line.
+
+```ts
+try {
+  maximize();
+} catch {
+  // fail-open: the window manager may not support maximizing
+}
+poll().catch(() => {
+  /* fail-open: the next scheduled poll will retry */
+});
+```
+
+Cleanup calls listed in `cleanupCallees` are allowed without a comment. Inline disable comments are rejected.
 
 ## Options
+
+`allowPromisifiedProbes` defaults to `false`. The `node-runtime` preset enables it in launcher paths. It extends the two-statement probe above to an awaited `promisify(fn)(...)` call with a single identifier as the factory argument and a named `promisify` import from `node:util` or `util`.
+
+```ts
+import { promisify } from "node:util";
+
+async function signed() {
+  try {
+    await promisify(execFile)("codesign", args);
+    return true;
+  } catch {
+    return false;
+  }
+}
+```
+
+The caller can treat a failed check as a negative result. A lone `return false` gives no such assurance. Unrelated chains, extra steps in the probe, empty catches and `.catch(() => false)` still report under this option.
 
 ```json
 [
   "error",
   {
+    "allowPromisifiedProbes": false,
     "cleanupCallees": [
       "abort",
       "cancel",

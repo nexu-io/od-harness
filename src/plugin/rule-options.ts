@@ -5,6 +5,7 @@ export interface RuleOptions {
     client?: string;
   };
   "no-cjk-literal": {
+    ignoreFields?: string[];
     pattern?: string;
   };
   "no-commented-out-code": never;
@@ -17,10 +18,12 @@ export interface RuleOptions {
     trackAliases?: boolean;
   };
   "no-locale-branch": {
+    ignoreFields?: string[];
     trackAliases?: boolean;
     aliasPattern?: string;
   };
   "no-process-env": {
+    allowLauncherEnv?: boolean;
     registry?: string;
   };
   "no-product-literal": {
@@ -43,6 +46,7 @@ export interface RuleOptions {
     aliases?: Record<string, string>;
   };
   "no-swallowed-catch": {
+    allowPromisifiedProbes?: boolean;
     cleanupCallees?: string[];
   };
   "no-window-bus": {

@@ -15,6 +15,7 @@ import {
   staticString,
   unwrap,
 } from "../utils/ast.ts";
+import { inDataField } from "../utils/data-field.ts";
 
 const RULE = "no-locale-branch";
 const DEFAULT_ALIAS_PATTERN = "^is(Zh|Chinese|Cn|CN|En|English)$";
@@ -64,6 +65,7 @@ export const noLocaleBranch: RuleModule = {
       {
         type: "object",
         properties: {
+          ignoreFields: { type: "array", items: { type: "string" } },
           trackAliases: { type: "boolean" },
           aliasPattern: { type: "string" },
         },
@@ -81,6 +83,8 @@ export const noLocaleBranch: RuleModule = {
   },
   create(context: RuleContext): RuleListener {
     const options = (context.options[0] ?? {}) as RuleOptions[typeof RULE];
+    const fields = new Set(options.ignoreFields);
+    const isCopy = (value: Node) => isStringish(value) && !inDataField(value, fields);
     const trackAliases = options.trackAliases !== false;
     const aliasRe = compileRegExp(
       options.aliasPattern ?? DEFAULT_ALIAS_PATTERN,
@@ -254,7 +258,7 @@ export const noLocaleBranch: RuleModule = {
         for (const [node, branches] of candidates) {
           const test = (node as { test: Node }).test;
           if (!isLocaleTest(test)) continue;
-          if (!branches.some((b) => someNode(b, visitorKeys, isStringish))) continue;
+          if (!branches.some((b) => someNode(b, visitorKeys, isCopy))) continue;
           context.report({ node: test, messageId: "localeBranch" });
         }
       },

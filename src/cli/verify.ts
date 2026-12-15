@@ -20,7 +20,13 @@ import {
   type VerifyReport,
 } from "./diagnostic.ts";
 import { type Format, printReport } from "./gate-output.ts";
-import { EnvironmentError, changedFiles, listFiles, repositoryPrefix, resolveRef } from "./git.ts";
+import {
+  EnvironmentError,
+  changedFiles,
+  listFiles,
+  repositoryPrefix,
+  comparisonBase,
+} from "./git.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
 import { reportDiagnostic } from "./report.ts";
 import { resolveSizeRef } from "./size.ts";
@@ -158,7 +164,13 @@ async function harnessGate(
   gate: string,
   ref: string,
 ): Promise<Result> {
-  const output = await runProcess(process.execPath, [cli, gate, "--base", ref, "--format", "json"]);
+  // Verify already chose the comparison SHA. A child must not reinterpret it
+  // as an event base if an unrelated ref happened to fork at that SHA.
+  const output = await runProcess(
+    process.execPath,
+    [cli, gate, "--base", ref, "--format", "json"],
+    gate === "size" || gate === "ratchet" ? { GITHUB_EVENT_PATH: "" } : undefined,
+  );
   try {
     const report = JSON.parse(output.stdout) as DiagnosticReport;
     if (
@@ -295,15 +307,13 @@ function checkRegistry(
   }
   for (const gate of ["size", "ratchet", "clones", "unused"] as const) {
     if (config[gate] && (!quick || (gate !== "clones" && gate !== "unused"))) {
-      const ref = gate === "ratchet" && options.mode === "ci" ? options.base : base;
-      tasks.push({ id: gate, run: () => harnessGate(runProcess, cli, gate, ref) });
+      tasks.push({ id: gate, run: () => harnessGate(runProcess, cli, gate, base) });
     }
   }
   if (config.openapiCompat) {
-    const ref = options.mode === "ci" ? options.base : base;
     tasks.push({
       id: "openapi-compat",
-      run: () => harnessGate(runProcess, cli, "openapi-compat", ref),
+      run: () => harnessGate(runProcess, cli, "openapi-compat", base),
     });
   }
 
@@ -410,7 +420,7 @@ export async function runVerify(options: Options): Promise<number> {
     );
   }
   const config = readVerifyConfig(cwd);
-  const resolveCiBase = config.size ? resolveSizeRef : resolveRef;
+  const resolveCiBase = config.size ? resolveSizeRef : comparisonBase;
   const base =
     options.mode === "ci"
       ? resolveCiBase(cwd, options.base)
@@ -490,6 +500,7 @@ async function verifyChecks(
     };
     printReport(report);
   } else {
+    if (format !== "json") console.log(`od-harness verify: comparison base: ${base}`);
     printVerify(checks, exitCode, durationMs, format, annotate);
   }
   if (format === "text" && childEnv({}).OD_HARNESS_HISTORY === "1") {

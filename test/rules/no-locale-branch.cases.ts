@@ -2,8 +2,12 @@ import { invalid, type RuleCases } from "./case-helpers.ts";
 
 const M = "localeBranch";
 
+const keywords = { options: [{ ignoreFields: ["keywords"] }] };
+
 export const cases: RuleCases = {
   valid: [
+    { code: "const data = { keywords: isZh ? '本地' : 'local' };", ...keywords },
+    { code: "if (isZh) add({keywords: ['本地']});", ...keywords },
     "const e = isZh ? title : undefined;",
     "const f = /^zh/.test(locale) ? 'a' : 'b';",
     "const g = title ? 'non-locale' : 'branch';",
@@ -43,6 +47,14 @@ export const cases: RuleCases = {
     "const a = locale.length === 0 ? 'en' : locale;",
   ],
   invalid: [
+    invalid("const data = { keywords: isZh ? '本地' : 'local' };", [["isZh", M]]),
+    invalid(
+      "const data = { keywords: isZh ? '本地' : 'local', title: isZh ? '设置' : 'Settings' };",
+      [["isZh", M, {}, 2]],
+      keywords,
+    ),
+    invalid("if (isZh) add({keywords: '本地', title: '设置'});", [["isZh", M]], keywords),
+    invalid("const data = { keywords: () => isZh ? '标题' : 'Title' };", [["isZh", M]], keywords),
     invalid('const a = locale === "zh" ? "你好" : "Hello";', [["locale ===", M]]),
     invalid('const a = isZh ? "你好" : "Hello";', [["isZh", M]]),
     invalid("const a = locale == 'zh-CN' ? 'a' : 'b';", [["locale ==", M]]),
