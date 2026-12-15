@@ -299,6 +299,13 @@ function checkRegistry(
       tasks.push({ id: gate, run: () => harnessGate(runProcess, cli, gate, ref) });
     }
   }
+  if (config.openapiCompat) {
+    const ref = options.mode === "ci" ? options.base : base;
+    tasks.push({
+      id: "openapi-compat",
+      run: () => harnessGate(runProcess, cli, "openapi-compat", ref),
+    });
+  }
 
   const typecheck = config.typecheck
     .filter((project) => ci || touches(project.paths))

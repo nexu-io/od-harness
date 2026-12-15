@@ -39,6 +39,7 @@ export interface VerifyConfig {
   ratchet: boolean;
   clones: boolean;
   unused: boolean;
+  openapiCompat: boolean;
   prepare: { run: string; when: "typecheck" | "tests" | "typecheck|tests" }[];
   typecheck: Project[];
   tests: TestProject[];
@@ -112,6 +113,7 @@ export function readVerifyConfig(cwd: string): VerifyConfig {
     ratchet: enabled(config.ratchet, "ratchet", true),
     clones: enabled(config.clones, "clones", false),
     unused: enabled(config.unused, "unused", false),
+    openapiCompat: enabled(config.openapiCompat, "openapiCompat", false),
     prepare: entries(config.prepare, "prepare", (item, key) => {
       const when = item.when ?? "typecheck|tests";
       if (when !== "typecheck" && when !== "tests" && when !== "typecheck|tests") {

@@ -20,6 +20,7 @@ import { runPerf } from "./perf.ts";
 import { runHooksReport } from "./hooks-report.ts";
 import { runInit } from "./init.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
+import { runOpenApiCompat } from "./openapi-compat.ts";
 import { runRatchet } from "./ratchet.ts";
 import { runSize } from "./size.ts";
 import { runUnused } from "./unused.ts";
@@ -48,6 +49,10 @@ Commands:
   unused --base <ref>        Fail on unused files, exports and dependencies (knip) that <ref>
                              does not have.
   comments --base <ref>      Report excess added comment lines as a notice.
+  openapi-compat --base <ref> Check OpenAPI 3.x specs against <ref> for N <-> N-1 compatibility.
+                             --merge-base <ref>     instead of --base, compare with merge-base
+                             --spec <path>          repeatable OpenAPI JSON/YAML path override
+                             --mode enforce|shadow  override enforcement mode (default from config)
   agents sync [--check]      Update the managed AGENTS.md block and CLAUDE.md stubs.
                              --check  report drift without writing files
   agents docs [--json]       Check references in agent instruction files.
@@ -71,7 +76,7 @@ Commands:
 
 Options:
   --format text|json|github   Diagnostic output for lint-scope, size, ratchet, clones, unused, comments,
-                             agents docs, agents size and verify (default: text).
+                             openapi-compat, agents docs, agents size and verify (default: text).
   --json                     Print the legacy findings array for agents docs or agents size.
                              Use either --json or --format.
   --version                  Print the version of od-harness.
@@ -96,6 +101,7 @@ const REPOSITORY_COMMANDS = [
   "ratchet",
   "clones",
   "unused",
+  "openapi-compat",
   "baseline",
   "agents",
   "init",
@@ -277,6 +283,36 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
     const format = outputFormat(values.format);
     const options = { cwd, base: values.base ?? "" };
     const result = command === "clones" ? runClones(options) : runUnused(options);
+    return printGate(command, result, result.summary, format, cwd);
+  }
+  if (command === "openapi-compat") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        base: { type: "string" },
+        "merge-base": { type: "string" },
+        spec: { type: "string", multiple: true },
+        mode: { type: "string" },
+        format: formatOption,
+      },
+      strict: true,
+    });
+    if (values.mode !== undefined && values.mode !== "enforce" && values.mode !== "shadow") {
+      throw new UsageError(
+        `unknown mode ${JSON.stringify(values.mode)} (expected enforce or shadow)`,
+      );
+    }
+    const format = outputFormat(values.format);
+    const options: Parameters<typeof runOpenApiCompat>[0] = { cwd };
+    if (values.base !== undefined) options.base = nonEmpty("--base", values.base);
+    if (values["merge-base"] !== undefined) {
+      options.mergeBase = nonEmpty("--merge-base", values["merge-base"]);
+    }
+    if (values.spec !== undefined) {
+      options.specs = values.spec.map((item) => nonEmpty("--spec", item));
+    }
+    if (values.mode !== undefined) options.mode = values.mode;
+    const result = runOpenApiCompat(options);
     return printGate(command, result, result.summary, format, cwd);
   }
   if (command === "baseline") {
