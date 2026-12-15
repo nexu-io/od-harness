@@ -145,10 +145,18 @@ it("runs the reusable gate with the generated inputs and warns on new debt", () 
   const step = gates.jobs["harness-gates"].steps.find(({ name }) => name === "Run gates");
   if (!step?.run) throw new Error("Missing Run gates script");
   const summary = path.join(repo.dir, ".git/summary");
+  const { PATH, HOME, TMPDIR } = childEnv({});
   const result = spawnSync("bash", ["-eo", "pipefail", "-c", step.run], {
     cwd: repo.dir,
     encoding: "utf8",
-    env: childEnv({
+    // The outer CI job sets HARNESS_COMMANDS for this repository. Use only the
+    // generated caller's inputs and the environment needed to launch pnpm.
+    env: {
+      PATH,
+      HOME,
+      TMPDIR,
+      OD_HARNESS_NO_SLOT: "1",
+      HARNESS_COMMANDS: "",
       GITHUB_ACTIONS: "true",
       GITHUB_STEP_SUMMARY: summary,
       MANAGER: "pnpm",
@@ -161,7 +169,7 @@ it("runs the reusable gate with the generated inputs and warns on new debt", () 
       HARNESS_RATCHET: "true",
       HARNESS_CLONES: "false",
       HARNESS_UNUSED: "false",
-    }),
+    },
   });
   expect(result.status, result.stdout + result.stderr).toBe(0);
   expect(result.stdout).toContain("::warning file=new.ts,line=1");
