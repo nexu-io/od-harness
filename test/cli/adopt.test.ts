@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, expect, it } from "vitest";
@@ -34,6 +34,10 @@ it("creates only the advisory caller, configs and real lint debt, then keeps the
   expect(result.stdout).toContain("Review unused and blanket disable comments");
   expect(result.stdout).toContain("Review directory exemptions");
   expect(result.stdout).toContain("Skip init --check");
+  expect(result.stdout).toContain(
+    "Install jscpd@5.4.3 before enabling verify.clones and knip@6.50.0 before enabling verify.unused.",
+  );
+  expect(result.stdout).not.toContain("od/no-shell-imports-product");
   expect(files()).toEqual([workflow, config, lint, baseline]);
   expect(JSON.parse(read(lint))).toEqual({
     $schema: "./node_modules/oxlint/configuration_schema.json",
@@ -60,7 +64,7 @@ it("creates only the advisory caller, configs and real lint debt, then keeps the
     jobs: {
       "harness-advice": {
         uses: expect.stringMatching(
-          /^nexu-io\/od-harness\/\.github\/workflows\/gates\.yml@79d20e295f4e9a01872560cb72340c6de513ef2b$/,
+          /^nexu-io\/od-harness\/\.github\/workflows\/gates\.yml@[a-f0-9]{40}$/,
         ),
         with: { "use-verify": true, advisory: true },
       },
@@ -101,6 +105,9 @@ it("shows comments Oxlint cannot baseline without editing source", () => {
   const result = run(["adopt", "--preset", "platform-boundary"]);
   expect(result.status).toBe(0);
   expect(result.stdout + result.stderr).toContain("Unused eslint-disable directive");
+  expect(result.stdout).toContain(
+    "Configure shell and product paths for od/no-shell-imports-product in .oxlintrc.json.",
+  );
   expect(read("app.ts")).toBe(source);
   expect(JSON.parse(read(baseline))).toEqual({});
 });
@@ -126,22 +133,85 @@ it.each([config, lint, workflow])(
   },
 );
 
-it("runs the reusable gate with the generated inputs and warns on new debt", () => {
+it("leaves no partial config without lintable files and accepts a different preset on retry", () => {
+  repo.remove("app.ts");
+  const failed = run(["adopt", "--preset", "product"]);
+  expect(failed.status).toBe(2);
+  expect(failed.stderr).toContain("Oxlint could not generate oxlint-suppressions.json");
+  expect(repo.git("ls-files", "--others", "--exclude-standard")).toBe("");
+  repo.write("app.ts", "export const x = process.env.X;\n");
+  const retry = run(["adopt"]);
+  expect(retry.status, retry.stderr).toBe(0);
+  expect(retry.stdout).toContain("Wrote oxlint-suppressions.json (1 violation)\n");
+});
+
+it("rolls back the new lint config and reports partial Oxlint output on nonzero exit", () => {
+  repo.write("node_modules/oxlint/package.json", '{"name":"oxlint"}');
+  repo.write(
+    "node_modules/oxlint/bin/oxlint",
+    `
+    require("node:fs").writeFileSync("oxlint-suppressions.json", "{}");
+    process.exit(1);
+  `,
+  );
+  const result = run(["adopt"]);
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain(
+    "Review the incomplete oxlint-suppressions.json before retrying.",
+  );
+  expect(files()).toEqual([baseline]);
+});
+
+it("keeps a pre-existing config on Oxlint failure", () => {
+  expect(run(["adopt"]).status).toBe(0);
+  const original = read(lint);
+  repo.remove(baseline);
+  repo.remove("app.ts");
+  expect(run(["adopt"]).status).toBe(2);
+  expect(read(lint)).toBe(original);
+});
+
+it("requires the harness installation even with an existing baseline", () => {
+  repo.remove("node_modules/@opendesignai/harness");
+  repo.write(baseline, "{}");
+  const result = run(["adopt"]);
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain(
+    "Install @opendesignai/harness and oxlint in the repository root",
+  );
+  expect(files()).toEqual([baseline]);
+});
+
+it.each(["new debt", "stale suppression"])("runs the pinned advisory gates for %s", (scenario) => {
   const root = path.resolve(import.meta.dirname, "../..");
   repo.write("package.json", '{"private":true}\n');
   mkdirSync(path.join(repo.dir, "node_modules/.bin"));
   symlinkSync(path.join(root, "dist/cli.mjs"), path.join(repo.dir, "node_modules/.bin/od-harness"));
+  symlinkSync(
+    path.join(root, "node_modules/oxlint/bin/oxlint"),
+    path.join(repo.dir, "node_modules/.bin/oxlint"),
+  );
   expect(run(["adopt"]).status).toBe(0);
   const base = repo.commit();
-  repo.write("new.ts", "export const z = process.env.Z;\n");
+  const stale = scenario === "stale suppression";
+  if (stale) repo.write("app.ts", "export const x = 1;\n");
+  else repo.write("new.ts", "export const z = process.env.Z;\n");
   repo.commit();
   const caller = parse(read(workflow)) as {
-    jobs: { "harness-advice": { with: Record<string, boolean> } };
+    jobs: { "harness-advice": { uses: string; with: Record<string, boolean> } };
   };
-  const inputs = caller.jobs["harness-advice"].with;
-  const gates = parse(readFileSync(path.join(root, ".github/workflows/gates.yml"), "utf8")) as {
+  const { uses, with: inputs } = caller.jobs["harness-advice"];
+  const sha = uses.split("@")[1];
+  expect(sha).toMatch(/^[0-9a-f]{40}$/);
+  const pinned = execFileSync("git", ["show", `${sha}:.github/workflows/gates.yml`], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  const gates = parse(pinned) as {
+    on: { workflow_call: { inputs: { advisory: { type: string } } } };
     jobs: { "harness-gates": { steps: { name: string; run?: string }[] } };
   };
+  expect(gates.on.workflow_call.inputs.advisory.type).toBe("boolean");
   const step = gates.jobs["harness-gates"].steps.find(({ name }) => name === "Run gates");
   if (!step?.run) throw new Error("Missing Run gates script");
   const summary = path.join(repo.dir, ".git/summary");
@@ -162,7 +232,8 @@ it("runs the reusable gate with the generated inputs and warns on new debt", () 
       MANAGER: "pnpm",
       HARNESS_BASE_REF: base,
       HARNESS_ADVISORY: String(inputs.advisory),
-      HARNESS_USE_VERIFY: String(inputs["use-verify"]),
+      // The individual lint gate handles fileless stale suppressions itself.
+      HARNESS_USE_VERIFY: String(!stale && inputs["use-verify"]),
       HARNESS_LINT_SCOPE: "true",
       HARNESS_LINT: "true",
       HARNESS_SIZE: "true",
@@ -172,8 +243,14 @@ it("runs the reusable gate with the generated inputs and warns on new debt", () 
     },
   });
   expect(result.status, result.stdout + result.stderr).toBe(0);
-  expect(result.stdout).toContain("::warning file=new.ts,line=1");
-  expect(result.stdout).toContain("od/no-process-env");
+  if (stale) {
+    expect(result.stdout).toContain(
+      "::warning title=oxlint::There are suppressions that do not occur anymore.",
+    );
+  } else {
+    expect(result.stdout).toContain("::warning file=new.ts,line=1");
+    expect(result.stdout).toContain("od/no-process-env");
+  }
   expect(result.stdout).not.toContain("::error");
   expect(readFileSync(summary, "utf8")).toContain("### harness-gates (advisory) — Findings");
 });
