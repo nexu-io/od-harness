@@ -1,6 +1,7 @@
 // od-harness CLI. Exit codes: 0 pass, 1 a check failed, 2 usage or environment error.
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { runAdopt } from "./adopt.ts";
 import { agentDiagnostics, runAgentsDocs } from "./agents/docs.ts";
 import { runAgentsSize } from "./agents/size.ts";
 import { runAgentsSync } from "./agents/sync.ts";
@@ -68,6 +69,8 @@ Commands:
                              --suppressions <path>  default: oxlint-suppressions.json
                              --base <ref>           check the move against <ref>; default HEAD
                                                     (a pre-check: ratchet decides)
+  adopt [--preset <name>]    Generate advisory CI, configs and a lint baseline without agent hooks.
+                             Extends base first. Repeat --preset to add presets in order.
   init [--check]             Generate repository agent configuration or check it without writing.
   doctor                     Check the installed harness version and Codex hook trust, and
                              list each guardrail as configured, active and exercised.
@@ -106,6 +109,7 @@ const REPOSITORY_COMMANDS = [
   "openapi-compat",
   "baseline",
   "agents",
+  "adopt",
   "init",
   "doctor",
 ] as const;
@@ -199,6 +203,14 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
     const { values } = parseArgs({ args, options: { check: { type: "boolean" } }, strict: true });
     const result = runAgentsSync({ cwd, check: values.check ?? false });
     return print("agents sync", result, `${result.bytes} B managed block`);
+  }
+  if (command === "adopt") {
+    const { values } = parseArgs({
+      args: rest,
+      options: { preset: { type: "string", multiple: true } },
+      strict: true,
+    });
+    return print(command, runAdopt(cwd, values.preset ?? []), "");
   }
   if (command === "init") {
     const { values } = parseArgs({

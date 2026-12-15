@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { EnvironmentError } from "./git.ts";
 
-const versions = { jscpd: "5.4.3", knip: "6.50.0" };
+export const versions = { jscpd: "5.4.3", knip: "6.50.0" };
 const requirePeer = createRequire(import.meta.url);
 
 function unavailable(tool: keyof typeof versions, reason: string, alias = false): EnvironmentError {

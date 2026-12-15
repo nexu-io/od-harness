@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { UsageError } from "./git.ts";
 
@@ -37,4 +37,20 @@ export function parseProjectJson(content: string, file: string): Record<string, 
   const object = record(value);
   if (!object) throw new UsageError(`${file} must contain a JSON object`);
   return object;
+}
+
+export function ensureProjectPath(root: string, file: string): number | undefined {
+  const parts = file.split("/");
+  let resolved = root;
+  for (const [index, part] of parts.entries()) {
+    resolved = path.join(resolved, part);
+    const stat = lstatSync(resolved, { throwIfNoEntry: false });
+    if (!stat) return undefined;
+    const leaf = index === parts.length - 1;
+    if (leaf ? !stat.isFile() : !stat.isDirectory()) {
+      throw new UsageError(`${file} must be a regular file inside the working tree`);
+    }
+    if (leaf) return stat.mode & 0o777;
+  }
+  return undefined;
 }
