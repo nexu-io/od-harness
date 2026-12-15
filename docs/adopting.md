@@ -286,7 +286,7 @@ Set `clones: true` and `unused: true` in the change that adopts or upgrades to a
 
 - The workflow picks pnpm (`pnpm-lock.yaml`) or `npm ci` (`package-lock.json`), sets up Node from `.node-version` and checks out the full history so `size` and `ratchet` can read the base commit.
 - `Check harness source` validates exact registry pins and lockfile integrity before the frozen install. With pnpm, it checks project registry settings and rejects harness patches. After the install, `Check harness bin` verifies the real path of the CLI.
-- Workflow revisions with lint-scope run `od-harness lint-scope` before `oxlint --deny-warnings --format github`. Both produce file annotations on GitHub pull requests. The workflow then runs `od-harness size` with the exported event commit and runs `ratchet`, `clones` and `unused` with `--base "$HARNESS_BASE_REF"`. It runs enabled gates through `pnpm exec` or `npx --no-install`, then runs each line of `commands`. Every command runs even after a failure, and the job fails if any failed.
+- Workflow revisions with lint-scope run `od-harness lint-scope` before `oxlint --deny-warnings --format github`. Both produce file annotations on GitHub pull requests. The workflow then runs `od-harness size` with the exported event commit and runs `ratchet`, `clones` and `unused` with `--base "$HARNESS_BASE_REF"`. It runs enabled gates through `pnpm exec` or `npx --no-install`, then runs each line of `commands`. Every command runs even after a failure. By default the job fails if any command failed.
 - `HARNESS_BASE_REF` is the PR base, the merge-queue base, or the previous commit on push. On manual dispatch or a first push the legacy workflow exports the placeholder `HEAD`. For a separate dispatch-only workflow, an owner can set `size: false` and include `pnpm exec od-harness size --base <integration-ref>` in `commands`, with the intended fetched ref in place of the placeholder. Keep the ordinary size gate enabled for PRs.
 - `use-verify` defaults to `false`. With a workflow ref that supports it and harness `0.3.0-alpha.0` or newer, set it to `true` to run `od-harness verify --ci --base "$HARNESS_BASE_REF"`, followed by `commands`. Verify runs lint-scope by default and ignores the individual gate inputs. The workflow warns when those inputs differ from their defaults. [Verify configuration](verify.md#repository-configuration)
 - `lint`, `size` and `ratchet` default to `true`. `clones` and `unused` default to `false` in `v1`. In revisions with lint-scope, `lint-scope` defaults to `true` and can be disabled independently with `lint-scope: false` when `use-verify` is off. Turning a gate on or off goes through owner review.
@@ -294,6 +294,28 @@ Set `clones: true` and `unused: true` in the change that adopts or upgrades to a
 - Use `commands` for checks that the enabled gates do not already run.
 - Make the check `harness-gates / harness-gates` required in the branch ruleset.
 - Reference the workflow by the git tag `v1` (`gates.yml@v1`), as above. To adopt lint-scope, upgrade to a package version and workflow ref that both include it. The workflow versioning policy keeps new default-on gates out of `v1`.
+
+### Advisory adoption
+
+For a CI-only trial, keep the dependency and configuration from the steps above. Skip hook installation and leave `harness-gates / harness-gates` **optional** in branch rules. In the workflow above, replace the job with the following and substitute the full reviewed commit SHA that introduces or includes `advisory`. The existing `v1` tag does not include this input.
+
+```yaml
+jobs:
+  harness-gates:
+    uses: nexu-io/od-harness/.github/workflows/gates.yml@<full-commit-sha>
+    with:
+      advisory: true
+      use-verify: true # omit for individual gates
+```
+
+Open a pull request with a known violation. Look for a warning on the affected line and **Findings** in the job summary. A completed run succeeds with **Clean** or **Findings**. An **Unverified** run fails the job so that incomplete checks stay visible in the PR list. Keeping the check optional allows merges during the trial.
+
+- Exit 0 means clean, 1 means findings and 2 means unavailable. Other nonzero exits also count as **Unverified**. The workflow applies this convention to extra `commands` too. Use a wrapper if a tool has different exit codes.
+- The individual Oxlint gate treats exit 1 as findings only when it receives file diagnostics. Without them, it reports exit 2 so a missing executable or broken lint configuration fails the job.
+- A failed prerequisite, such as an install or a harness integrity check, stops setup. The error annotation and **Unverified** summary name the failed step.
+- After setup, a failed command leaves later commands enabled. An unavailable result takes priority over findings and produces an error annotation. A cancelled or timed-out job may never reach the summary.
+
+When the team is ready to enforce the checks, remove `advisory: true` or set it to `false`. Confirm a violation fails the job, fix it and make `harness-gates / harness-gates` required. Local agent hooks are independent of this switch.
 
 ## Day to day
 
