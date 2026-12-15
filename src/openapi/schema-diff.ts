@@ -8,7 +8,10 @@ import {
   isScalarSubsumed,
   normalizeSchema,
   resolveNode,
+  sameSchemaGraph,
   stableSerialize,
+  tighterNumericBound,
+  normalizeUnionBranches,
 } from "./schema.ts";
 
 type FindingDirection = "backward" | "forward" | "open-enum";
@@ -38,7 +41,7 @@ export function sameUnresolvedNode(
   return (
     baseRef !== undefined &&
     baseRef === headRef &&
-    stableSerialize(baseRaw) === stableSerialize(headRaw)
+    sameSchemaGraph(baseDoc, headDoc, baseRaw, headRaw)
   );
 }
 
@@ -66,6 +69,18 @@ function expandScalarBranches(branches: NormalizedSchema[]): NormalizedSchema[] 
   );
 }
 
+function mayOverlap(branches: NormalizedSchema[]): boolean {
+  return branches.some((branch, index) =>
+    branches.slice(0, index).some((other) => {
+      if (!branch.types || !other.types) return true;
+      return (
+        branch.types.some((t) => isCompatibleType(t, other.types!)) ||
+        other.types.some((t) => isCompatibleType(t, branch.types!))
+      );
+    }),
+  );
+}
+
 function compareUnions(
   baseDoc: OpenApiDocument,
   headDoc: OpenApiDocument,
@@ -80,19 +95,24 @@ function compareUnions(
 ): boolean {
   if (!base.unionBranches && !head.unionBranches) return false;
   const { mode, location, searchKey, findings } = context;
-  const rawBaseBranches = base.unionBranches
-    ? base.unionBranches.map((branch) => normalizeSchema(baseDoc, branch, base.seenRefs))
-    : [base];
-  const rawHeadBranches = head.unionBranches
-    ? head.unionBranches.map((branch) => normalizeSchema(headDoc, branch, head.seenRefs))
-    : [head];
+  // A union and its siblings are conjunctive. Compare the siblings separately
+  // when both sides have a union, even if every branch is unchanged.
+  const both = Boolean(base.unionBranches && head.unionBranches);
+  if (
+    both &&
+    base.unionKind === head.unionKind &&
+    sameSchemaGraph(baseDoc, headDoc, base.unionBranches, head.unionBranches)
+  )
+    return false;
+  const rawBaseBranches = normalizeUnionBranches(baseDoc, base, !both);
+  const rawHeadBranches = normalizeUnionBranches(headDoc, head, !both);
   const allScalar =
     rawBaseBranches.every(isScalarComparable) && rawHeadBranches.every(isScalarComparable);
-
-  if (!allScalar) {
-    const rawBase = base.unionBranches?.map(stableSerialize).toSorted();
-    const rawHead = head.unionBranches?.map(stableSerialize).toSorted();
-    if (rawBase && rawHead && stableSerialize(rawBase) === stableSerialize(rawHead)) return true;
+  if (
+    !allScalar ||
+    (base.unionKind === "oneOf" && mayOverlap(rawBaseBranches)) ||
+    (head.unionKind === "oneOf" && mayOverlap(rawHeadBranches))
+  ) {
     findings.push({
       direction: "backward",
       rule: "unsupported-schema-comparison",
@@ -138,7 +158,7 @@ function compareUnions(
       }
     }
   }
-  return true;
+  return !both;
 }
 
 function compareTypes(
@@ -252,39 +272,9 @@ function compareRequestBounds(
         : `lowered maxLength from ${base.maxLength} to ${head.maxLength}`,
     );
   }
-  if (head.minimum !== undefined && head.minimum > (base.minimum ?? -Infinity)) {
-    push(
-      base.minimum === undefined
-        ? `added minimum ${head.minimum}`
-        : `raised minimum from ${base.minimum} to ${head.minimum}`,
-    );
-  }
-  if (head.maximum !== undefined && head.maximum < (base.maximum ?? Infinity)) {
-    push(
-      base.maximum === undefined
-        ? `added maximum ${head.maximum}`
-        : `lowered maximum from ${base.maximum} to ${head.maximum}`,
-    );
-  }
-  if (
-    head.exclusiveMinimum !== undefined &&
-    head.exclusiveMinimum > (base.exclusiveMinimum ?? -Infinity)
-  ) {
-    push(
-      base.exclusiveMinimum === undefined
-        ? `added exclusiveMinimum ${head.exclusiveMinimum}`
-        : `raised exclusiveMinimum from ${base.exclusiveMinimum} to ${head.exclusiveMinimum}`,
-    );
-  }
-  if (
-    head.exclusiveMaximum !== undefined &&
-    head.exclusiveMaximum < (base.exclusiveMaximum ?? Infinity)
-  ) {
-    push(
-      base.exclusiveMaximum === undefined
-        ? `added exclusiveMaximum ${head.exclusiveMaximum}`
-        : `lowered exclusiveMaximum from ${base.exclusiveMaximum} to ${head.exclusiveMaximum}`,
-    );
+  for (const key of ["minimum", "maximum"] as const) {
+    const detail = tighterNumericBound(base, head, key);
+    if (detail) push(detail);
   }
   if (head.minItems !== undefined && head.minItems > (base.minItems ?? 0)) {
     push(
@@ -309,6 +299,18 @@ function compareRequestBounds(
   }
 }
 
+interface SchemaPair {
+  base: unknown;
+  head: unknown;
+  mode: "request" | "response";
+}
+
+function schemaIdentity(doc: OpenApiDocument, raw: unknown): unknown {
+  const node = resolveNode(doc, raw);
+  // A reference with siblings has its own constraints in addition to the target.
+  return node.status === "resolved" && !node.siblings ? node.value : raw;
+}
+
 export function diffSchemas(
   baseDoc: OpenApiDocument,
   headDoc: OpenApiDocument,
@@ -319,24 +321,41 @@ export function diffSchemas(
     location: string;
     searchKey: string;
     findings: OpenApiFinding[];
-    depth: number;
-    baseSeen: ReadonlySet<string>;
-    headSeen: ReadonlySet<string>;
+    ancestors?: readonly SchemaPair[];
   },
 ): void {
-  if (context.depth > 12) return;
-  const { mode, location, searchKey, findings } = context;
-
-  if (sameUnresolvedNode(baseDoc, headDoc, baseRaw, headRaw)) return;
-
-  const base = normalizeSchema(baseDoc, baseRaw, context.baseSeen);
-  const head = normalizeSchema(headDoc, headRaw, context.headSeen);
+  const { mode, location, searchKey, findings, ancestors = [] } = context;
+  const pair = {
+    base: schemaIdentity(baseDoc, baseRaw),
+    head: schemaIdentity(headDoc, headRaw),
+    mode,
+  };
+  if (ancestors.some((p) => p.mode === mode && p.base === pair.base && p.head === pair.head))
+    return;
+  if (ancestors.length > 12) {
+    if (!sameSchemaGraph(baseDoc, headDoc, baseRaw, headRaw)) {
+      findings.push({
+        direction: "backward",
+        rule: "unsupported-schema-comparison",
+        location,
+        searchKey,
+        message: `Changed schema at ${location} exceeds the comparison depth limit.`,
+        fix: "Verify compatibility manually or simplify the nested schema.",
+      });
+    }
+    return;
+  }
+  const next = [...ancestors, pair];
+  // Within a schema, normalizeSchema tracks composition cycles independently.
+  // Across properties, only a repeated pair can end the comparison.
+  const base = normalizeSchema(baseDoc, baseRaw);
+  const head = normalizeSchema(headDoc, headRaw);
 
   const unresolved = [...new Set([...base.unresolvedRefs, ...head.unresolvedRefs])].toSorted();
   if (unresolved.length > 0) {
     if (
       stableSerialize(base.unresolvedRefs) === stableSerialize(head.unresolvedRefs) &&
-      stableSerialize(baseRaw) === stableSerialize(headRaw)
+      sameSchemaGraph(baseDoc, headDoc, baseRaw, headRaw)
     ) {
       return;
     }
@@ -347,7 +366,7 @@ export function diffSchemas(
   const unsupported = [
     ...new Set([...base.unsupportedKeywords, ...head.unsupportedKeywords]),
   ].toSorted();
-  if (unsupported.length > 0 && stableSerialize(baseRaw) !== stableSerialize(headRaw)) {
+  if (unsupported.length > 0 && !sameSchemaGraph(baseDoc, headDoc, baseRaw, headRaw)) {
     findings.push({
       direction: "backward",
       rule: "unsupported-schema-comparison",
@@ -362,6 +381,14 @@ export function diffSchemas(
   if (compareUnions(baseDoc, headDoc, base, head, { mode, location, searchKey, findings })) return;
 
   compareTypes(base, head, mode, location, searchKey, findings);
+  // A disjoint type change already explains why no properties can be compared.
+  if (
+    base.types &&
+    head.types &&
+    !base.types.some((t) => isCompatibleType(t, head.types!)) &&
+    !head.types.some((t) => isCompatibleType(t, base.types!))
+  )
+    return;
 
   if (base.enumValues && head.enumValues) {
     const baseSet = new Set(base.enumValues);
@@ -419,6 +446,8 @@ export function diffSchemas(
     const headProp = head.properties.get(name);
     const propLocation = `${location}.${name}`;
     if (!baseProp && headProp) {
+      const ref = unresolvedRefOf(headDoc, headProp);
+      if (ref) reportUnresolved(findings, propLocation, name, ref);
       if (mode === "request" && head.required.has(name)) {
         findings.push({
           direction: "backward",
@@ -470,9 +499,7 @@ export function diffSchemas(
       location: propLocation,
       searchKey: name,
       findings,
-      depth: context.depth + 1,
-      baseSeen: base.seenRefs,
-      headSeen: head.seenRefs,
+      ancestors: next,
     });
   }
 
@@ -482,9 +509,7 @@ export function diffSchemas(
       location: `${location}[]`,
       searchKey,
       findings,
-      depth: context.depth + 1,
-      baseSeen: base.seenRefs,
-      headSeen: head.seenRefs,
+      ancestors: next,
     });
   }
 }

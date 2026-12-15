@@ -25,7 +25,19 @@ interface MediaEntry {
 
 const HTTP_METHODS = ["get", "post", "put", "patch", "delete", "head", "options", "trace"] as const;
 
-const SUCCESS_STATUS = /^2(?:\d\d|XX)$/i;
+// Compare each explicitly named success code against its effective schema,
+// then compare the fallback once for all remaining success codes.
+function successStatuses(base: Record<string, unknown>, head: Record<string, unknown>): string[] {
+  const statuses = new Set(
+    [...Object.keys(base), ...Object.keys(head)].filter((key) => /^2\d\d$/.test(key)),
+  );
+  if (statuses.size < 100) statuses.add("2XX");
+  return [...statuses].toSorted();
+}
+
+function successResponse(responses: Record<string, unknown>, status: string): unknown {
+  return responses[status] ?? responses["2XX"] ?? responses["2xx"];
+}
 
 function collectParameters(
   doc: OpenApiDocument,
@@ -45,7 +57,8 @@ function collectParameters(
       if (node.status !== "resolved") continue;
       const param = node.value;
       if (typeof param.name !== "string" || typeof param.in !== "string") continue;
-      const key = `${param.in}:${param.name}`;
+      const name = param.in === "header" ? param.name.toLowerCase() : param.name;
+      const key = `${param.in}:${name}`;
       params.set(key, {
         name: param.name,
         location: param.in,
@@ -89,8 +102,9 @@ export function scanOpenEnumFields(
   if (openEnumFields.length === 0) return [];
   const findings: OpenApiFinding[] = [];
   for (const routePath of Object.keys(doc.paths).toSorted()) {
-    const pathItem = doc.paths[routePath];
-    if (!isRecord(pathItem)) continue;
+    const pathNode = resolveNode(doc, doc.paths[routePath]);
+    if (pathNode.status !== "resolved") continue;
+    const pathItem = pathNode.value;
     for (const method of HTTP_METHODS) {
       const op = pathItem[method];
       if (!isRecord(op)) continue;
@@ -186,9 +200,6 @@ function diffMediaMaps(
           location,
           searchKey: routePath,
           findings,
-          depth: 0,
-          baseSeen: new Set(),
-          headSeen: new Set(),
         });
       }
       continue;
@@ -199,9 +210,6 @@ function diffMediaMaps(
         location,
         searchKey: routePath,
         findings,
-        depth: 0,
-        baseSeen: new Set(),
-        headSeen: new Set(),
       });
     }
   }
@@ -290,17 +298,17 @@ export function diffOpenApi(
 
       const baseParamInfo = collectParameters(baseDoc, basePath, baseOp);
       const headParamInfo = collectParameters(headDoc, headPath, headOp);
-      const baseUnresolvedParams = new Set(
-        baseParamInfo.unresolved.map((u) => stableSerialize(u.raw)),
+      const baseUnresolved = new Map(
+        baseParamInfo.unresolved.map((item) => [stableSerialize(item.raw), item.ref]),
       );
-      const headUnresolvedParams = new Set(
-        headParamInfo.unresolved.map((u) => stableSerialize(u.raw)),
+      const headUnresolved = new Map(
+        headParamInfo.unresolved.map((item) => [stableSerialize(item.raw), item.ref]),
       );
-      for (const item of [...baseParamInfo.unresolved, ...headParamInfo.unresolved]) {
-        const key = stableSerialize(item.raw);
-        if (!baseUnresolvedParams.has(key) || !headUnresolvedParams.has(key)) {
-          reportUnresolved(findings, `${opLabel} parameters`, routePath, item.ref);
-        }
+      for (const key of new Set([...baseUnresolved.keys(), ...headUnresolved.keys()])) {
+        const before = baseUnresolved.get(key);
+        const after = headUnresolved.get(key);
+        if (before !== after)
+          reportUnresolved(findings, `${opLabel} parameters`, routePath, after ?? before!);
       }
       const baseParams = baseParamInfo.params;
       const headParams = headParamInfo.params;
@@ -346,9 +354,6 @@ export function diffOpenApi(
             location: `${opLabel} param(${key})`,
             searchKey: after.name,
             findings,
-            depth: 0,
-            baseSeen: new Set(),
-            headSeen: new Set(),
           });
         }
       }
@@ -413,11 +418,16 @@ export function diffOpenApi(
 
       const baseResponses = isRecord(baseOp.responses) ? baseOp.responses : {};
       const headResponses = isRecord(headOp.responses) ? headOp.responses : {};
-      for (const status of Object.keys(baseResponses).toSorted()) {
-        if (!SUCCESS_STATUS.test(status)) continue;
-        const baseResRaw = baseResponses[status];
-        const headResRaw = headResponses[status];
+      for (const status of successStatuses(baseResponses, headResponses)) {
+        const baseResRaw = successResponse(baseResponses, status);
+        const headResRaw = successResponse(headResponses, status);
         const resLabel = `${opLabel} response(${status})`;
+        if (baseResRaw === undefined) {
+          const node = resolveNode(headDoc, headResRaw);
+          if (node.status === "unresolved")
+            reportUnresolved(findings, resLabel, routePath, node.ref);
+          continue;
+        }
         if (headResRaw === undefined) {
           findings.push({
             direction: "backward",

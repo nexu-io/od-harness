@@ -24,6 +24,10 @@ od-harness openapi-compat --base origin/main --mode shadow --format json
   - adding a new 2xx response enum value (verify existing clients tolerate unknown enum values).
 - **Open-enum fields (optional rule)** — when `openEnumFields` is configured, flags closed `enum` constraints on matching non-core request parameters or body fields so auxiliary metadata cannot break primary workflows on drift or rollback.
 
+For a success response, an explicit status such as `200` takes precedence over `2XX`. The gate compares the effective responses on both sides, including a new explicit status that overrides a previous fallback.
+
+Schema comparisons follow local references only. Constraints beside a schema `$ref` apply in OpenAPI 3.1 and are ignored in 3.0. The gate checks constraints outside `oneOf` and `anyOf` as well as their branches. Changes to overlapping `oneOf` branches, complex unions, or schemas beyond the 12-level comparison limit can produce `unsupported-schema-comparison` for manual review.
+
 ## Configuration
 
 Add an `openapiCompat` section to `.harness/config.json`:

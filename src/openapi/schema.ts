@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { EnvironmentError } from "../cli/git.ts";
 
@@ -81,7 +82,7 @@ export function parseOpenApiDocument(source: string, label: string): OpenApiDocu
   };
 }
 
-function resolveLocalPointer(root: Record<string, unknown>, ref: string): unknown {
+function resolveLocalPointer(root: OpenApiDocument, ref: string): unknown {
   if (!ref.startsWith("#/")) return undefined;
   let current: unknown = root;
   for (const segment of ref.slice(2).split("/")) {
@@ -92,7 +93,41 @@ function resolveLocalPointer(root: Record<string, unknown>, ref: string): unknow
   return current;
 }
 
-function extractSiblings(raw: Record<string, unknown>): Record<string, unknown> | undefined {
+/** Equal pointers only prove equality if all reachable local targets are also equal. */
+export function sameSchemaGraph(
+  baseDoc: OpenApiDocument,
+  headDoc: OpenApiDocument,
+  before: unknown,
+  after: unknown,
+): boolean {
+  if (!isDeepStrictEqual(before, after)) return false;
+  const pending = [before];
+  const seen = new Set<object>();
+  const pointers = new Set<string>();
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!isRecord(node) && !Array.isArray(node)) continue;
+    if (seen.has(node)) continue;
+    seen.add(node);
+    if (isRecord(node) && typeof node.$ref === "string" && node.$ref.startsWith("#/")) {
+      if (!pointers.has(node.$ref)) {
+        pointers.add(node.$ref);
+        const base = resolveLocalPointer(baseDoc, node.$ref);
+        const head = resolveLocalPointer(headDoc, node.$ref);
+        if (!isDeepStrictEqual(base, head)) return false;
+        pending.push(base);
+      }
+    }
+    for (const child of Object.values(node)) pending.push(child);
+  }
+  return true;
+}
+
+function extractSiblings(
+  doc: OpenApiDocument,
+  raw: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  if (doc.openapi.startsWith("3.0.")) return undefined;
   const entries = Object.entries(raw).filter(([key]) => key !== "$ref");
   if (entries.length === 0) return undefined;
   return Object.fromEntries(entries);
@@ -111,13 +146,13 @@ export function resolveNode(
   if (seenRefs.has(ref)) {
     return { status: "cycle", ref, seenRefs: new Set(seenRefs) };
   }
-  const target = resolveLocalPointer(doc as unknown as Record<string, unknown>, ref);
+  const target = resolveLocalPointer(doc, ref);
   if (!isRecord(target)) {
     return { status: "unresolved", ref, raw: input };
   }
   const nextSeen = new Set(seenRefs);
   nextSeen.add(ref);
-  const siblings = extractSiblings(input);
+  const siblings = extractSiblings(doc, input);
   const resolved = resolveNode(doc, target, nextSeen);
   if (resolved.status === "resolved") {
     if (!siblings) return resolved;
@@ -370,12 +405,26 @@ export function normalizeSchema(
   if (resolved.status === "unresolved") {
     const out = emptySchema(new Set(seenRefs));
     out.unresolvedRefs = [resolved.ref];
-    const siblings = extractSiblings(resolved.raw);
+    const siblings = extractSiblings(doc, resolved.raw);
     return siblings ? mergeNormalized(out, extractDirectSchema(doc, siblings, out.seenRefs)) : out;
   }
   const base = extractDirectSchema(doc, resolved.value, resolved.seenRefs);
   if (!resolved.siblings) return base;
   return mergeNormalized(base, extractDirectSchema(doc, resolved.siblings, base.seenRefs));
+}
+
+/** Include sibling constraints when a union replaces a plain schema or vice versa. */
+export function normalizeUnionBranches(
+  doc: OpenApiDocument,
+  schema: NormalizedSchema,
+  includeParent: boolean,
+): NormalizedSchema[] {
+  if (!schema.unionBranches) return [schema];
+  const parent = { ...schema, unionKind: undefined, unionBranches: undefined };
+  return schema.unionBranches.map((raw) => {
+    const branch = normalizeSchema(doc, raw, schema.seenRefs);
+    return includeParent ? mergeNormalized(parent, branch) : branch;
+  });
 }
 
 export function isCompatibleType(baseType: string, headTypes: readonly string[]): boolean {
@@ -385,6 +434,10 @@ export function isCompatibleType(baseType: string, headTypes: readonly string[])
 
 export function isScalarComparable(schema: NormalizedSchema): boolean {
   return (
+    !schema.types?.includes("object") &&
+    !schema.types?.includes("array") &&
+    schema.required.size === 0 &&
+    schema.additionalProperties === undefined &&
     schema.properties.size === 0 &&
     schema.items === undefined &&
     schema.unionBranches === undefined &&
@@ -409,20 +462,49 @@ export function isScalarSubsumed(narrower: NormalizedSchema, wider: NormalizedSc
   if (wider.maxLength !== undefined && (narrower.maxLength ?? Infinity) > wider.maxLength) {
     return false;
   }
-  if (wider.minimum !== undefined && (narrower.minimum ?? -Infinity) < wider.minimum) return false;
-  if (wider.maximum !== undefined && (narrower.maximum ?? Infinity) > wider.maximum) return false;
   if (
-    wider.exclusiveMinimum !== undefined &&
-    (narrower.exclusiveMinimum ?? -Infinity) < wider.exclusiveMinimum
-  ) {
+    tighterNumericBound(narrower, wider, "minimum") ||
+    tighterNumericBound(narrower, wider, "maximum")
+  )
     return false;
-  }
-  if (
-    wider.exclusiveMaximum !== undefined &&
-    (narrower.exclusiveMaximum ?? Infinity) > wider.exclusiveMaximum
-  ) {
-    return false;
-  }
   if (wider.patterns.some((p) => !narrower.patterns.includes(p))) return false;
   return true;
+}
+
+type Bound = "minimum" | "maximum";
+
+function effectiveBound(
+  schema: NormalizedSchema,
+  key: Bound,
+): { value: number; exclusive: boolean } {
+  const lower = key === "minimum";
+  const inclusive = schema[key] ?? (lower ? -Infinity : Infinity);
+  const exclusive = lower ? schema.exclusiveMinimum : schema.exclusiveMaximum;
+  if (exclusive !== undefined && (lower ? exclusive >= inclusive : exclusive <= inclusive)) {
+    return { value: exclusive, exclusive: true };
+  }
+  return { value: inclusive, exclusive: false };
+}
+
+/** Compare the effective endpoint, including when the spelling switches between open and closed. */
+export function tighterNumericBound(
+  base: NormalizedSchema,
+  head: NormalizedSchema,
+  key: Bound,
+): string | undefined {
+  const before = effectiveBound(base, key);
+  const after = effectiveBound(head, key);
+  const tighter =
+    before.value === after.value
+      ? !before.exclusive && after.exclusive
+      : key === "minimum"
+        ? after.value > before.value
+        : after.value < before.value;
+  if (!tighter) return undefined;
+  const name = after.exclusive
+    ? key === "minimum"
+      ? "exclusiveMinimum"
+      : "exclusiveMaximum"
+    : key;
+  return `tightened ${name} to ${after.value}`;
 }
