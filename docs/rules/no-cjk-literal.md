@@ -36,3 +36,27 @@ Tests and fixtures are excluded by the base preset: `**/*.test.*`, `**/*.spec.*`
 ```
 
 `pattern` is a regular expression evaluated with the `u` flag.
+
+### Chinese-first products
+
+Use path overrides for dedicated data files. In mixed UI files, set `ignoreFields` on each copy rule to exclude data such as search terms while continuing to check labels and JSX.
+
+```json
+{
+  "overrides": [
+    {
+      "files": ["shared/material-presets.ts"],
+      "rules": { "od/no-cjk-literal": "off", "od/no-locale-branch": "off" }
+    },
+    {
+      "files": ["web/src/components/settings/SettingsCenter.tsx"],
+      "rules": {
+        "od/no-cjk-literal": ["error", { "ignoreFields": ["keywords"] }],
+        "od/no-locale-branch": ["error", { "ignoreFields": ["keywords"] }]
+      }
+    }
+  ]
+}
+```
+
+`ignoreFields` defaults to an empty list. Names match exact, case-sensitive object literal keys known at lint time. Values can be strings, templates, arrays or ternary arms, including `as` and `satisfies` wrappers. The exemption stops at nested object fields, calls, callbacks and JSX. For example, `{ keywords: isZh ? "本地" : "local", label: "设置" }` still reports the label. The option does not exempt the key itself.

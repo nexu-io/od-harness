@@ -4,7 +4,15 @@ import type { TSESTree } from "@typescript-eslint/types";
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
 import type { RuleOptions } from "../rule-options.ts";
 import type { Node, RuleContext, RuleListener, RuleModule, Variable } from "../types.ts";
-import { findVariable, isGlobalObject, propertyName, staticString, unwrap } from "../utils/ast.ts";
+import {
+  calleeName,
+  definitionOf,
+  findVariable,
+  isGlobalObject,
+  propertyName,
+  staticString,
+  unwrap,
+} from "../utils/ast.ts";
 
 const RULE = "no-process-env";
 const PROCESS_MODULES: ReadonlySet<string> = new Set(["process", "node:process"]);
@@ -39,6 +47,123 @@ function keyName(property: TSESTree.Property): string | null {
   return staticString(property.key);
 }
 
+/** Parameter defaults may inject the whole environment or the executable search path. */
+function isLauncherDefault(env: TSESTree.MemberExpression): boolean {
+  let value: Node = env;
+  const parent = env.parent;
+  if (
+    parent?.type === "LogicalExpression" &&
+    parent.operator === "??" &&
+    parent.right === env &&
+    propertyName(parent.left) === "env"
+  ) {
+    const declaration = parent.parent;
+    return (
+      declaration?.type === "VariableDeclarator" &&
+      declaration.id.type === "Identifier" &&
+      declaration.parent?.kind === "const" &&
+      declaration.id.name === "env"
+    );
+  }
+  if (parent?.type === "MemberExpression" && propertyName(parent) === "PATH") {
+    value = parent;
+    const fallback = parent.parent;
+    if (
+      fallback?.type === "LogicalExpression" &&
+      fallback.left === parent &&
+      (fallback.operator === "||" || fallback.operator === "??") &&
+      staticString(fallback.right) === ""
+    ) {
+      value = fallback;
+    }
+  }
+  const assignment = value.parent;
+  if (
+    assignment?.type !== "AssignmentPattern" ||
+    assignment.right !== value ||
+    assignment.left.type !== "Identifier"
+  )
+    return false;
+  const property = assignment.parent;
+  const parameter =
+    property?.type === "Property" && property.parent?.type === "ObjectPattern"
+      ? property.parent
+      : assignment;
+  const fn =
+    parameter.parent?.type === "AssignmentPattern" ? parameter.parent.parent : parameter.parent;
+  return (
+    fn?.type === "FunctionDeclaration" ||
+    fn?.type === "FunctionExpression" ||
+    fn?.type === "ArrowFunctionExpression"
+  );
+}
+
+const CHILD_CALLS = new Set([
+  "spawn",
+  "spawnSync",
+  "fork",
+  "exec",
+  "execSync",
+  "execFile",
+  "execFileSync",
+]);
+
+/** Track the env option, including a const object assembled before the child call. */
+function collectChildEnv(
+  context: RuleContext,
+  call: TSESTree.CallExpression,
+  allowed: Set<Node>,
+): void {
+  if (!CHILD_CALLS.has(calleeName(call.callee) ?? "")) return;
+  for (const argument of call.arguments.slice(1, 3)) {
+    if (argument.type !== "ObjectExpression") continue;
+    for (const property of argument.properties) {
+      if (property.type !== "Property" || keyName(property) !== "env") continue;
+      const value = property.value;
+      if (value.type !== "Identifier") {
+        allowed.add(value);
+        continue;
+      }
+      const declaration = definitionOf(context, value)?.node;
+      if (
+        declaration?.type === "VariableDeclarator" &&
+        declaration.id.type === "Identifier" &&
+        declaration.parent?.kind === "const" &&
+        declaration.init?.type === "ObjectExpression"
+      )
+        allowed.add(declaration.init);
+    }
+  }
+}
+
+function isChildEnv(env: TSESTree.MemberExpression, allowed: Set<Node>, reads: Set<Node>): boolean {
+  if (allowed.has(env)) return true;
+  const parent = env.parent;
+  if (parent?.type === "SpreadElement") return allowed.has(parent.parent);
+  if (parent?.type !== "MemberExpression" || propertyName(parent) !== "PATH") return false;
+  // PATH may be checked for an empty string and passed to a path builder.
+  let value: Node = parent;
+  while (
+    value.parent?.type === "ConditionalExpression" ||
+    value.parent?.type === "BinaryExpression" ||
+    value.parent?.type === "CallExpression" ||
+    value.parent?.type === "LogicalExpression" ||
+    value.parent?.type === "TemplateLiteral" ||
+    value.parent?.type === "ArrayExpression"
+  ) {
+    value = value.parent;
+  }
+  const property = value.parent;
+  return (
+    property?.type === "Property" &&
+    property.value === value &&
+    keyName(property) === "PATH" &&
+    allowed.has(property.parent) &&
+    property.parent.type === "ObjectExpression" &&
+    property.parent.properties.some((p) => p.type === "SpreadElement" && reads.has(p.argument))
+  );
+}
+
 export const noProcessEnv: RuleModule = {
   meta: {
     type: "problem",
@@ -49,7 +174,7 @@ export const noProcessEnv: RuleModule = {
     schema: [
       {
         type: "object",
-        properties: { registry: { type: "string" } },
+        properties: { allowLauncherEnv: { type: "boolean" }, registry: { type: "string" } },
         additionalProperties: false,
       },
     ],
@@ -111,9 +236,12 @@ export const noProcessEnv: RuleModule = {
       }
     }
 
-    return {
+    const reads = new Set<TSESTree.MemberExpression>();
+    const listeners: RuleListener = {
       MemberExpression(node: TSESTree.MemberExpression) {
-        if (propertyName(node) === "env" && isProcess(node.object)) report(node);
+        if (propertyName(node) !== "env" || !isProcess(node.object)) return;
+        if (!options.allowLauncherEnv) report(node);
+        else if (!isLauncherDefault(node)) reads.add(node);
       },
       VariableDeclarator(node: TSESTree.VariableDeclarator) {
         checkDestructuring(node.id, node.init);
@@ -124,5 +252,17 @@ export const noProcessEnv: RuleModule = {
       ImportDeclaration: checkSpecifiers,
       ExportNamedDeclaration: checkSpecifiers,
     };
+    if (options.allowLauncherEnv) {
+      // A const env object can precede the child call that uses it.
+      const allowed = new Set<Node>();
+      listeners.CallExpression = (node: TSESTree.CallExpression) =>
+        collectChildEnv(context, node, allowed);
+      listeners["Program:exit"] = () => {
+        for (const node of reads) {
+          if (!isChildEnv(node, allowed, reads)) report(node);
+        }
+      };
+    }
+    return listeners;
   },
 };

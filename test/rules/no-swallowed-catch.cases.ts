@@ -6,8 +6,15 @@ const constant = { what: "this catch block, which only returns a constant," };
 const handler = { what: "this .catch() handler" };
 const then = { what: "this .then() rejection handler" };
 
+const probe =
+  "import { promisify } from 'node:util'; async function signed() { try { await promisify(execFile)('codesign', args); return true; } catch { return false; } }";
+const probes = { options: [{ allowPromisifiedProbes: true }] };
+
 export const cases: RuleCases = {
   valid: [
+    { code: probe, ...probes },
+    "try { maximize(); } catch { /* fail-open: the window manager may not support maximize */ }",
+    "try { poll(); } catch {\n // fail-open: the next poll retries\n}",
     "try { a(); } catch (e) { log(e); }",
     "try { a(); } catch {\n  // fail-open: the cache is optional\n}",
     "try { fs.unlinkSync(p); } catch {}",
@@ -45,6 +52,18 @@ export const cases: RuleCases = {
     "p.catch(() => /x/);",
   ],
   invalid: [
+    invalid(probe, [["catch", M, constant]]),
+    invalid(probe.replace("node:util", "./helpers"), [["catch", M, constant]], probes),
+    invalid(probe.replace("await ", ""), [["catch", M, constant]], probes),
+    invalid(
+      probe.replace("return true;", "save(); return true;"),
+      [["catch", M, constant]],
+      probes,
+    ),
+    invalid(probe.replace("return false;", "return true;"), [["catch", M, constant]], probes),
+    invalid("try { poll(); } catch { /* fail-open:  */ }", [["catch", M, block]], probes),
+    invalid("try { poll(); } catch { /* retry on next poll */ }", [["catch", M, block]], probes),
+    invalid("save().catch(() => false);", [["() =>", M, handler]], probes),
     invalid("try { a(); } catch (e) {}", [["catch", M, block]]),
     invalid("try { a(); } catch {\n  /* ignore */\n}", [["catch", M, block]]),
     invalid("try { a(); b(); } catch {}", [["catch", M, block]]),

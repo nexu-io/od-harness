@@ -16,6 +16,8 @@ Call the endpoint through the typed API client. If the endpoint is missing there
 
 ## Exemptions
 
+Extend `presets/test-http.json` after `base` for tests that exercise the HTTP protocol directly. It turns off only `od/no-raw-fetch` and `od/no-api-path-literal` in `**/test/**`, `**/tests/**`, `**/__tests__/**`, `**/*.test.*` and `**/*.spec.*`. Use a local override for individual smoke scripts outside those paths.
+
 The API client layer itself (and server code that talks to upstream services, if the repository decides so) is exempted with an `overrides` entry in the lint config:
 
 ```json

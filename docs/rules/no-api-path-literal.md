@@ -24,6 +24,8 @@ Build URLs with a helper in the API client (add one if missing) and call the hel
 
 ## Exemptions
 
+Extend `presets/test-http.json` after `base` for tests that exercise the HTTP protocol directly. It turns off only `od/no-raw-fetch` and `od/no-api-path-literal` in `**/test/**`, `**/tests/**`, `**/__tests__/**`, `**/*.test.*` and `**/*.spec.*`. Use a local override for individual smoke scripts outside those paths.
+
 String literals and templates without substitutions are allowed in these routing forms:
 
 - Registration with `get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `connect`, `trace`, `all` or `use` takes the path first. A later argument must be an inline function. Recognized routers also accept a handler reference, factory call, array or spread.
