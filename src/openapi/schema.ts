@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { EnvironmentError } from "../cli/git.ts";
 
@@ -105,11 +104,15 @@ const SCHEMA_MAPS = new Set([
   "properties",
   "patternProperties",
   "dependentSchemas",
+  "dependencies",
   "$defs",
   "definitions",
 ]);
 const SUBSCHEMAS = new Set([
   "items",
+  "additionalItems",
+  "allOf",
+  "prefixItems",
   "contains",
   "additionalProperties",
   "propertyNames",
@@ -122,34 +125,64 @@ const SUBSCHEMAS = new Set([
   "contentSchema",
 ]);
 
-// Only strip annotations at schema positions. Property names and literal data
-// (including objects in enum and const) may themselves contain these keys.
-function schemaShape(raw: unknown, pointers: Set<string>): unknown {
-  if (!isRecord(raw)) return raw;
-  const entries: [string, unknown][] = [];
-  for (const [key, value] of Object.entries(raw)) {
-    if (ANNOTATIONS.has(key)) continue;
-    if (key === "$ref" && typeof value === "string" && value.startsWith("#/")) pointers.add(value);
-    let shape = value;
-    if (SCHEMA_MAPS.has(key) && isRecord(value)) {
-      shape = Object.fromEntries(
-        Object.entries(value).map(([name, child]) => [name, schemaShape(child, pointers)]),
-      );
-    } else if (SUBSCHEMAS.has(key)) {
-      shape = schemaShape(value, pointers);
-    } else if ((key === "allOf" || key === "prefixItems") && Array.isArray(value)) {
-      shape = value.map((child) => schemaShape(child, pointers));
-    } else if ((key === "oneOf" || key === "anyOf") && Array.isArray(value)) {
-      // Order is immaterial, but duplicate branches affect oneOf.
-      shape = value
-        .map((child) => schemaShape(child, pointers))
-        .map((child) => ({ child, key: stableSerialize(child) }))
-        .toSorted((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-        .map((entry) => entry.child);
+type Position = "schema" | "map" | "union" | "unknown" | "literal";
+
+// Positions govern annotation removal and branch ordering. Even unknown
+// dialect containers are traversed for references, except for literal data.
+function childPosition(parent: Position, key: string): Position {
+  if (parent === "literal") return "literal";
+  if (parent === "map") return "schema";
+  if (parent !== "schema") return "unknown";
+  if (key === "enum" || key === "const" || key === "default") return "literal";
+  if (SCHEMA_MAPS.has(key)) return "map";
+  if (SUBSCHEMAS.has(key)) return "schema";
+  if (key === "oneOf" || key === "anyOf") return "union";
+  return "unknown";
+}
+
+function serialize(
+  value: unknown,
+  position: Position,
+  pointers: Set<string>,
+  active: Map<object, number>,
+): string {
+  if (!Array.isArray(value) && !isRecord(value)) return JSON.stringify(value);
+
+  // YAML aliases can point to ancestors. An unquoted back-reference cannot
+  // collide with a JSON value. Only the active path matters for shared nodes.
+  const ancestor = active.get(value);
+  if (ancestor !== undefined) return `@${ancestor}`;
+  active.set(value, active.size);
+  try {
+    if (Array.isArray(value)) {
+      const item = position === "union" ? "schema" : position;
+      const children = value.map((child) => serialize(child, item, pointers, active));
+      return `[${(position === "union" ? children.toSorted() : children).join(",")}]`;
     }
-    entries.push([key, shape]);
+
+    const entries: string[] = [];
+    for (const key of Object.keys(value).toSorted()) {
+      if (position === "schema" && ANNOTATIONS.has(key)) continue;
+      const child = value[key];
+      if (
+        position !== "literal" &&
+        key === "$ref" &&
+        typeof child === "string" &&
+        child.startsWith("#/")
+      ) {
+        pointers.add(child);
+      }
+      const shape = serialize(child, childPosition(position, key), pointers, active);
+      entries.push(`${JSON.stringify(key)}:${shape}`);
+    }
+    return `{${entries.join(",")}}`;
+  } finally {
+    active.delete(value);
   }
-  return Object.fromEntries(entries);
+}
+
+export function stableSerialize(value: unknown): string {
+  return serialize(value, "literal", new Set(), new Map());
 }
 
 /** Equal pointers only prove equality if all reachable local targets are also equal. */
@@ -160,12 +193,12 @@ export function sameSchemaGraph(
   after: unknown,
 ): boolean {
   const pointers = new Set<string>();
-  const same = (left: unknown, right: unknown) =>
-    isDeepStrictEqual(schemaShape(left, pointers), schemaShape(right, pointers));
-  if (!same(before, after)) return false;
+  const shape = (node: unknown) => serialize(node, "schema", pointers, new Map());
+  if (shape(before) !== shape(after)) return false;
   // Iteration visits newly discovered pointers once, including in recursive schemas.
   for (const ref of pointers) {
-    if (!same(resolveLocalPointer(baseDoc, ref), resolveLocalPointer(headDoc, ref))) return false;
+    if (shape(resolveLocalPointer(baseDoc, ref)) !== shape(resolveLocalPointer(headDoc, ref)))
+      return false;
   }
   return true;
 }
@@ -215,15 +248,6 @@ export function resolveNode(
     return { status: "unresolved", ref: resolved.ref, raw: input };
   }
   return resolved;
-}
-
-export function stableSerialize(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(",")}]`;
-  if (isRecord(value)) {
-    const keys = Object.keys(value).toSorted();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableSerialize(value[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
 }
 
 function collectTypes(raw: Record<string, unknown>): string[] | undefined {

@@ -581,11 +581,27 @@ describe("YAML specs, forward notices, renames and verify integration", () => {
 type Schema = Record<string, unknown>;
 
 function expectCompatibility(before: Schema, after: Schema, code: 0 | 1, rules: string[]): void {
+  expectDocumentCompatibility(
+    "spec.json",
+    JSON.stringify(before),
+    JSON.stringify(after),
+    code,
+    rules,
+  );
+}
+
+function expectDocumentCompatibility(
+  file: string,
+  before: string,
+  after: string,
+  code: 0 | 1,
+  rules: string[],
+): void {
   const repo = makeRepo();
-  repo.write("spec.json", JSON.stringify(before));
+  repo.write(file, before);
   const base = repo.commit("base");
-  repo.write("spec.json", JSON.stringify(after));
-  const result = runCli(["--base", base, "--spec", "spec.json", "--format", "json"], repo.dir);
+  repo.write(file, after);
+  const result = runCli(["--base", base, "--spec", file, "--format", "json"], repo.dir);
   expect(result.code).toBe(code);
   const report = JSON.parse(result.stdout) as { diagnostics: { rule: string; severity: string }[] };
   expect(report.diagnostics.map(({ rule, severity }) => ({ rule, severity }))).toEqual(
@@ -1035,6 +1051,106 @@ describe("OpenAPI union and intersection equivalence", () => {
     expectCompatibility(
       simpleSpec({ anyOf: [{ minItems: 1, maxItems: 3 }, textType] }),
       simpleSpec({ anyOf: [{ maxItems: 5 }, textType] }),
+      0,
+      [],
+    );
+  });
+});
+
+function anchoredRequest(schema: string, version = "1.0.0"): string {
+  return `openapi: 3.1.0
+info: { title: Items, version: "${version}" }
+paths:
+  /items:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: ${schema}
+      responses:
+        "200": { description: ok }
+`;
+}
+
+const recursiveNode = "&node { type: object, properties: { child: *node } }";
+const broadEnum = { type: "string", enum: ["A", "B"] };
+const narrowEnum = { type: "string", enum: ["A"] };
+
+function expectReferencedNarrowing(
+  branch: Schema,
+  before: Schema = broadEnum,
+  after: Schema = narrowEnum,
+): void {
+  const request = { anyOf: [branch, { type: "null" }] };
+  expectCompatibility(referencedRequest(before, request), referencedRequest(after, request), 1, [
+    "unsupported-schema-comparison",
+  ]);
+}
+
+describe("OpenAPI schema graph traversal", () => {
+  it.each(["anyOf", "oneOf"])(
+    "accepts a version-only edit with a recursive YAML alias in %s",
+    (kind) => {
+      const schema = `{ ${kind}: [${recursiveNode}, { type: "null" }] }`;
+      expectDocumentCompatibility(
+        "spec.yaml",
+        anchoredRequest(schema),
+        anchoredRequest(schema, "2.0.0"),
+        0,
+        [],
+      );
+    },
+  );
+
+  it("accepts a version-only edit with a recursive YAML alias beside not", () => {
+    const schema = "&node { type: object, not: { required: [bad] }, properties: { child: *node } }";
+    expectDocumentCompatibility(
+      "spec.yaml",
+      anchoredRequest(schema),
+      anchoredRequest(schema, "2.0.0"),
+      0,
+      [],
+    );
+  });
+
+  it("keeps comparing constraints after a recursive YAML alias", () => {
+    const before = `{ anyOf: [${recursiveNode}, { type: "null" }] }`;
+    const after = before.replace("child: *node", "child: *node, id: { type: string }");
+    expectDocumentCompatibility("spec.yaml", anchoredRequest(before), anchoredRequest(after), 1, [
+      "unsupported-schema-comparison",
+    ]);
+  });
+
+  it("checks references in tuple items", () => {
+    expectReferencedNarrowing({ type: "array", items: [fooRef] });
+  });
+
+  it("checks references in additionalItems", () => {
+    expectReferencedNarrowing({ type: "array", prefixItems: [textType], additionalItems: fooRef });
+  });
+
+  it("checks references in schema dependencies", () => {
+    expectReferencedNarrowing(
+      { type: "object", properties: { a: textType }, dependencies: { a: fooRef } },
+      objectFoo,
+      { ...objectFoo, required: ["id"] },
+    );
+  });
+
+  it("follows local references through unknown dialect containers", () => {
+    expectReferencedNarrowing({ type: "object", "x-constraints": [{ nested: [fooRef] }] });
+  });
+
+  it("does not follow reference-shaped literal values", () => {
+    const request = {
+      anyOf: [
+        { type: "object", enum: [fooRef], const: fooRef, default: fooRef, examples: [fooRef] },
+        textType,
+      ],
+    };
+    expectCompatibility(
+      referencedRequest(broadEnum, request),
+      referencedRequest(narrowEnum, request),
       0,
       [],
     );
