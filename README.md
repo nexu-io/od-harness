@@ -142,6 +142,22 @@ Workflow revisions with lint scope run `od-harness lint-scope`, `oxlint --deny-w
 
 Both modes run through `pnpm exec` or `npx --no-install`, then run each line of `commands` and report all command failures. [Adoption guide](docs/adopting.md#5-call-the-gate-in-ci)
 
+Workflow inputs on revisions that support [advisory adoption](docs/adopting.md#advisory-adoption)
+
+| Input                                   | Default         | Effect                                                                                                                             |
+| --------------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `advisory`                              | `false`         | Report findings as warnings in either mode. Setup failures and unavailable tools leave the run unverified. Neither blocks the job. |
+| `use-verify`                            | `false`         | Run the configured verify checks in place of the individual gates.                                                                 |
+| `lint-scope`, `lint`, `size`, `ratchet` | `true`          | Enable each default gate independently.                                                                                            |
+| `clones`, `unused`, `openapi-compat`    | `false`         | Enable additional gates independently.                                                                                             |
+| `commands`                              | Empty           | Run extra Bash commands in order, one per line.                                                                                    |
+| `known-issues`, `masking`, `timings`    | `false`         | Include the corresponding optional reports in the summary.                                                                         |
+| `working-directory`                     | `.`             | Run in the directory containing the manifest and lockfile.                                                                         |
+| `node-version-file`                     | `.node-version` | Read the Node version relative to the working directory.                                                                           |
+| `fetch-depth`                           | `0`             | Fetch all history for base comparisons.                                                                                            |
+| `timeout-minutes`                       | `15`            | Limit job duration.                                                                                                                |
+| `runs-on`                               | `ubuntu-latest` | Choose the runner label.                                                                                                           |
+
 This repository's own workflows are linted by `.github/workflows/workflow-lint.yml` (actionlint with shellcheck, and zizmor; known findings are listed in `.github/zizmor.yml`), and Dependabot (`.github/dependabot.yml`) proposes updates of the pinned action SHAs once a week; the actionlint image digest and the zizmor version are updated by hand.
 
 ## Versioning

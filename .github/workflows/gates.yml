@@ -17,8 +17,8 @@
 # in v1, and a caller turns them on in the change that upgrades the harness to a version that has
 # them. Gates run through `pnpm exec` or `npx --no-install`, followed by the `commands` lines in
 # order. Every command runs even if an earlier one failed, so one CI round shows all failures; the
-# job fails if any command failed. Turning a gate off (`lint: false`, ...) or on is a change to the
-# caller's workflow, which the owner reviews.
+# job fails if any command failed unless advisory is enabled. Turning a gate off (`lint: false`, ...)
+# or on is a change to the caller's workflow, which the owner reviews.
 # Under the README version policy, the default-on lint-scope gate ships with a new tag and v1 stays on its current revision.
 #
 # Set use-verify: true to run `od-harness verify --ci --base "$HARNESS_BASE_REF"` with
@@ -61,6 +61,10 @@ on:
         default: false
       use-verify:
         description: Run `od-harness verify --ci` with .harness/config.json in place of the individual gates. Requires harness 0.3.0-alpha.0 or newer.
+        type: boolean
+        default: false
+      advisory:
+        description: Report findings as warnings and mark unavailable checks as unverified without blocking the job.
         type: boolean
         default: false
       known-issues:
@@ -114,12 +118,16 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: ${{ inputs.advisory }}
         with:
           fetch-depth: ${{ inputs.fetch-depth }}
           persist-credentials: false
 
       - name: Detect package manager
         id: pm
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: ${{ inputs.advisory }}
         env:
           NODE_VERSION_FILE: ${{ inputs.node-version-file }}
           WORKDIR: ${{ inputs.working-directory }}
@@ -142,12 +150,17 @@ jobs:
           echo "package-json=${WORKDIR%/}/package.json" >> "$GITHUB_OUTPUT"
 
       - name: Set up pnpm
-        if: steps.pm.outputs.manager == 'pnpm'
+        id: pnpm
+        if: steps.pm.outcome == 'success' && steps.pm.outputs.manager == 'pnpm'
+        continue-on-error: ${{ inputs.advisory }}
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: ${{ steps.pm.outputs.package-json }}
 
       - name: Set up Node
+        id: node
+        if: steps.pm.outcome == 'success' && (steps.pm.outputs.manager == 'npm' || steps.pnpm.outcome == 'success')
+        continue-on-error: ${{ inputs.advisory }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: ${{ steps.pm.outputs.node-version-file }}
@@ -156,6 +169,8 @@ jobs:
 
       - name: Check harness source
         id: harness-source
+        if: steps.node.outcome == 'success'
+        continue-on-error: ${{ inputs.advisory }}
         env:
           # Actionlint 1.7.12 predates the reusable workflow metadata in the job context.
           WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
@@ -206,6 +221,9 @@ jobs:
           printf 'workflow-sha=%s\n' "$workflow_commit" >> "$GITHUB_OUTPUT"
 
       - name: Install
+        id: install
+        if: steps.harness-source.outcome == 'success'
+        continue-on-error: ${{ inputs.advisory }}
         env:
           MANAGER: ${{ steps.pm.outputs.manager }}
         run: |
@@ -216,6 +234,9 @@ jobs:
           fi
 
       - name: Check harness bin
+        id: bin
+        if: steps.install.outcome == 'success'
+        continue-on-error: ${{ inputs.advisory }}
         env:
           WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
           WORKFLOW_SHA: ${{ steps.harness-source.outputs.workflow-sha }}
@@ -229,6 +250,9 @@ jobs:
           node "$check_dir/check-harness-bin.ts" "$HARNESS_BIN_PACKAGES" "$HARNESS_BIN_REQUIRED"
 
       - name: Resolve base ref
+        id: base
+        if: steps.bin.outcome == 'success'
+        continue-on-error: ${{ inputs.advisory }}
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
@@ -241,8 +265,24 @@ jobs:
           echo "HARNESS_BASE_REF=${base:-HEAD}" >> "$GITHUB_ENV"
           echo "Base ref for size, ratchet, clones and unused: ${base:-HEAD}"
 
-      - name: Run gates
+      # A failed prerequisite skips the rest of setup, including installation after a
+      # rejected source. Report from the workspace even if the caller directory is missing.
+      - name: Report unavailable gates
+        if: inputs.advisory && steps.base.outcome != 'success'
+        working-directory: .
         env:
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+        run: |
+          reason="Setup failed"
+          if [ "$INSTALL_OUTCOME" = failure ]; then reason="Dependency installation failed"; fi
+          echo "::warning title=harness-gates::Unverified. $reason. See the failed step above."
+          echo "### harness-gates (advisory) — Unverified" >> "$GITHUB_STEP_SUMMARY"
+          echo "$reason before gates could run (0 clean, 1 findings, 2 unavailable)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run gates
+        if: steps.base.outcome == 'success'
+        env:
+          HARNESS_ADVISORY: ${{ inputs.advisory }}
           MANAGER: ${{ steps.pm.outputs.manager }}
           HARNESS_USE_VERIFY: ${{ inputs.use-verify }}
           HARNESS_LINT_SCOPE: ${{ inputs.lint-scope }}
@@ -259,6 +299,25 @@ jobs:
           HARNESS_COMMANDS: ${{ inputs.commands }}
         run: |
           if [ "$MANAGER" = pnpm ]; then run_bin="pnpm exec"; else run_bin="npx --no-install"; fi
+          unavailable() {
+            if [ "$HARNESS_ADVISORY" = true ]; then
+              echo "::warning title=harness-gates::Unverified. $1"
+              echo "### harness-gates (advisory) — Unverified" >> "$GITHUB_STEP_SUMMARY"
+              echo "$1 (0 clean, 1 findings, 2 unavailable)." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::error title=harness-gates::$1"
+            exit 1
+          }
+          run_command() {
+            if [ "$HARNESS_ADVISORY" = true ]; then
+              # Harness annotates on stderr, Oxlint on stdout. Preserve the command exit code.
+              set -o pipefail
+              bash -eo pipefail -c "$1" 2>&1 | sed -E 's/^::error( |::)/::warning\1/'
+            else
+              bash -eo pipefail -c "$1"
+            fi
+          }
           prefix_lint_annotations() {
             local line
             while IFS= read -r line || [ -n "$line" ]; do
@@ -282,8 +341,7 @@ jobs:
               const supported = major > 0 || minor > 3 || (minor === 3 && (patch > 0 || meetsPrerelease));
               process.exit(supported ? 0 : 1);
             ' -- "$version"; then
-              echo "::error title=harness-gates::use-verify requires @opendesignai/harness 0.3.0-alpha.0 or newer. Upgrade the pinned dependency and lockfile, or set use-verify to false."
-              exit 1
+              unavailable "use-verify requires @opendesignai/harness 0.3.0-alpha.0 or newer. Upgrade the pinned dependency and lockfile, or set use-verify to false."
             fi
             for entry in "lint-scope:$HARNESS_LINT_SCOPE:true" "lint:$HARNESS_LINT:true" "size:$HARNESS_SIZE:true" \
                          "ratchet:$HARNESS_RATCHET:true" "clones:$HARNESS_CLONES:false" "unused:$HARNESS_UNUSED:false" \
@@ -325,6 +383,7 @@ jobs:
               commands+=("$run_bin od-harness openapi-compat --base \"\$HARNESS_BASE_REF\"")
             fi
           fi
+          gate_count=${#commands[@]}
           while IFS= read -r command || [ -n "$command" ]; do
             trimmed="${command#"${command%%[![:space:]]*}"}"
             if [ -n "$trimmed" ] && [ "${trimmed:0:1}" != "#" ]; then
@@ -332,10 +391,11 @@ jobs:
             fi
           done <<< "$HARNESS_COMMANDS"
           if [ ${#commands[@]} -eq 0 ]; then
-            echo "::error title=harness-gates::Nothing to run: every gate is off and commands is empty."
-            exit 1
+            unavailable "Nothing to run: every gate is off and commands is empty."
           fi
           failed=()
+          results=()
+          verdict=Clean
           timings=()
           if [ "$HARNESS_TIMINGS" = true ]; then
             export OD_HARNESS_PERF_PROFILE="gates/$GITHUB_EVENT_NAME/$HARNESS_RUNNER"
@@ -343,13 +403,31 @@ jobs:
           for command in "${commands[@]}"; do
             echo "::group::$command"
             if [ "$HARNESS_TIMINGS" = true ]; then started=${EPOCHREALTIME:-$SECONDS}; fi
-            if bash -eo pipefail -c "$command"; then
-              echo "::endgroup::"
-            else
-              status=$?
-              echo "::endgroup::"
-              echo "::error title=harness-gates::'$command' failed (exit $status). Its output is in the group above."
+            status=0
+            run_command "$command" || status=$?
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
               failed+=("$command")
+              if [ "$HARNESS_ADVISORY" = true ]; then
+                if [ "$status" -eq 1 ]; then
+                  reason=Findings
+                  if [ "$verdict" = Clean ]; then verdict=Findings; fi
+                else
+                  reason=Unverified
+                  verdict=Unverified
+                fi
+                echo "::warning title=harness-gates::$reason (exit $status) in '$command'. Its output is in the group above."
+              else
+                echo "::error title=harness-gates::'$command' failed (exit $status). Its output is in the group above."
+              fi
+            fi
+            if [ "$HARNESS_ADVISORY" = true ]; then
+              # Keep arbitrary caller shell text out of the advisory Markdown.
+              label="$command"
+              if [ "${#results[@]}" -ge "$gate_count" ]; then
+                label="Extra command $((${#results[@]} - gate_count + 1))"
+              fi
+              results+=("- \`$label\` — exit $status")
             fi
             if [ "$HARNESS_TIMINGS" = true ]; then
               timings+=("$started" "${EPOCHREALTIME:-$SECONDS}")
@@ -390,6 +468,15 @@ jobs:
             if hints=$("$masking_cli" masking --base "$HARNESS_BASE_REF" 2>/dev/null) && [ -n "$hints" ]; then
               printf '~~~text\n%s\n~~~\n\n' "$hints" >> "$GITHUB_STEP_SUMMARY" || :
             fi
+          fi
+          if [ "$HARNESS_ADVISORY" = true ]; then
+            {
+              echo "### harness-gates (advisory) — $verdict"
+              echo "Exit codes: 0 clean, 1 findings, 2 unavailable. Other nonzero exits are unverified."
+              echo
+              printf '%s\n' "${results[@]}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           {
             echo "### harness-gates"
