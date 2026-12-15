@@ -20,7 +20,14 @@ beforeAll(() => {
 });
 afterAll(() => template.dispose());
 
-describe("cross-agent pre-tool corpus", () => {
+const advisoryCases = new Set([
+  "sh-commit-no-verify",
+  "sh-commit-short",
+  "sh-commit-credit",
+  "sh-notes-credit",
+]);
+
+describe.each(["default", "advisory"])("cross-agent pre-tool corpus (%s)", (mode) => {
   // Parallelize cases, not agents. Each comparison needs the same repository hash
   // and exactly one new decision record per invocation.
   it.concurrent.for(CORPUS)(
@@ -28,10 +35,13 @@ describe("cross-agent pre-tool corpus", () => {
     async (item, { onTestFinished }) => {
       const fixture = new Fixture(template);
       onTestFinished(() => fixture.dispose());
+      if (mode === "advisory")
+        fixture.write(".harness/config.json", JSON.stringify({ hooks: { mode } }));
+      const softened = mode === "advisory" && advisoryCases.has(item.id);
       const seen = [];
       for (const agent of ALL_AGENTS) seen.push({ agent, ...(await fixture.observe(agent, item)) });
       for (const { agent, decision, audit } of seen) {
-        const expected = item.expect[agent];
+        const expected = softened ? "notice" : item.expect[agent];
         expect({ agent, decision }).toEqual({ agent, decision: expected });
         expect(audit).toMatchObject({ ruleId: item.rule, decision: AUDIT_DECISION[expected] });
       }
@@ -87,6 +97,32 @@ describe("cross-agent post-tool and Stop sequences", () => {
     });
     expectSame(results, ["notice", "block", "notice"]);
     expect(results[0]?.[0]?.text).toContain("oxlint-suppressions.json");
+  });
+
+  it("reports both an unexpected protected write and check failure on advisory Stop", async () => {
+    const call: CorpusCase = {
+      id: "seq-advisory",
+      rule: "git-bypass-hooks",
+      expect: { cc: "notice", codex: "notice", agy: "notice" },
+      command: "git commit --no-verify -m wip",
+    };
+    const results = await across(async (fixture, agent) => {
+      fixture.write(
+        ".harness/config.json",
+        JSON.stringify({
+          hooks: {
+            mode: "advisory",
+            stopCommand: [process.execPath, "-e", "console.log('check failed');process.exit(1)"],
+          },
+        }),
+      );
+      await fixture.observe(agent, call);
+      fixture.write("oxlint-suppressions.json", '{"changed":true}\n');
+      return [await fixture.after(agent, call), await fixture.stop(agent, false)];
+    });
+    expectSame(results, ["notice", "notice"]);
+    expect(results[0]?.[1]?.text).toContain("oxlint-suppressions.json");
+    expect(results[0]?.[1]?.text).toContain("check failed");
   });
 
   it("returns the same lint finding after an edit", async () => {

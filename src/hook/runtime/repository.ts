@@ -14,6 +14,8 @@ export interface Repository {
 
 export function worktreePolicy(project: HookConfig, worktree: HookConfig): HookConfig {
   return {
+    // The project that installed the hook owns the mode for the whole session.
+    mode: project.mode ?? "enforce",
     kubeWriteContexts: (project.kubeWriteContexts ?? []).filter((name) =>
       worktree.kubeWriteContexts?.includes(name),
     ),

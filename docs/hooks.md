@@ -47,6 +47,66 @@ The runtime reads `.harness/config.json` at the resolved repository root.
 }
 ```
 
+### Advisory mode
+
+Set `hooks.mode` in `.harness/config.json` to keep immediate feedback while adopting checks.
+
+```json
+{
+  "hooks": {
+    "mode": "advisory",
+    "stopCommand": ["pnpm", "exec", "od-harness", "verify", "--quick"]
+  }
+}
+```
+
+Install with `od-harness init` as usual. Switching modes requires no regeneration or new
+Codex trust. Both `init` and `init --check` validate the value. Omit it or set `"enforce"`
+for the default behavior described throughout this page. Claude Code uses the startup
+project's mode for linked worktrees, including Stop.
+
+#### Changed to notices
+
+Only these local PreToolUse findings and Stop decisions change:
+
+- `git commit --no-verify` and `-n` skip Git hooks for one local commit without changing the harness or publishing anything.
+- Attribution in readable local commit messages and Git notes is a writing issue that can be corrected before a push.
+- Stop reports failed checks, unavailable verification, missing evidence, unexpected protected changes and independent review findings without another turn because CI still gates the merge.
+
+PreToolUse names the rule and quotes its default policy. Claude Code and Codex receive
+`systemMessage` and `additionalContext` with no permission override. Antigravity receives
+`decision: "allow"` with a reason. PostToolUse retains single-file lint and snapshot feedback.
+
+Stop spends no blocks. Claude Code and Codex receive `systemMessage`. Antigravity receives
+`{}` with the warning on stderr. A successful receipt reuse is silent. Missing evidence
+keeps the worktree marked `NOT VERIFIED` even when a check also reports findings.
+
+#### Always keep the default decision
+
+Every other PreToolUse rule keeps its [matrix decision](#complete-rule-matrix), including
+agent-specific prompts and denials. In particular:
+
+- G-class edits, including `.claude/settings*.json` and `.harness/config.json`, can disable hooks or change policy for the next call.
+- D-class edits, protected shell writes and baseline changes can remove checks or hide findings.
+- Dependency changes and harness removal can replace the tools that run the checks.
+- `od-harness init` and `agents sync` can rewrite trusted settings or managed instructions.
+- Git configuration, repository redirects and other local hook bypasses can change which checks apply or skip them across multiple commits.
+- `git push --no-verify` skips the last local check before publishing to a remote.
+- Force pushes, pilot and protected branches, bulk pushes and unresolved targets can affect shared history.
+- PR merges, automatic merges and approvals change the state of a shared review.
+- GitHub API writes, bypass flags and PR attribution findings concern actions that can change remote state.
+- Workflow runs and reruns can start CI, releases or deployments.
+- Package publication, release tags and Kubernetes writes can affect live consumers.
+- Secret exposure and destructive operations can cause loss before CI starts.
+- Unreadable messages, opaque commands, interpreter pipelines and hook errors prevent reliable inspection.
+
+For example, a G-class edit or a force push still prompts on Claude Code and gives a
+notice on Codex and Antigravity. Merges and workflow runs still prompt on Claude Code,
+give a notice on Codex and deny on Antigravity. All three deny `git push --no-verify`.
+Native permissions, Codex rules, the OS sandbox and CI are independent of this setting.
+
+### Stop command
+
 `hooks.stopCommand` is optional. It runs as an executable and argv from the repository
 root. Prefer a quick verify command as above: it scopes the checks to the change
 ([verify](verify.md)), and Stop can reuse a receipt from the agent's own passing

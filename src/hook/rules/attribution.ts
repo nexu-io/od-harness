@@ -243,6 +243,7 @@ export function checkMessage(
           ? "Assistant or bot attribution is denied."
           : "Cannot inspect the proposed message.") +
           " Provide a readable message without automated credits. Human co-authors and ordinary tool references are allowed. See docs/hooks.md#message-attribution.",
+        { advisory: !pr && !invalid },
       ),
     );
 }

@@ -31,6 +31,7 @@ export interface PushTargetInfo {
 }
 
 export interface HookConfig {
+  readonly mode?: "enforce" | "advisory";
   readonly kubeWriteContexts?: readonly string[];
   /**
    * Additional integration branches where any push is denied.

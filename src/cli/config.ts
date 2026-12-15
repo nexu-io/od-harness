@@ -190,6 +190,7 @@ export function evidenceRules(verify: unknown): EvidenceRule[] {
 export function readHarnessHooks(cwd: string): HarnessHooks {
   const { hooks, verify } = readHarnessSettings(cwd);
   const result: {
+    mode?: NonNullable<HookConfig["mode"]>;
     evidence?: EvidenceRule[];
     integrationBranches?: string[];
     kubeWriteContexts?: string[];
@@ -211,6 +212,14 @@ export function readHarnessHooks(cwd: string): HarnessHooks {
       throw new HarnessConfigError(`${HARNESS_CONFIG}: hooks must be an object`);
     }
     const fields = hooks as Record<string, unknown>;
+    if (fields.mode !== undefined) {
+      if (fields.mode !== "enforce" && fields.mode !== "advisory") {
+        throw new HarnessConfigError(
+          `${HARNESS_CONFIG}: hooks.mode must be "enforce" or "advisory"`,
+        );
+      }
+      result.mode = fields.mode;
+    }
     for (const key of [
       "integrationBranches",
       "kubeWriteContexts",

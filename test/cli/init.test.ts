@@ -111,6 +111,20 @@ it("generates byte-identical Codex hooks in two clones and gives each a clean re
   }
 });
 
+it("validates hook mode without changing installed commands or trust", () => {
+  json(".harness/config.json", { hooks: { mode: "advisory" } });
+  expect(runInit(repo.dir, false).ok).toBe(true);
+  expect(runInit(repo.dir, true).ok).toBe(true);
+  for (const mode of ["enforce", undefined]) {
+    json(".harness/config.json", { hooks: { mode } });
+    expect(runInit(repo.dir, true).ok).toBe(true);
+  }
+  json(".harness/config.json", { hooks: { mode: "advise" } });
+  expect(() => runInit(repo.dir, true)).toThrow(
+    '.harness/config.json: hooks.mode must be "enforce" or "advisory"',
+  );
+});
+
 it("upgrades the Codex pre-tool hook and prompts for new trust only when rewriting it", () => {
   const initial = runInit(repo.dir, false);
   expect(initial.ok).toBe(true);

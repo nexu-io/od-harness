@@ -127,6 +127,26 @@ See [Test masking hints](docs/masking.md) for advisory checks on skips, timeouts
 
 See [Performance hints](docs/perf.md) to time existing commands, compare Vitest and GitHub Actions reports, or enable advisory verify and agent feedback.
 
+### Advisory agent hooks
+
+Set `hooks.mode` to `"advisory"` in `.harness/config.json` and run `od-harness init`.
+Omitting the mode keeps `"enforce"`. See [agent decisions](docs/hooks.md#advisory-mode) for the three CLI protocols.
+
+**Changed to notices**
+
+- `git commit --no-verify` or `-n` skips hooks for one local commit without changing the hook configuration.
+- Attribution in readable local commit messages and notes is a writing issue the author can correct before sharing.
+- Stop reports failed or incomplete checks without another turn because CI still controls merging.
+
+**Always keep the default decision**
+
+- Protected files, gate settings, dependencies and harness regeneration can change which checks run.
+- Git configuration and other hook bypasses can redirect checks or skip protections on operations beyond a local commit.
+- Pushes, including force pushes and `git push --no-verify`, can change shared history.
+- PR writes, merges, approvals and API mutations affect other repository users.
+- Workflow runs, reruns, releases and Kubernetes writes can trigger deployments.
+- Secrets, destructive commands and uninspectable inputs can cause harm before CI runs.
+
 ## CI
 
 ```yaml

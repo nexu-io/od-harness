@@ -17,6 +17,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { hookEnv } from "../../cli/child-env.ts";
 import { repositoryRoot } from "../../cli/git.ts";
+import type { Repository } from "./repository.ts";
 import type { AgentKind } from "../types.ts";
 import type { FileStamp, ShellReviewSnapshot } from "./fingerprints.ts";
 import { missing, readOptional, type HookIO } from "./io.ts";
@@ -55,6 +56,13 @@ interface StopProgress {
   blocks: number;
   round?: string;
   review?: ReviewReservation;
+}
+
+/** All Stop findings share one budget. Advisory sessions never spend a block. */
+export function takeStopBlock(progress: StopProgress | undefined, repo: Repository): boolean {
+  if (!progress || repo.config.mode === "advisory" || progress.blocks >= 2) return false;
+  progress.blocks++;
+  return true;
 }
 
 export interface SessionState {
