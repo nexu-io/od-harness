@@ -57,6 +57,13 @@ export function requireWorkTree(cwd: string): void {
   }
 }
 
+export function isCleanWorkTree(cwd: string): boolean {
+  return (
+    git(cwd, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]) ===
+    ""
+  );
+}
+
 export function repositoryRoot(cwd: string): string {
   return git(cwd, ["rev-parse", "--show-toplevel"]).replace(/\r?\n$/, "");
 }

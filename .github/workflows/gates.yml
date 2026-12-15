@@ -306,11 +306,11 @@ jobs:
               bash -eo pipefail -c "$1"
             elif [ "${#results[@]}" -eq "$lint_index" ]; then
               # Package managers and invalid Oxlint configs can also exit 1. Require
-              # a file diagnostic from the same invocation before accepting findings.
+              # a file diagnostic or the exact fileless stale suppression report.
               local log code=0
               log=$(mktemp) || return 2
               bash -eo pipefail -c "$1" > "$log" 2>&1 || code=$?
-              if [ "$code" -eq 1 ] && ! LC_ALL=C grep -Eq '^::(error|warning) file=.+,line=[0-9]+(,|::)' "$log"; then
+              if [ "$code" -eq 1 ] && ! LC_ALL=C grep -Eq '^::(error|warning) (file=.+,line=[0-9]+(,|::)|title=oxlint::There are suppressions that do not occur anymore[.]$)' "$log"; then
                 cat "$log"
                 echo "Oxlint exited 1 without file diagnostics. Check its installation and configuration."
                 code=2

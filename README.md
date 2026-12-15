@@ -92,6 +92,7 @@ od-harness clones --base <ref>        no duplicated code that <ref> does not hav
 od-harness unused --base <ref>        no unused files, exports, dependencies that <ref> does not have (knip)
 od-harness comments --base <ref>      report excess added comment lines as a notice
 od-harness openapi-compat --base <ref> check OpenAPI 3.x specs for N <-> N-1 compatibility
+od-harness baseline refresh           prune unused lint suppressions in a clean working tree
 od-harness baseline move <from> <to>  move lint suppression entries along with moved files
 od-harness init [--check]             generate or check repository agent configuration
 od-harness doctor                     check the installed version and Codex hook trust; list guardrail states

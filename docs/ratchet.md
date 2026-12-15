@@ -59,6 +59,21 @@ Ratchet reads the version declaration from `dependencies` or `devDependencies` i
 
 Exit code 0 means the check passed. Exit code 1 means the check failed. Exit code 2 means a usage or environment error. Usage errors, such as combining `--base` and `--merge-base`, print a one-line diagnostic followed by a prompt to run `od-harness --help`. Environment errors print one line, for example when `--base` cannot resolve (check out with `fetch-depth: 0`), the command runs outside a git work tree, or a baseline is malformed. The base's `oxlint-suppressions.json` is read leniently so a change can repair it. A file that maps to anything but an object in that baseline counts as having no entries. An entry for a new file is reported whatever its counts, also `"count": 0`.
 
+## Refresh the lint baseline
+
+After fixing existing violations, commit the source changes, then run the following in the directory containing the baseline.
+
+```sh
+pnpm exec od-harness baseline refresh
+git diff -- oxlint-suppressions.json
+```
+
+Refresh requires a clean Git worktree, including the index and unignored untracked files. It runs Oxlint with warnings denied before invoking `oxlint --prune-suppressions` on an existing baseline. It prints the change in suppressed occurrences, for example `+0 -3 suppressions`. Review and commit the smaller file. Refresh never adds suppressions, creates a baseline or edits source. For a rename, use [baseline move](baseline-move.md) before committing the move.
+
+Exit 0 means the refresh succeeded. A dirty tree or outstanding lint findings stop the preflight with exit 1. Unused disable directives include their location and a suggested edit even during adoption without a baseline. Usage and environment errors exit 2.
+
+When unused counts are the only Oxlint failure, [verify](verify.md) passes lint with a maintenance note. Ratchet still rejects entries for missing files and unauthorized growth. Direct Oxlint runs retain their own exit codes.
+
 ## How to fix a failure
 
 - **A rule's total grew**: restore `oxlint-suppressions.json` from the base, fix the violations Oxlint reports, then run `oxlint --prune-suppressions` (it can only shrink the file). Never run `oxlint --suppress-all` to get a change through.
