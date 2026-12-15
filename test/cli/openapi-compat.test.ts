@@ -898,3 +898,145 @@ describe("OpenAPI version and parameter semantics", () => {
     expectCompatibility(headerSpec("X-ID"), headerSpec("x-id"), 0, []);
   });
 });
+
+const barRef = { $ref: "#/components/schemas/Bar" };
+const nullableFoo = { anyOf: [fooRef, { type: "null" }] };
+const objectFoo = { type: "object", properties: { id: textType } };
+
+function objectUnion(branches: Schema[], foo: Schema = objectFoo): Schema {
+  return simpleSpec({ anyOf: branches }, textType, {
+    schemas: { Foo: foo, Bar: { type: "object", properties: { name: textType } } },
+  });
+}
+
+function recursiveIntersection(extra: Schema): Schema {
+  return referencedRequest({
+    allOf: [
+      { type: "object", properties: { child: fooRef, ...extra } },
+      { type: "object", properties: { child: { description: "nested" } } },
+    ],
+  });
+}
+
+describe("OpenAPI union and intersection equivalence", () => {
+  it("accepts reordered object references in anyOf", () => {
+    expectCompatibility(objectUnion([fooRef, barRef]), objectUnion([barRef, fooRef]), 0, []);
+  });
+
+  it("still compares referenced constraints after reordering branches", () => {
+    expectCompatibility(
+      objectUnion([fooRef, barRef]),
+      objectUnion([barRef, fooRef], { ...objectFoo, required: ["id"] }),
+      1,
+      ["unsupported-schema-comparison"],
+    );
+  });
+
+  it("preserves repeated branches when comparing oneOf", () => {
+    expectCompatibility(
+      simpleSpec({ oneOf: [objectFoo, textType] }),
+      simpleSpec({ oneOf: [textType, objectFoo, objectFoo] }),
+      1,
+      ["unsupported-schema-comparison"],
+    );
+  });
+
+  it("ignores documentation changes to a referenced nullable object", () => {
+    const request = { type: "object", properties: { user: nullableFoo } };
+    expectCompatibility(
+      referencedRequest({ ...objectFoo, description: "Old user doc" }, request),
+      referencedRequest({ ...objectFoo, description: "New user doc" }, request),
+      0,
+      [],
+    );
+  });
+
+  it("ignores nested schema annotations in reordered inline oneOf branches", () => {
+    const documented = {
+      type: "object",
+      properties: {
+        id: {
+          ...textType,
+          title: "Identifier",
+          summary: "Key",
+          description: "ID",
+          example: "a",
+          examples: ["b"],
+          deprecated: true,
+        },
+      },
+    };
+    expectCompatibility(
+      simpleSpec({ oneOf: [documented, textType] }),
+      simpleSpec({ oneOf: [textType, objectFoo] }),
+      0,
+      [],
+    );
+  });
+
+  it("keeps properties named description when comparing references", () => {
+    const before = { type: "object", properties: { description: textType } };
+    const after = { type: "object", properties: { description: integerType } };
+    expectCompatibility(
+      referencedRequest(before, nullableFoo),
+      referencedRequest(after, nullableFoo),
+      1,
+      ["unsupported-schema-comparison"],
+    );
+  });
+
+  it("keeps annotation names inside literal enum values", () => {
+    const before = { ...objectFoo, enum: [{ title: "A" }] };
+    const after = { ...objectFoo, enum: [{ title: "B" }] };
+    expectCompatibility(
+      referencedRequest(before, nullableFoo),
+      referencedRequest(after, nullableFoo),
+      1,
+      ["unsupported-schema-comparison"],
+    );
+  });
+
+  it("terminates repeated allOf property pairs after adding an optional field", () => {
+    expectCompatibility(
+      recursiveIntersection({}),
+      recursiveIntersection({ extra: textType }),
+      0,
+      [],
+    );
+  });
+
+  it("terminates repeated allOf item pairs after relaxing a limit", () => {
+    const before = { type: "array", items: fooRef };
+    const annotation = { type: "array", items: { description: "nested" } };
+    const base = referencedRequest({ allOf: [before, annotation, { maxItems: 10 }] });
+    const head = referencedRequest({ allOf: [before, annotation] });
+    expectCompatibility(base, head, 0, []);
+  });
+
+  it("detects tighter minItems in an untyped request union branch", () => {
+    expectCompatibility(
+      simpleSpec({ anyOf: [{ minItems: 1 }, textType] }),
+      simpleSpec({ anyOf: [{ minItems: 2 }, textType] }),
+      1,
+      ["removed-request-union-branch"],
+    );
+  });
+
+  it("detects wider maxItems in an untyped response union branch", () => {
+    expectCompatibility(
+      simpleSpec(textType, { anyOf: [{ maxItems: 2 }, textType] }),
+      simpleSpec(textType, { anyOf: [{ maxItems: 3 }, textType] }),
+      1,
+      ["added-response-union-branch"],
+    );
+  });
+
+  it("allows relaxed limits in an untyped request union branch", () => {
+    expectCompatibility(
+      simpleSpec({ anyOf: [{ minItems: 1, maxItems: 3 }, textType] }),
+      simpleSpec({ anyOf: [{ maxItems: 5 }, textType] }),
+      0,
+      [],
+    );
+  });
+});

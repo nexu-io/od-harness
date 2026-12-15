@@ -93,6 +93,65 @@ function resolveLocalPointer(root: OpenApiDocument, ref: string): unknown {
   return current;
 }
 
+const ANNOTATIONS = new Set([
+  "description",
+  "title",
+  "summary",
+  "example",
+  "examples",
+  "deprecated",
+]);
+const SCHEMA_MAPS = new Set([
+  "properties",
+  "patternProperties",
+  "dependentSchemas",
+  "$defs",
+  "definitions",
+]);
+const SUBSCHEMAS = new Set([
+  "items",
+  "contains",
+  "additionalProperties",
+  "propertyNames",
+  "unevaluatedProperties",
+  "unevaluatedItems",
+  "not",
+  "if",
+  "then",
+  "else",
+  "contentSchema",
+]);
+
+// Only strip annotations at schema positions. Property names and literal data
+// (including objects in enum and const) may themselves contain these keys.
+function schemaShape(raw: unknown, pointers: Set<string>): unknown {
+  if (!isRecord(raw)) return raw;
+  const entries: [string, unknown][] = [];
+  for (const [key, value] of Object.entries(raw)) {
+    if (ANNOTATIONS.has(key)) continue;
+    if (key === "$ref" && typeof value === "string" && value.startsWith("#/")) pointers.add(value);
+    let shape = value;
+    if (SCHEMA_MAPS.has(key) && isRecord(value)) {
+      shape = Object.fromEntries(
+        Object.entries(value).map(([name, child]) => [name, schemaShape(child, pointers)]),
+      );
+    } else if (SUBSCHEMAS.has(key)) {
+      shape = schemaShape(value, pointers);
+    } else if ((key === "allOf" || key === "prefixItems") && Array.isArray(value)) {
+      shape = value.map((child) => schemaShape(child, pointers));
+    } else if ((key === "oneOf" || key === "anyOf") && Array.isArray(value)) {
+      // Order is immaterial, but duplicate branches affect oneOf.
+      shape = value
+        .map((child) => schemaShape(child, pointers))
+        .map((child) => ({ child, key: stableSerialize(child) }))
+        .toSorted((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+        .map((entry) => entry.child);
+    }
+    entries.push([key, shape]);
+  }
+  return Object.fromEntries(entries);
+}
+
 /** Equal pointers only prove equality if all reachable local targets are also equal. */
 export function sameSchemaGraph(
   baseDoc: OpenApiDocument,
@@ -100,25 +159,13 @@ export function sameSchemaGraph(
   before: unknown,
   after: unknown,
 ): boolean {
-  if (!isDeepStrictEqual(before, after)) return false;
-  const pending = [before];
-  const seen = new Set<object>();
   const pointers = new Set<string>();
-  while (pending.length > 0) {
-    const node = pending.pop();
-    if (!isRecord(node) && !Array.isArray(node)) continue;
-    if (seen.has(node)) continue;
-    seen.add(node);
-    if (isRecord(node) && typeof node.$ref === "string" && node.$ref.startsWith("#/")) {
-      if (!pointers.has(node.$ref)) {
-        pointers.add(node.$ref);
-        const base = resolveLocalPointer(baseDoc, node.$ref);
-        const head = resolveLocalPointer(headDoc, node.$ref);
-        if (!isDeepStrictEqual(base, head)) return false;
-        pending.push(base);
-      }
-    }
-    for (const child of Object.values(node)) pending.push(child);
+  const same = (left: unknown, right: unknown) =>
+    isDeepStrictEqual(schemaShape(left, pointers), schemaShape(right, pointers));
+  if (!same(before, after)) return false;
+  // Iteration visits newly discovered pointers once, including in recursive schemas.
+  for (const ref of pointers) {
+    if (!same(resolveLocalPointer(baseDoc, ref), resolveLocalPointer(headDoc, ref))) return false;
   }
   return true;
 }
@@ -254,11 +301,31 @@ function emptySchema(seenRefs: Set<string>): NormalizedSchema {
   };
 }
 
+type SchemaNode = Record<string, unknown>;
+
+// Re-normalizing a recursive property or item must preserve the identity of
+// the intersection so the ancestor pair check can recognize it.
+const intersections = new WeakMap<SchemaNode, WeakMap<SchemaNode, SchemaNode>>();
+
+function intersectNodes(left: SchemaNode, right: SchemaNode): SchemaNode {
+  let byRight = intersections.get(left);
+  if (!byRight) {
+    byRight = new WeakMap();
+    intersections.set(left, byRight);
+  }
+  let node = byRight.get(right);
+  if (!node) {
+    node = { allOf: [left, right] };
+    byRight.set(right, node);
+  }
+  return node;
+}
+
 function mergeNormalized(base: NormalizedSchema, extra: NormalizedSchema): NormalizedSchema {
   const properties = new Map(base.properties);
   for (const [name, prop] of extra.properties) {
     const existing = properties.get(name);
-    properties.set(name, existing ? { allOf: [existing, prop] } : prop);
+    properties.set(name, existing ? intersectNodes(existing, prop) : prop);
   }
   const required = new Set([...base.required, ...extra.required]);
   const enumValues =
@@ -291,7 +358,7 @@ function mergeNormalized(base: NormalizedSchema, extra: NormalizedSchema): Norma
     required,
     items:
       base.items && extra.items
-        ? { allOf: [base.items, extra.items] }
+        ? intersectNodes(base.items, extra.items)
         : (base.items ?? extra.items),
     additionalProperties,
     minLength: maxDefined(base.minLength, extra.minLength),
@@ -457,6 +524,11 @@ export function isScalarSubsumed(narrower: NormalizedSchema, wider: NormalizedSc
   if (wider.enumValues !== undefined) {
     if (narrower.enumValues === undefined) return false;
     if (narrower.enumValues.some((v) => !wider.enumValues!.includes(v))) return false;
+  }
+  // An untyped branch can still accept arrays and constrain their length.
+  if (narrower.types === undefined) {
+    if ((narrower.minItems ?? 0) < (wider.minItems ?? 0)) return false;
+    if ((narrower.maxItems ?? Infinity) > (wider.maxItems ?? Infinity)) return false;
   }
   if (wider.minLength !== undefined && (narrower.minLength ?? 0) < wider.minLength) return false;
   if (wider.maxLength !== undefined && (narrower.maxLength ?? Infinity) > wider.maxLength) {
