@@ -55,6 +55,10 @@ on:
         description: Run `od-harness unused --base "$HARNESS_BASE_REF"` (no new unused files, exports or dependencies, knip). Off by default in v1; the caller turns it on.
         type: boolean
         default: false
+      openapi-compat:
+        description: Run `od-harness openapi-compat --base "$HARNESS_BASE_REF"` (OpenAPI 3.x cross-version compatibility gate). Off by default in v1; the caller turns it on.
+        type: boolean
+        default: false
       use-verify:
         description: Run `od-harness verify --ci` with .harness/config.json in place of the individual gates. Requires harness 0.3.0-alpha.0 or newer.
         type: boolean
@@ -216,7 +220,7 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
           WORKFLOW_SHA: ${{ steps.harness-source.outputs.workflow-sha }}
           HARNESS_BIN_PACKAGES: ${{ steps.harness-source.outputs.packages }}
-          HARNESS_BIN_REQUIRED: ${{ inputs.use-verify || inputs.lint-scope || inputs.size || inputs.ratchet || inputs.clones || inputs.unused }}
+          HARNESS_BIN_REQUIRED: ${{ inputs.use-verify || inputs.lint-scope || inputs.size || inputs.ratchet || inputs.clones || inputs.unused || inputs.openapi-compat }}
         run: |
           check_dir=$(mktemp -d "$RUNNER_TEMP/od-harness-bin.XXXXXXXX")
           trap 'rm -rf "$check_dir"' EXIT
@@ -247,6 +251,7 @@ jobs:
           HARNESS_RATCHET: ${{ inputs.ratchet }}
           HARNESS_CLONES: ${{ inputs.clones }}
           HARNESS_UNUSED: ${{ inputs.unused }}
+          HARNESS_OPENAPI_COMPAT: ${{ inputs.openapi-compat }}
           HARNESS_KNOWN_ISSUES: ${{ inputs.known-issues }}
           HARNESS_MASKING: ${{ inputs.masking }}
           HARNESS_TIMINGS: ${{ inputs.timings }}
@@ -281,7 +286,8 @@ jobs:
               exit 1
             fi
             for entry in "lint-scope:$HARNESS_LINT_SCOPE:true" "lint:$HARNESS_LINT:true" "size:$HARNESS_SIZE:true" \
-                         "ratchet:$HARNESS_RATCHET:true" "clones:$HARNESS_CLONES:false" "unused:$HARNESS_UNUSED:false"; do
+                         "ratchet:$HARNESS_RATCHET:true" "clones:$HARNESS_CLONES:false" "unused:$HARNESS_UNUSED:false" \
+                         "openapi-compat:${HARNESS_OPENAPI_COMPAT:-false}:false"; do
               IFS=: read -r gate value default <<< "$entry"
               if [ "$value" != "$default" ]; then
                 echo "::warning title=harness-gates::The $gate input is ignored with use-verify. See the od-harness verify guide for check configuration."
@@ -314,6 +320,9 @@ jobs:
             fi
             if [ "$HARNESS_UNUSED" = true ]; then
               commands+=("$run_bin od-harness unused --base \"\$HARNESS_BASE_REF\"")
+            fi
+            if [ "${HARNESS_OPENAPI_COMPAT:-false}" = true ]; then
+              commands+=("$run_bin od-harness openapi-compat --base \"\$HARNESS_BASE_REF\"")
             fi
           fi
           while IFS= read -r command || [ -n "$command" ]; do

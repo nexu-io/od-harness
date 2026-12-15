@@ -19,6 +19,7 @@ od-harness verify --ci --base "$HARNESS_BASE_REF"
 | Repository commands | Entries marked `quick: true` whose `when` matches                          | According to `when`                                    | All entries                              |
 | Runtime evidence    | Validate matching receipts, capture with `--evidence`                      | Same as quick                                          | Capture matching entries with `ci: true` |
 | Clones and unused   | Skipped                                                                    | When enabled                                           | When enabled                             |
+| OpenAPI compat      | When enabled                                                               | When enabled                                           | When enabled                             |
 | Tests               | Skipped                                                                    | Matching tests and changed tests for affected projects | All configured test projects             |
 
 Quick and default mode compare the working tree with the merge base of `HEAD` and the selected ref. This includes committed, staged, unstaged and unignored untracked changes. Local lint runs on files that still exist. A deleted source file can trigger typecheck, surviving related tests and extras for its path. Verify skips a local test project if its only candidates are deleted and no matching tests survive. Deletions still participate in the ratchet and can trigger a check for broken instruction references. Git compares changed lines as text, including files marked `binary` or `-diff`. When Oxlint reports a rule above its frozen count, verify identifies diagnostics on changed lines and groups the other occurrences.
@@ -111,7 +112,7 @@ Set repository-specific checks in the owner-reviewed `.harness/config.json`. A r
 }
 ```
 
-- `lint`, `size` and `ratchet` default to true. `clones` and `unused` default to false, matching the default workflow inputs. Set the booleans to match the gates enabled in CI.
+- `lint`, `size` and `ratchet` default to true. `clones`, `unused` and `openapiCompat` default to false, matching the default workflow inputs. Set the booleans to match the gates enabled in CI. [OpenAPI compatibility gate](openapi-compat.md)
 - `prepare` commands run in order before selected typechecks and tests. `when` accepts `typecheck`, `tests` and `typecheck|tests` (the default). CI runs all preparation commands.
 - `typecheck[].paths` and `tests[].paths` select affected projects locally and default to all paths. Patterns are repository-relative and accept `*`, `**` and `?`. CI selects all projects.
 - `tests[].roots` adds directories, searched recursively, to the source file's own directory. For each changed JavaScript or TypeScript source, verify takes the basename before the first dot and looks for `<stem>*.test.*`. For example `Dock.view.tsx` matches `DockTabs.test.tsx`. Changed tests must be in project paths or roots and match the glob when one is configured. Verify passes absolute paths to the runner so it can select files below a custom Vitest root. A project with a current test candidate and zero matched files fails, as does a runner that reports zero tests or files.

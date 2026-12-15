@@ -1,0 +1,900 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { main } from "../../src/cli/main.ts";
+import { runOpenApiCompat } from "../../src/cli/openapi-compat.ts";
+import { diffOpenApi, parseOpenApiDocument } from "../../src/openapi/diff.ts";
+import { createRepo, type TempRepo } from "./repo.ts";
+
+const repos: TempRepo[] = [];
+
+function makeRepo(): TempRepo {
+  const repo = createRepo();
+  repos.push(repo);
+  return repo;
+}
+
+function runCli(args: string[], cwd: string): { code: number; stdout: string; stderr: string } {
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  vi.spyOn(console, "log").mockImplementation((line: unknown) => {
+    stdout.push(String(line));
+  });
+  vi.spyOn(console, "error").mockImplementation((line: unknown) => {
+    stderr.push(String(line));
+  });
+  const code = main(["openapi-compat", ...args], cwd);
+  return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
+}
+
+function simpleSpec(
+  requestSchema: Record<string, unknown>,
+  responseSchema: Record<string, unknown> = {
+    type: "object",
+    properties: { id: { type: "string" } },
+  },
+  components: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    openapi: "3.1.0",
+    info: { title: "Demo", version: "1.0.0" },
+    paths: {
+      "/v1/items": {
+        post: {
+          requestBody: {
+            required: false,
+            content: { "application/json": { schema: requestSchema } },
+          },
+          responses: {
+            "200": {
+              description: "ok",
+              content: { "application/json": { schema: responseSchema } },
+            },
+          },
+        },
+      },
+    },
+    ...(Object.keys(components).length > 0 ? { components } : {}),
+  };
+}
+
+afterEach(() => {
+  while (repos.length > 0) repos.pop()?.cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("openapi-compat config and target selection", () => {
+  it("rejects unknown keys in openapiCompat and spec entries with exit 2", () => {
+    const repo = makeRepo();
+    repo.write("specs/orders.json", JSON.stringify(simpleSpec({ type: "string" })));
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({ openapiCompat: { spec: ["specs/orders.json"] } }),
+    );
+    const base = repo.commit("base");
+
+    const topTypo = runCli(["--base", base], repo.dir);
+    expect(topTypo.code).toBe(2);
+    expect(topTypo.stderr).toContain("unknown key(s) in openapiCompat: spec");
+
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({ openapiCompat: { specs: [{ path: "specs/orders.json", typo: true }] } }),
+    );
+    const specTypo = runCli(["--base", base], repo.dir);
+    expect(specTypo.code).toBe(2);
+    expect(specTypo.stderr).toContain("unknown key(s) in openapiCompat.specs[0]: typo");
+  });
+
+  it("exits 2 when invoked with no configured specs and no --spec flag", async () => {
+    const repo = makeRepo();
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({ verify: { lint: false, size: false, ratchet: false, openapiCompat: true } }),
+    );
+    const base = repo.commit("base");
+
+    const direct = runCli(["--base", base], repo.dir);
+    expect(direct.code).toBe(2);
+    expect(direct.stderr).toContain("No OpenAPI specs selected");
+
+    vi.restoreAllMocks();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const verifyCode = await main(["verify", "--ci", "--base", base, "--format", "json"], repo.dir);
+    expect(verifyCode).toBe(2);
+  });
+
+  it("fails with exit 1 when a configured spec is removed from .harness/config.json", () => {
+    const repo = makeRepo();
+    repo.write("specs/orders.json", JSON.stringify(simpleSpec({ type: "string" })));
+    repo.write("specs/billing.json", JSON.stringify(simpleSpec({ type: "string" })));
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({ openapiCompat: { specs: ["specs/orders.json", "specs/billing.json"] } }),
+    );
+    const base = repo.commit("base");
+
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({ openapiCompat: { specs: ["specs/orders.json"] } }),
+    );
+    const result = runCli(["--base", base, "--format", "json"], repo.dir);
+    expect(result.code).toBe(1);
+    const report = JSON.parse(result.stdout) as { diagnostics: { rule: string }[] };
+    expect(report.diagnostics.map((d) => d.rule)).toEqual([
+      "openapi-compat/removed-configured-spec",
+    ]);
+  });
+
+  it("preserves per-spec settings when selecting a configured path with --spec", () => {
+    const repo = makeRepo();
+    repo.write(
+      "specs/orders.json",
+      JSON.stringify(
+        simpleSpec({ type: "object", properties: { utm_source: { type: "string" } } }),
+      ),
+    );
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({
+        openapiCompat: {
+          mode: "enforce",
+          specs: [
+            {
+              id: "orders-api",
+              path: "specs/orders.json",
+              mode: "shadow",
+              openEnumFields: ["utm_*"],
+            },
+          ],
+        },
+      }),
+    );
+    const base = repo.commit("base");
+
+    repo.write(
+      "specs/orders.json",
+      JSON.stringify(
+        simpleSpec({
+          type: "object",
+          properties: { utm_source: { type: "string", enum: ["google"] } },
+        }),
+      ),
+    );
+    const result = runCli(
+      ["--base", base, "--spec", "specs/orders.json", "--format", "json"],
+      repo.dir,
+    );
+    expect(result.code).toBe(0);
+    const report = JSON.parse(result.stdout) as {
+      ok: boolean;
+      diagnostics: { rule: string; severity: string; message: string }[];
+    };
+    expect(report.ok).toBe(true);
+    expect(report.diagnostics.map((d) => d.rule)).toEqual([
+      "openapi-compat/narrowed-request-to-enum",
+      "openapi-compat/closed-enum-on-open-field",
+    ]);
+    for (const item of report.diagnostics) {
+      expect(item.severity).toBe("notice");
+      expect(item.message).toContain("[orders-api]");
+    }
+  });
+
+  it("checks openEnumFields policy changes even when the OpenAPI spec is byte-identical", () => {
+    const repo = makeRepo();
+    repo.write(
+      "specs/orders.json",
+      JSON.stringify(
+        simpleSpec({
+          type: "object",
+          properties: { utm_source: { type: "string", enum: ["google", "direct"] } },
+        }),
+      ),
+    );
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({ openapiCompat: { specs: ["specs/orders.json"] } }),
+    );
+    const base = repo.commit("base");
+
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({
+        openapiCompat: { openEnumFields: ["utm_*"], specs: ["specs/orders.json"] },
+      }),
+    );
+    const result = runCli(["--base", base, "--format", "json"], repo.dir);
+    expect(result.code).toBe(1);
+    const report = JSON.parse(result.stdout) as { diagnostics: { rule: string }[] };
+    expect(report.diagnostics.map((d) => d.rule)).toEqual([
+      "openapi-compat/closed-enum-on-open-field",
+    ]);
+  });
+});
+
+describe("effective bounds and unconstrained vs null-only schemas", () => {
+  it("fails when adding the first minLength: 1 on a string request", () => {
+    const repo = makeRepo();
+    repo.write("specs/orders.json", JSON.stringify(simpleSpec({ type: "string" })));
+    const base = repo.commit("base");
+
+    repo.write("specs/orders.json", JSON.stringify(simpleSpec({ type: "string", minLength: 1 })));
+    const result = runCli(
+      ["--base", base, "--spec", "specs/orders.json", "--format", "json"],
+      repo.dir,
+    );
+    expect(result.code).toBe(1);
+    const report = JSON.parse(result.stdout) as { diagnostics: { rule: string }[] };
+    expect(report.diagnostics.map((d) => d.rule)).toEqual([
+      "openapi-compat/tightened-request-constraint",
+    ]);
+  });
+
+  it("allows adding minLength: 0 because it does not reject empty strings", () => {
+    const findings = diffOpenApi(
+      parseOpenApiDocument(JSON.stringify(simpleSpec({ type: "string" })), "base.json"),
+      parseOpenApiDocument(
+        JSON.stringify(simpleSpec({ type: "string", minLength: 0 })),
+        "head.json",
+      ),
+    );
+    expect(findings).toEqual([]);
+  });
+
+  it("distinguishes unconstrained schemas from null-only schemas in both request and response", () => {
+    const reqNarrowed = diffOpenApi(
+      parseOpenApiDocument(JSON.stringify(simpleSpec({})), "base.json"),
+      parseOpenApiDocument(JSON.stringify(simpleSpec({ type: "null" })), "head.json"),
+    );
+    expect(reqNarrowed.map((f) => f.rule)).toEqual(["incompatible-request-type"]);
+
+    const nullToString = diffOpenApi(
+      parseOpenApiDocument(JSON.stringify(simpleSpec({ type: "null" })), "base.json"),
+      parseOpenApiDocument(JSON.stringify(simpleSpec({ type: "string" })), "head.json"),
+    );
+    expect(nullToString.map((f) => f.rule)).toEqual(["incompatible-request-type"]);
+
+    const resWidened = diffOpenApi(
+      parseOpenApiDocument(
+        JSON.stringify(simpleSpec({ type: "string" }, { type: "null" })),
+        "base.json",
+      ),
+      parseOpenApiDocument(JSON.stringify(simpleSpec({ type: "string" }, {})), "head.json"),
+    );
+    expect(resWidened.map((f) => f.rule)).toEqual(["incompatible-response-type"]);
+  });
+});
+
+describe("request bodies, media types and 2XX responses", () => {
+  it("fails when removing the whole requestBody", () => {
+    const repo = makeRepo();
+    const baseSpec = simpleSpec({ type: "object", properties: { name: { type: "string" } } });
+    repo.write("specs/orders.json", JSON.stringify(baseSpec));
+    const base = repo.commit("base");
+
+    const headSpec = structuredClone(baseSpec);
+    delete (headSpec.paths as Record<string, Record<string, Record<string, unknown>>>)["/v1/items"]!
+      .post!.requestBody;
+    repo.write("specs/orders.json", JSON.stringify(headSpec));
+
+    const result = runCli(
+      ["--base", base, "--spec", "specs/orders.json", "--format", "json"],
+      repo.dir,
+    );
+    expect(result.code).toBe(1);
+    const report = JSON.parse(result.stdout) as { diagnostics: { rule: string }[] };
+    expect(report.diagnostics.map((d) => d.rule)).toEqual(["openapi-compat/removed-request-body"]);
+  });
+
+  it("passes when keeping a request media type and dropping only its schema", () => {
+    const repo = makeRepo();
+    const baseSpec = simpleSpec({ type: "object", properties: { name: { type: "string" } } });
+    repo.write("specs/orders.json", JSON.stringify(baseSpec));
+    const base = repo.commit("base");
+
+    const headSpec = structuredClone(baseSpec);
+    const media = (
+      headSpec.paths as Record<
+        string,
+        Record<string, Record<string, Record<string, Record<string, Record<string, unknown>>>>>
+      >
+    )["/v1/items"]!.post!.requestBody!.content!["application/json"]!;
+    delete media.schema;
+    repo.write("specs/orders.json", JSON.stringify(headSpec));
+
+    const result = runCli(
+      ["--base", base, "--spec", "specs/orders.json", "--format", "json"],
+      repo.dir,
+    );
+    expect(result.code).toBe(0);
+    const report = JSON.parse(result.stdout) as { diagnostics: unknown[] };
+    expect(report.diagnostics).toEqual([]);
+  });
+
+  it("checks 2XX wildcard responses for removed status and removed properties", () => {
+    const baseDoc = {
+      openapi: "3.1.0",
+      paths: {
+        "/v1/items": {
+          get: {
+            responses: {
+              "2XX": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", properties: { id: { type: "string" } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const droppedProp = structuredClone(baseDoc);
+    delete (
+      droppedProp.paths["/v1/items"].get.responses["2XX"].content["application/json"].schema
+        .properties as Record<string, unknown>
+    ).id;
+
+    const findings = diffOpenApi(
+      parseOpenApiDocument(JSON.stringify(baseDoc), "base.json"),
+      parseOpenApiDocument(JSON.stringify(droppedProp), "head.json"),
+    );
+    expect(findings.map((f) => f.rule)).toEqual(["removed-response-property"]);
+  });
+});
+
+describe("unions, allOf bounds and OpenAPI 3.1 $ref siblings", () => {
+  it("fails when dropping the integer branch of a string-or-integer request union", () => {
+    const repo = makeRepo();
+    repo.write(
+      "specs/orders.json",
+      JSON.stringify(simpleSpec({ oneOf: [{ type: "string" }, { type: "integer" }] })),
+    );
+    const base = repo.commit("base");
+
+    repo.write("specs/orders.json", JSON.stringify(simpleSpec({ oneOf: [{ type: "string" }] })));
+    const result = runCli(
+      ["--base", base, "--spec", "specs/orders.json", "--format", "json"],
+      repo.dir,
+    );
+    expect(result.code).toBe(1);
+    const report = JSON.parse(result.stdout) as { diagnostics: { rule: string }[] };
+    expect(report.diagnostics.map((d) => d.rule)).toEqual([
+      "openapi-compat/removed-request-union-branch",
+    ]);
+  });
+
+  it("fails when adding a bound through allOf", () => {
+    const repo = makeRepo();
+    repo.write("specs/orders.json", JSON.stringify(simpleSpec({ type: "string" })));
+    const base = repo.commit("base");
+
+    repo.write(
+      "specs/orders.json",
+      JSON.stringify(simpleSpec({ allOf: [{ type: "string" }, { minLength: 2 }] })),
+    );
+    const result = runCli(
+      ["--base", base, "--spec", "specs/orders.json", "--format", "json"],
+      repo.dir,
+    );
+    expect(result.code).toBe(1);
+    const report = JSON.parse(result.stdout) as { diagnostics: { rule: string }[] };
+    expect(report.diagnostics.map((d) => d.rule)).toEqual([
+      "openapi-compat/tightened-request-constraint",
+    ]);
+  });
+
+  it("fails when adding an enum beside an OpenAPI 3.1 $ref", () => {
+    const repo = makeRepo();
+    const components = { schemas: { Tag: { type: "string" } } };
+    repo.write(
+      "specs/orders.json",
+      JSON.stringify(simpleSpec({ $ref: "#/components/schemas/Tag" }, undefined, components)),
+    );
+    const base = repo.commit("base");
+
+    repo.write(
+      "specs/orders.json",
+      JSON.stringify(
+        simpleSpec({ $ref: "#/components/schemas/Tag", enum: ["a"] }, undefined, components),
+      ),
+    );
+    const result = runCli(
+      ["--base", base, "--spec", "specs/orders.json", "--format", "json"],
+      repo.dir,
+    );
+    expect(result.code).toBe(1);
+    const report = JSON.parse(result.stdout) as { diagnostics: { rule: string }[] };
+    expect(report.diagnostics.map((d) => d.rule)).toEqual([
+      "openapi-compat/narrowed-request-to-enum",
+    ]);
+  });
+
+  it("explicitly flags unsupported schema comparisons instead of silently passing", () => {
+    const findings = diffOpenApi(
+      parseOpenApiDocument(JSON.stringify(simpleSpec({ type: "string" })), "base.json"),
+      parseOpenApiDocument(
+        JSON.stringify(simpleSpec({ type: "string", not: { enum: ["reserved"] } })),
+        "head.json",
+      ),
+    );
+    expect(findings.map((f) => f.rule)).toEqual(["unsupported-schema-comparison"]);
+  });
+});
+
+describe("external $ref handling and recursive allOf cycles", () => {
+  it("keeps unchanged external 200 response references passing after a metadata-only edit", () => {
+    const repo = makeRepo();
+    const baseSpec = {
+      openapi: "3.1.0",
+      info: { title: "Orders", version: "1.0.0" },
+      paths: {
+        "/v1/orders": {
+          get: { responses: { "200": { $ref: "./common.yaml#/components/responses/Ok" } } },
+        },
+      },
+    };
+    repo.write("specs/orders.json", JSON.stringify(baseSpec));
+    const base = repo.commit("base");
+
+    const metadataOnly = structuredClone(baseSpec);
+    metadataOnly.info.title = "Orders API";
+    repo.write("specs/orders.json", JSON.stringify(metadataOnly));
+
+    const unchanged = runCli(
+      ["--base", base, "--spec", "specs/orders.json", "--format", "json"],
+      repo.dir,
+    );
+    expect(unchanged.code).toBe(0);
+    expect((JSON.parse(unchanged.stdout) as { diagnostics: unknown[] }).diagnostics).toEqual([]);
+
+    const changedRef = structuredClone(baseSpec);
+    changedRef.paths["/v1/orders"].get.responses["200"].$ref =
+      "./common.yaml#/components/responses/OkV2";
+    repo.write("specs/orders.json", JSON.stringify(changedRef));
+
+    const changed = runCli(
+      ["--base", base, "--spec", "specs/orders.json", "--format", "json"],
+      repo.dir,
+    );
+    expect(changed.code).toBe(1);
+    const report = JSON.parse(changed.stdout) as { diagnostics: { rule: string }[] };
+    expect(report.diagnostics.map((d) => d.rule)).toEqual(["openapi-compat/unresolved-ref"]);
+  });
+
+  it("handles recursive allOf schemas without overflowing the stack", () => {
+    const baseSpec = simpleSpec(
+      { $ref: "#/components/schemas/Recursive" },
+      { $ref: "#/components/schemas/Recursive" },
+      {
+        schemas: {
+          Recursive: {
+            allOf: [
+              { $ref: "#/components/schemas/Recursive" },
+              { type: "object", properties: { name: { type: "string" } } },
+            ],
+          },
+        },
+      },
+    );
+    const headSpec = structuredClone(baseSpec);
+    (headSpec.info as Record<string, string>).version = "1.0.1";
+
+    const findings = diffOpenApi(
+      parseOpenApiDocument(JSON.stringify(baseSpec), "base.json"),
+      parseOpenApiDocument(JSON.stringify(headSpec), "head.json"),
+    );
+    expect(findings).toEqual([]);
+  });
+});
+
+describe("YAML specs, forward notices, renames and verify integration", () => {
+  it("reports forward rollout notices with exit 0 and follows git renames", () => {
+    const repo = makeRepo();
+    repo.write(
+      "specs/old.yaml",
+      [
+        "openapi: '3.0.3'",
+        "paths:",
+        "  /v1/orders:",
+        "    post:",
+        "      requestBody:",
+        "        content:",
+        "          application/json:",
+        "            schema:",
+        "              type: object",
+        "              properties:",
+        "                channel:",
+        "                  type: string",
+        "                  enum: [web, ios]",
+        "      responses:",
+        "        '200':",
+        "          description: ok",
+      ].join("\n") + "\n",
+    );
+    const base = repo.commit("base");
+
+    repo.move("specs/old.yaml", "specs/orders.yaml");
+    repo.write(
+      "specs/orders.yaml",
+      [
+        "openapi: '3.0.3'",
+        "paths:",
+        "  /v1/orders:",
+        "    post:",
+        "      requestBody:",
+        "        content:",
+        "          application/json:",
+        "            schema:",
+        "              type: object",
+        "              properties:",
+        "                channel:",
+        "                  type: string",
+        "                  enum: [web, ios, android]",
+        "      responses:",
+        "        '200':",
+        "          description: ok",
+      ].join("\n") + "\n",
+    );
+    repo.stage("specs/orders.yaml");
+
+    const moved = runOpenApiCompat({ cwd: repo.dir, base, specs: ["specs/orders.yaml"] });
+    expect(moved.ok).toBe(true);
+    expect(moved.diagnostics.map((d) => d.rule)).toEqual(["openapi-compat/added-request-enum"]);
+  });
+
+  it("runs inside od-harness verify when verify.openapiCompat is enabled", async () => {
+    const repo = makeRepo();
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({
+        openapiCompat: { mode: "enforce", specs: ["specs/orders.json"] },
+        verify: { lint: false, size: false, ratchet: false, openapiCompat: true },
+      }),
+    );
+    repo.write("specs/orders.json", JSON.stringify(simpleSpec({ type: "string" })));
+    const base = repo.commit("base");
+
+    const broken = simpleSpec({ type: "string" });
+    delete (broken.paths as Record<string, unknown>)["/v1/items"];
+    repo.write("specs/orders.json", JSON.stringify(broken));
+
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => {
+      logs.push(String(line));
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const exitCode = await main(["verify", "--ci", "--base", base, "--format", "json"], repo.dir);
+    expect(exitCode).toBe(1);
+    const report = JSON.parse(logs.join("\n")) as {
+      ok: boolean;
+      checks: { id: string; status: string }[];
+    };
+    expect(report.ok).toBe(false);
+    expect(report.checks.find((c) => c.id === "openapi-compat")?.status).toBe("failed");
+  });
+});
+
+type Schema = Record<string, unknown>;
+
+function expectCompatibility(before: Schema, after: Schema, code: 0 | 1, rules: string[]): void {
+  const repo = makeRepo();
+  repo.write("spec.json", JSON.stringify(before));
+  const base = repo.commit("base");
+  repo.write("spec.json", JSON.stringify(after));
+  const result = runCli(["--base", base, "--spec", "spec.json", "--format", "json"], repo.dir);
+  expect(result.code).toBe(code);
+  const report = JSON.parse(result.stdout) as { diagnostics: { rule: string; severity: string }[] };
+  expect(report.diagnostics.map(({ rule, severity }) => ({ rule, severity }))).toEqual(
+    rules.map((rule) => ({ rule: "openapi-compat/" + rule, severity: "error" })),
+  );
+}
+
+const textType = { type: "string" };
+const integerType = { type: "integer" };
+const fooRef = { $ref: "#/components/schemas/Foo" };
+const scalarUnion = { anyOf: [textType, integerType] };
+
+function referencedRequest(foo: Schema, request: Schema = fooRef): Schema {
+  return simpleSpec(request, textType, { schemas: { Foo: foo } });
+}
+
+function referencedResponse(foo: Schema): Schema {
+  return simpleSpec(textType, fooRef, { schemas: { Foo: foo } });
+}
+
+function operationSpec(operation: Schema, components: Schema = {}): Schema {
+  return { ...simpleSpec(textType), paths: { "/items": { post: operation } }, components };
+}
+
+function responseWith(properties: Schema): Schema {
+  return {
+    description: "ok",
+    content: {
+      "application/json": {
+        schema: { type: "object", properties, required: Object.keys(properties) },
+      },
+    },
+  };
+}
+
+const recursiveAllOf = (id: Schema) =>
+  referencedResponse({ allOf: [fooRef, { type: "object", properties: { id } }] });
+
+const success = responseWith({ id: textType });
+const remote = (name: string) => ({ $ref: "https://example.invalid/" + name + ".yaml" });
+const externalParameter = (target: string) =>
+  operationSpec(
+    { parameters: [{ $ref: "#/components/parameters/Q" }], responses: { 200: success } },
+    { parameters: { Q: remote(target) } },
+  );
+
+const version30Request = (request: Schema) => ({
+  ...referencedRequest(textType, request),
+  openapi: "3.0.3",
+});
+
+const headerSpec = (name: string) =>
+  operationSpec({
+    parameters: [{ name, in: "header", required: true, schema: textType }],
+    responses: { 200: { description: "ok" } },
+  });
+
+describe("OpenAPI schema comparisons across versions", () => {
+  it("checks minLength outside anyOf", () => {
+    expectCompatibility(simpleSpec(scalarUnion), simpleSpec({ ...scalarUnion, minLength: 1 }), 1, [
+      "tightened-request-constraint",
+    ]);
+  });
+
+  it("checks enum removals outside anyOf", () => {
+    expectCompatibility(
+      simpleSpec({ ...scalarUnion, enum: ["A", "B"] }),
+      simpleSpec({ ...scalarUnion, enum: ["A"] }),
+      1,
+      ["removed-request-enum"],
+    );
+  });
+
+  it("checks type narrowing outside anyOf", () => {
+    expectCompatibility(
+      simpleSpec(scalarUnion),
+      simpleSpec({ ...scalarUnion, type: "string" }),
+      1,
+      ["incompatible-request-type"],
+    );
+  });
+
+  it("checks required properties outside an unchanged union", () => {
+    const schema = { anyOf: [{ type: "object" }, textType], properties: { q: textType } };
+    expectCompatibility(simpleSpec(schema), simpleSpec({ ...schema, required: ["q"] }), 1, [
+      "request-property-became-required",
+    ]);
+  });
+
+  it("flags overlapping oneOf branches when integers also match number", () => {
+    const branches = [textType, { type: "number" }];
+    expectCompatibility(
+      simpleSpec({ oneOf: branches }),
+      simpleSpec({ oneOf: [...branches, integerType] }),
+      1,
+      ["unsupported-schema-comparison"],
+    );
+  });
+
+  it("flags a new not constraint behind a stable reference", () => {
+    expectCompatibility(
+      referencedRequest(textType),
+      referencedRequest({ ...textType, not: { enum: ["bad"] } }),
+      1,
+      ["unsupported-schema-comparison"],
+    );
+  });
+
+  it("checks component changes behind unchanged object union references", () => {
+    const branch = { type: "object", properties: { q: textType } };
+    const request = { anyOf: [fooRef, textType] };
+    expectCompatibility(
+      referencedRequest(branch, request),
+      referencedRequest({ ...branch, required: ["q"] }, request),
+      1,
+      ["unsupported-schema-comparison"],
+    );
+  });
+
+  it("keeps unchanged recursive union components passing", () => {
+    const branch = { type: "object", properties: { child: fooRef } };
+    const before = referencedRequest(branch, { anyOf: [fooRef, textType] });
+    expectCompatibility(before, { ...before, info: { title: "new", version: "2" } }, 0, []);
+  });
+
+  const recursive = {
+    type: "object",
+    properties: { child: fooRef, id: textType },
+    required: ["id"],
+  };
+  it("reports changed constraints beyond the comparison depth limit", () => {
+    let before: Schema = { ...textType, enum: ["A", "B"] };
+    let after: Schema = { ...textType, enum: ["A"] };
+    for (let i = 0; i < 13; i++) {
+      before = { type: "object", properties: { child: before } };
+      after = { type: "object", properties: { child: after } };
+    }
+    expectCompatibility(simpleSpec(before), simpleSpec(after), 1, [
+      "unsupported-schema-comparison",
+    ]);
+  });
+
+  it("checks a recursive response child replaced by a string", () => {
+    expectCompatibility(
+      referencedResponse(recursive),
+      referencedResponse({ ...recursive, properties: { child: textType, id: textType } }),
+      1,
+      ["incompatible-response-type"],
+    );
+  });
+
+  it("allows widening a recursive request child to an unconstrained schema", () => {
+    expectCompatibility(
+      referencedRequest(recursive),
+      referencedRequest({ ...recursive, properties: { child: {}, id: textType } }),
+      0,
+      [],
+    );
+  });
+
+  it("terminates when the same recursive response pair repeats", () => {
+    const before = referencedResponse(recursive);
+    expectCompatibility(before, { ...before, info: { title: "new", version: "2" } }, 0, []);
+  });
+
+  it("checks changed fields alongside recursive allOf references", () => {
+    expectCompatibility(recursiveAllOf(textType), recursiveAllOf({ type: "number" }), 1, [
+      "incompatible-response-type",
+    ]);
+  });
+
+  it("does not skip distinct counterparts of the same recursive response", () => {
+    const before = referencedResponse(recursive);
+    const after = referencedResponse({
+      ...recursive,
+      properties: {
+        child: { type: "object", properties: { id: integerType, child: fooRef }, required: ["id"] },
+        id: textType,
+      },
+    });
+    expectCompatibility(before, after, 1, ["incompatible-response-type"]);
+  });
+});
+
+describe("OpenAPI effective responses and offline references", () => {
+  it("checks explicit 200 overrides against the previous 2XX fallback", () => {
+    expectCompatibility(
+      operationSpec({ responses: { "2XX": success } }),
+      operationSpec({ responses: { "2XX": success, 200: responseWith({}) } }),
+      1,
+      ["removed-response-property"],
+    );
+  });
+
+  it("accepts a matching 2XX fallback in place of 200", () => {
+    expectCompatibility(
+      operationSpec({ responses: { 200: success } }),
+      operationSpec({ responses: { "2XX": success } }),
+      0,
+      [],
+    );
+  });
+
+  it("checks remaining 2XX coverage when only 200 is retained", () => {
+    expectCompatibility(
+      operationSpec({ responses: { "2XX": success } }),
+      operationSpec({ responses: { 200: success } }),
+      1,
+      ["removed-response-status"],
+    );
+  });
+
+  it("flags a new external success response", () => {
+    expectCompatibility(
+      operationSpec({ responses: { 200: success } }),
+      operationSpec({ responses: { 200: success, 201: remote("new") } }),
+      1,
+      ["unresolved-ref"],
+    );
+  });
+
+  it("compares final unresolved parameter targets behind local references", () => {
+    expectCompatibility(externalParameter("a"), externalParameter("b"), 1, ["unresolved-ref"]);
+  });
+
+  it("scans open enum fields behind local path references", () => {
+    const repo = makeRepo();
+    const spec = operationSpec({
+      requestBody: {
+        content: {
+          "application/json": {
+            schema: { type: "object", properties: { utm_id: { ...textType, enum: ["A"] } } },
+          },
+        },
+      },
+      responses: { 200: success },
+    });
+    const paths = spec.paths as Record<string, Schema>;
+    repo.write(
+      "spec.json",
+      JSON.stringify({
+        ...spec,
+        paths: { "/items": { $ref: "#/components/pathItems/Items" } },
+        components: { pathItems: { Items: paths["/items"] } },
+      }),
+    );
+    const base = repo.commit("base");
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({ openapiCompat: { specs: ["spec.json"], openEnumFields: ["utm_*"] } }),
+    );
+    const result = runCli(["--base", base, "--format", "json"], repo.dir);
+    expect(result.code).toBe(1);
+    const report = JSON.parse(result.stdout) as {
+      diagnostics: { rule: string; severity: string }[];
+    };
+    expect(report.diagnostics.map(({ rule, severity }) => [rule, severity])).toEqual([
+      ["openapi-compat/closed-enum-on-open-field", "error"],
+    ]);
+  });
+
+  it("flags a new optional property with an external reference", () => {
+    expectCompatibility(
+      simpleSpec({ type: "object" }),
+      simpleSpec({ type: "object", properties: { note: remote("note") } }),
+      1,
+      ["unresolved-ref"],
+    );
+  });
+});
+
+describe("OpenAPI version and parameter semantics", () => {
+  it("ignores reference siblings in OpenAPI 3.0", () => {
+    expectCompatibility(
+      version30Request(fooRef),
+      version30Request({ ...fooRef, enum: ["A"] }),
+      0,
+      [],
+    );
+  });
+
+  it("allows changing an exclusive lower bound to the same inclusive bound", () => {
+    expectCompatibility(
+      simpleSpec({ type: "number", exclusiveMinimum: 0 }),
+      simpleSpec({ type: "number", minimum: 0 }),
+      0,
+      [],
+    );
+  });
+
+  it("allows a weaker exclusive minimum", () => {
+    expectCompatibility(
+      simpleSpec({ type: "number", minimum: 5 }),
+      simpleSpec({ type: "number", exclusiveMinimum: 0 }),
+      0,
+      [],
+    );
+  });
+
+  it("rejects excluding the previous inclusive maximum", () => {
+    expectCompatibility(
+      simpleSpec({ type: "number", maximum: 5 }),
+      simpleSpec({ type: "number", exclusiveMaximum: 5 }),
+      1,
+      ["tightened-request-constraint"],
+    );
+  });
+
+  it("matches header names without regard to case", () => {
+    expectCompatibility(headerSpec("X-ID"), headerSpec("x-id"), 0, []);
+  });
+});

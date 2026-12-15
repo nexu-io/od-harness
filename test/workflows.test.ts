@@ -50,7 +50,7 @@ describe("gates.yml", () => {
       expect(inputs[gate], gate).toMatchObject({ type: "boolean", default: true });
     }
     // Off in v1: callers turn them on when they upgrade; on by default is for v2.
-    for (const gate of ["clones", "unused"]) {
+    for (const gate of ["clones", "unused", "openapi-compat"]) {
       expect(inputs[gate], gate).toMatchObject({ type: "boolean", default: false });
     }
     expect(inputs.commands).toMatchObject({ type: "string", default: "" });
@@ -351,6 +351,20 @@ export -f stub pnpm npx
       "pnpm test",
     ]);
     expect(result.summary).toContain("All commands passed.");
+  });
+
+  it("runs openapi-compat only when opted in", () => {
+    const enabled = runGates({
+      HARNESS_LINT_SCOPE: "false",
+      HARNESS_LINT: "false",
+      HARNESS_SIZE: "false",
+      HARNESS_RATCHET: "false",
+      HARNESS_CLONES: "false",
+      HARNESS_UNUSED: "false",
+      HARNESS_OPENAPI_COMPAT: "true",
+    });
+    expect(enabled.status).toBe(0);
+    expect(enabled.log).toEqual(["pnpm exec od-harness openapi-compat --base abc123"]);
   });
 
   it("uses npx --no-install for npm and skips gates that are turned off", () => {
