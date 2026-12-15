@@ -1,0 +1,428 @@
+import { parse as parseYaml } from "yaml";
+import { EnvironmentError } from "../cli/git.ts";
+
+export interface OpenApiDocument {
+  openapi: string;
+  paths: Record<string, Record<string, unknown>>;
+  components?: Record<string, unknown> | undefined;
+}
+
+export type ResolvedNode =
+  | { status: "missing" }
+  | {
+      status: "resolved";
+      value: Record<string, unknown>;
+      seenRefs: Set<string>;
+      siblings?: Record<string, unknown> | undefined;
+    }
+  | {
+      status: "unresolved";
+      ref: string;
+      raw: Record<string, unknown>;
+    }
+  | {
+      status: "cycle";
+      ref: string;
+      seenRefs: Set<string>;
+    };
+
+export interface NormalizedSchema {
+  types: string[] | undefined;
+  enumValues: string[] | undefined;
+  properties: Map<string, Record<string, unknown>>;
+  required: Set<string>;
+  items: Record<string, unknown> | undefined;
+  additionalProperties: boolean | Record<string, unknown> | undefined;
+  minLength: number | undefined;
+  maxLength: number | undefined;
+  minimum: number | undefined;
+  maximum: number | undefined;
+  exclusiveMinimum: number | undefined;
+  exclusiveMaximum: number | undefined;
+  minItems: number | undefined;
+  maxItems: number | undefined;
+  patterns: string[];
+  unionKind: "oneOf" | "anyOf" | undefined;
+  unionBranches: Record<string, unknown>[] | undefined;
+  unresolvedRefs: string[];
+  unsupportedKeywords: string[];
+  cycleRefs: string[];
+  seenRefs: Set<string>;
+}
+
+const UNSUPPORTED_SCHEMA_KEYWORDS = ["not", "if", "then", "else", "dependentSchemas"] as const;
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function parseOpenApiDocument(source: string, label: string): OpenApiDocument {
+  let parsed: unknown;
+  try {
+    parsed = label.toLowerCase().endsWith(".json")
+      ? JSON.parse(source)
+      : parseYaml(source, { strict: true, uniqueKeys: true });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.split("\n")[0] : String(error);
+    throw new EnvironmentError(`invalid OpenAPI document ${JSON.stringify(label)}: ${detail}`);
+  }
+  if (!isRecord(parsed) || typeof parsed.openapi !== "string" || !parsed.openapi.startsWith("3.")) {
+    throw new EnvironmentError(
+      `unsupported OpenAPI document ${JSON.stringify(label)}: expected an OpenAPI 3.x object`,
+    );
+  }
+  const paths = isRecord(parsed.paths)
+    ? (parsed.paths as Record<string, Record<string, unknown>>)
+    : {};
+  return {
+    openapi: parsed.openapi,
+    paths,
+    components: isRecord(parsed.components) ? parsed.components : undefined,
+  };
+}
+
+function resolveLocalPointer(root: Record<string, unknown>, ref: string): unknown {
+  if (!ref.startsWith("#/")) return undefined;
+  let current: unknown = root;
+  for (const segment of ref.slice(2).split("/")) {
+    if (!isRecord(current)) return undefined;
+    const key = segment.replaceAll("~1", "/").replaceAll("~0", "~");
+    current = current[key];
+  }
+  return current;
+}
+
+function extractSiblings(raw: Record<string, unknown>): Record<string, unknown> | undefined {
+  const entries = Object.entries(raw).filter(([key]) => key !== "$ref");
+  if (entries.length === 0) return undefined;
+  return Object.fromEntries(entries);
+}
+
+export function resolveNode(
+  doc: OpenApiDocument,
+  input: unknown,
+  seenRefs: ReadonlySet<string> = new Set(),
+): ResolvedNode {
+  if (!isRecord(input)) return { status: "missing" };
+  if (typeof input.$ref !== "string") {
+    return { status: "resolved", value: input, seenRefs: new Set(seenRefs) };
+  }
+  const ref = input.$ref;
+  if (seenRefs.has(ref)) {
+    return { status: "cycle", ref, seenRefs: new Set(seenRefs) };
+  }
+  const target = resolveLocalPointer(doc as unknown as Record<string, unknown>, ref);
+  if (!isRecord(target)) {
+    return { status: "unresolved", ref, raw: input };
+  }
+  const nextSeen = new Set(seenRefs);
+  nextSeen.add(ref);
+  const siblings = extractSiblings(input);
+  const resolved = resolveNode(doc, target, nextSeen);
+  if (resolved.status === "resolved") {
+    if (!siblings) return resolved;
+    const mergedSiblings = resolved.siblings ? { allOf: [resolved.siblings, siblings] } : siblings;
+    return {
+      status: "resolved",
+      value: resolved.value,
+      seenRefs: resolved.seenRefs,
+      siblings: mergedSiblings,
+    };
+  }
+  if (resolved.status === "unresolved") {
+    return { status: "unresolved", ref: resolved.ref, raw: input };
+  }
+  return resolved;
+}
+
+export function stableSerialize(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(",")}]`;
+  if (isRecord(value)) {
+    const keys = Object.keys(value).toSorted();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableSerialize(value[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function collectTypes(raw: Record<string, unknown>): string[] | undefined {
+  const hasType = raw.type !== undefined;
+  const nullable = raw.nullable === true;
+  if (!hasType) return undefined;
+  const types: string[] = [];
+  if (typeof raw.type === "string") types.push(raw.type);
+  else if (Array.isArray(raw.type)) {
+    for (const item of raw.type) {
+      if (typeof item === "string") types.push(item);
+    }
+  }
+  if (nullable && !types.includes("null")) types.push("null");
+  return types.length > 0 ? [...new Set(types)].toSorted() : undefined;
+}
+
+function intersectTypes(
+  left: string[] | undefined,
+  right: string[] | undefined,
+): string[] | undefined {
+  if (left === undefined) return right;
+  if (right === undefined) return left;
+  const out = new Set<string>();
+  for (const a of left) {
+    if (right.includes(a)) out.add(a);
+    else if (a === "integer" && right.includes("number")) out.add("integer");
+  }
+  for (const b of right) {
+    if (b === "integer" && left.includes("number")) out.add("integer");
+  }
+  return [...out].toSorted();
+}
+
+function enumStrings(raw: Record<string, unknown>): string[] | undefined {
+  if (!Array.isArray(raw.enum)) return undefined;
+  return [...new Set(raw.enum.map((item) => stableSerialize(item)))].toSorted();
+}
+
+function maxDefined(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return Math.max(a, b);
+}
+
+function minDefined(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return Math.min(a, b);
+}
+
+function emptySchema(seenRefs: Set<string>): NormalizedSchema {
+  return {
+    types: undefined,
+    enumValues: undefined,
+    properties: new Map(),
+    required: new Set(),
+    items: undefined,
+    additionalProperties: undefined,
+    minLength: undefined,
+    maxLength: undefined,
+    minimum: undefined,
+    maximum: undefined,
+    exclusiveMinimum: undefined,
+    exclusiveMaximum: undefined,
+    minItems: undefined,
+    maxItems: undefined,
+    patterns: [],
+    unionKind: undefined,
+    unionBranches: undefined,
+    unresolvedRefs: [],
+    unsupportedKeywords: [],
+    cycleRefs: [],
+    seenRefs,
+  };
+}
+
+function mergeNormalized(base: NormalizedSchema, extra: NormalizedSchema): NormalizedSchema {
+  const properties = new Map(base.properties);
+  for (const [name, prop] of extra.properties) {
+    const existing = properties.get(name);
+    properties.set(name, existing ? { allOf: [existing, prop] } : prop);
+  }
+  const required = new Set([...base.required, ...extra.required]);
+  const enumValues =
+    base.enumValues && extra.enumValues
+      ? base.enumValues.filter((v) => extra.enumValues?.includes(v))
+      : (base.enumValues ?? extra.enumValues);
+  const patterns = [...new Set([...base.patterns, ...extra.patterns])].toSorted();
+  const unresolvedRefs = [...new Set([...base.unresolvedRefs, ...extra.unresolvedRefs])].toSorted();
+  const rawUnsupported = [...new Set([...base.unsupportedKeywords, ...extra.unsupportedKeywords])];
+  const cycleRefs = [...new Set([...base.cycleRefs, ...extra.cycleRefs])].toSorted();
+
+  let unionKind = base.unionKind ?? extra.unionKind;
+  let unionBranches = base.unionBranches ?? extra.unionBranches;
+  if (base.unionBranches && extra.unionBranches) {
+    unionKind = undefined;
+    unionBranches = undefined;
+    if (!rawUnsupported.includes("composed-union")) rawUnsupported.push("composed-union");
+  }
+  const unsupportedKeywords = rawUnsupported.toSorted();
+
+  const additionalProperties =
+    base.additionalProperties === false || extra.additionalProperties === false
+      ? false
+      : (extra.additionalProperties ?? base.additionalProperties);
+
+  return {
+    types: intersectTypes(base.types, extra.types),
+    enumValues,
+    properties,
+    required,
+    items:
+      base.items && extra.items
+        ? { allOf: [base.items, extra.items] }
+        : (base.items ?? extra.items),
+    additionalProperties,
+    minLength: maxDefined(base.minLength, extra.minLength),
+    maxLength: minDefined(base.maxLength, extra.maxLength),
+    minimum: maxDefined(base.minimum, extra.minimum),
+    maximum: minDefined(base.maximum, extra.maximum),
+    exclusiveMinimum: maxDefined(base.exclusiveMinimum, extra.exclusiveMinimum),
+    exclusiveMaximum: minDefined(base.exclusiveMaximum, extra.exclusiveMaximum),
+    minItems: maxDefined(base.minItems, extra.minItems),
+    maxItems: minDefined(base.maxItems, extra.maxItems),
+    patterns,
+    unionKind,
+    unionBranches,
+    unresolvedRefs,
+    unsupportedKeywords,
+    cycleRefs,
+    seenRefs: new Set([...base.seenRefs, ...extra.seenRefs]),
+  };
+}
+
+function extractDirectSchema(
+  doc: OpenApiDocument,
+  raw: Record<string, unknown>,
+  seenRefs: Set<string>,
+): NormalizedSchema {
+  let minimum = typeof raw.minimum === "number" ? raw.minimum : undefined;
+  let maximum = typeof raw.maximum === "number" ? raw.maximum : undefined;
+  let exclusiveMinimum =
+    typeof raw.exclusiveMinimum === "number" ? raw.exclusiveMinimum : undefined;
+  let exclusiveMaximum =
+    typeof raw.exclusiveMaximum === "number" ? raw.exclusiveMaximum : undefined;
+  if (raw.exclusiveMinimum === true && minimum !== undefined) {
+    exclusiveMinimum = minimum;
+    minimum = undefined;
+  }
+  if (raw.exclusiveMaximum === true && maximum !== undefined) {
+    exclusiveMaximum = maximum;
+    maximum = undefined;
+  }
+
+  const unsupported: string[] = [];
+  for (const kw of UNSUPPORTED_SCHEMA_KEYWORDS) {
+    if (raw[kw] !== undefined) unsupported.push(kw);
+  }
+
+  const oneOf = Array.isArray(raw.oneOf) ? raw.oneOf.filter(isRecord) : undefined;
+  const anyOf = Array.isArray(raw.anyOf) ? raw.anyOf.filter(isRecord) : undefined;
+  let unionKind: "oneOf" | "anyOf" | undefined;
+  let unionBranches: Record<string, unknown>[] | undefined;
+  if (oneOf && anyOf) {
+    unsupported.push("oneOf+anyOf");
+  } else if (oneOf && oneOf.length > 0) {
+    unionKind = "oneOf";
+    unionBranches = oneOf;
+  } else if (anyOf && anyOf.length > 0) {
+    unionKind = "anyOf";
+    unionBranches = anyOf;
+  }
+
+  let result: NormalizedSchema = {
+    ...emptySchema(seenRefs),
+    types: collectTypes(raw),
+    enumValues: enumStrings(raw),
+    items: isRecord(raw.items) ? raw.items : undefined,
+    additionalProperties:
+      typeof raw.additionalProperties === "boolean" || isRecord(raw.additionalProperties)
+        ? raw.additionalProperties
+        : undefined,
+    minLength: typeof raw.minLength === "number" ? raw.minLength : undefined,
+    maxLength: typeof raw.maxLength === "number" ? raw.maxLength : undefined,
+    minimum,
+    maximum,
+    exclusiveMinimum,
+    exclusiveMaximum,
+    minItems: typeof raw.minItems === "number" ? raw.minItems : undefined,
+    maxItems: typeof raw.maxItems === "number" ? raw.maxItems : undefined,
+    patterns: typeof raw.pattern === "string" ? [raw.pattern] : [],
+    unionKind,
+    unionBranches,
+    unsupportedKeywords: unsupported.toSorted(),
+  };
+
+  if (isRecord(raw.properties)) {
+    for (const [name, prop] of Object.entries(raw.properties)) {
+      if (isRecord(prop)) result.properties.set(name, prop);
+    }
+  }
+  if (Array.isArray(raw.required)) {
+    for (const name of raw.required) {
+      if (typeof name === "string") result.required.add(name);
+    }
+  }
+  if (Array.isArray(raw.allOf)) {
+    for (const branch of raw.allOf) {
+      result = mergeNormalized(result, normalizeSchema(doc, branch, seenRefs));
+    }
+  }
+  return result;
+}
+
+export function normalizeSchema(
+  doc: OpenApiDocument,
+  input: unknown,
+  seenRefs: ReadonlySet<string> = new Set(),
+): NormalizedSchema {
+  const resolved = resolveNode(doc, input, seenRefs);
+  if (resolved.status === "missing") return emptySchema(new Set(seenRefs));
+  if (resolved.status === "cycle") {
+    return { ...emptySchema(resolved.seenRefs), cycleRefs: [resolved.ref] };
+  }
+  if (resolved.status === "unresolved") {
+    const out = emptySchema(new Set(seenRefs));
+    out.unresolvedRefs = [resolved.ref];
+    const siblings = extractSiblings(resolved.raw);
+    return siblings ? mergeNormalized(out, extractDirectSchema(doc, siblings, out.seenRefs)) : out;
+  }
+  const base = extractDirectSchema(doc, resolved.value, resolved.seenRefs);
+  if (!resolved.siblings) return base;
+  return mergeNormalized(base, extractDirectSchema(doc, resolved.siblings, base.seenRefs));
+}
+
+export function isCompatibleType(baseType: string, headTypes: readonly string[]): boolean {
+  if (headTypes.includes(baseType)) return true;
+  return baseType === "integer" && headTypes.includes("number");
+}
+
+export function isScalarComparable(schema: NormalizedSchema): boolean {
+  return (
+    schema.properties.size === 0 &&
+    schema.items === undefined &&
+    schema.unionBranches === undefined &&
+    schema.unresolvedRefs.length === 0 &&
+    schema.unsupportedKeywords.length === 0 &&
+    schema.cycleRefs.length === 0
+  );
+}
+
+/** True when every value accepted by `narrower` is also accepted by `wider` (for scalar branches). */
+export function isScalarSubsumed(narrower: NormalizedSchema, wider: NormalizedSchema): boolean {
+  if (!isScalarComparable(narrower) || !isScalarComparable(wider)) return false;
+  if (wider.types !== undefined) {
+    if (narrower.types === undefined) return false;
+    if (narrower.types.some((t) => !isCompatibleType(t, wider.types!))) return false;
+  }
+  if (wider.enumValues !== undefined) {
+    if (narrower.enumValues === undefined) return false;
+    if (narrower.enumValues.some((v) => !wider.enumValues!.includes(v))) return false;
+  }
+  if (wider.minLength !== undefined && (narrower.minLength ?? 0) < wider.minLength) return false;
+  if (wider.maxLength !== undefined && (narrower.maxLength ?? Infinity) > wider.maxLength) {
+    return false;
+  }
+  if (wider.minimum !== undefined && (narrower.minimum ?? -Infinity) < wider.minimum) return false;
+  if (wider.maximum !== undefined && (narrower.maximum ?? Infinity) > wider.maximum) return false;
+  if (
+    wider.exclusiveMinimum !== undefined &&
+    (narrower.exclusiveMinimum ?? -Infinity) < wider.exclusiveMinimum
+  ) {
+    return false;
+  }
+  if (
+    wider.exclusiveMaximum !== undefined &&
+    (narrower.exclusiveMaximum ?? Infinity) > wider.exclusiveMaximum
+  ) {
+    return false;
+  }
+  if (wider.patterns.some((p) => !narrower.patterns.includes(p))) return false;
+  return true;
+}

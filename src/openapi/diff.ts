@@ -1,23 +1,14 @@
-import { parse as parseYaml } from "yaml";
-import { EnvironmentError } from "../cli/git.ts";
-import { matchesFieldPattern } from "./config.ts";
+import { type OpenApiDocument, isRecord, resolveNode, stableSerialize } from "./schema.ts";
+import {
+  type OpenApiFinding,
+  diffSchemas,
+  inspectOpenEnumSchema,
+  reportUnresolved,
+  sameUnresolvedNode,
+} from "./schema-diff.ts";
 
-type FindingDirection = "backward" | "forward" | "open-enum";
-
-export interface OpenApiFinding {
-  direction: FindingDirection;
-  rule: string;
-  location: string;
-  searchKey: string;
-  message: string;
-  fix: string;
-}
-
-export interface OpenApiDocument {
-  openapi: string;
-  paths: Record<string, Record<string, unknown>>;
-  components?: Record<string, unknown> | undefined;
-}
+export { parseOpenApiDocument } from "./schema.ts";
+export type { OpenApiFinding } from "./schema-diff.ts";
 
 interface ParameterSpec {
   name: string;
@@ -26,181 +17,36 @@ interface ParameterSpec {
   schema: Record<string, unknown> | undefined;
 }
 
-interface NormalizedSchema {
-  types: string[];
-  nullable: boolean;
-  enumValues: string[] | undefined;
-  properties: Map<string, Record<string, unknown>>;
-  required: Set<string>;
-  items: Record<string, unknown> | undefined;
-  additionalProperties: boolean | Record<string, unknown> | undefined;
-  minLength: number | undefined;
-  maxLength: number | undefined;
-  minimum: number | undefined;
-  maximum: number | undefined;
+interface MediaEntry {
+  raw: unknown;
+  schema: Record<string, unknown> | undefined;
+  unresolvedRef: string | undefined;
 }
 
 const HTTP_METHODS = ["get", "post", "put", "patch", "delete", "head", "options", "trace"] as const;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function parseOpenApiDocument(source: string, label: string): OpenApiDocument {
-  let parsed: unknown;
-  try {
-    parsed = label.toLowerCase().endsWith(".json")
-      ? JSON.parse(source)
-      : parseYaml(source, { strict: true, uniqueKeys: true });
-  } catch (error) {
-    const detail = error instanceof Error ? error.message.split("\n")[0] : String(error);
-    throw new EnvironmentError(`invalid OpenAPI document ${JSON.stringify(label)}: ${detail}`);
-  }
-  if (!isRecord(parsed) || typeof parsed.openapi !== "string" || !parsed.openapi.startsWith("3.")) {
-    throw new EnvironmentError(
-      `unsupported OpenAPI document ${JSON.stringify(label)}: expected an OpenAPI 3.x object`,
-    );
-  }
-  const paths = isRecord(parsed.paths)
-    ? (parsed.paths as Record<string, Record<string, unknown>>)
-    : {};
-  return {
-    openapi: parsed.openapi,
-    paths,
-    components: isRecord(parsed.components) ? parsed.components : undefined,
-  };
-}
-
-function resolvePointer(root: Record<string, unknown>, ref: string): unknown {
-  if (!ref.startsWith("#/")) return undefined;
-  let current: unknown = root;
-  for (const segment of ref.slice(2).split("/")) {
-    if (!isRecord(current)) return undefined;
-    const key = segment.replaceAll("~1", "/").replaceAll("~0", "~");
-    current = current[key];
-  }
-  return current;
-}
-
-function deref(
-  doc: OpenApiDocument,
-  value: unknown,
-  seen: Set<string> = new Set(),
-): Record<string, unknown> | undefined {
-  if (!isRecord(value)) return undefined;
-  if (typeof value.$ref !== "string") return value;
-  const ref = value.$ref;
-  if (seen.has(ref)) return undefined;
-  const target = resolvePointer(doc as unknown as Record<string, unknown>, ref);
-  if (!isRecord(target)) return undefined;
-  const nextSeen = new Set(seen);
-  nextSeen.add(ref);
-  return deref(doc, target, nextSeen);
-}
-
-function collectTypes(raw: Record<string, unknown>): { types: string[]; nullable: boolean } {
-  let nullable = raw.nullable === true;
-  const types: string[] = [];
-  if (typeof raw.type === "string") {
-    if (raw.type === "null") nullable = true;
-    else types.push(raw.type);
-  } else if (Array.isArray(raw.type)) {
-    for (const item of raw.type) {
-      if (item === "null") nullable = true;
-      else if (typeof item === "string") types.push(item);
-    }
-  }
-  return { types: [...new Set(types)].toSorted(), nullable };
-}
-
-function enumStrings(raw: Record<string, unknown>): string[] | undefined {
-  if (!Array.isArray(raw.enum)) return undefined;
-  return raw.enum.map((item) => JSON.stringify(item)).toSorted();
-}
-
-function normalizeSchema(
-  doc: OpenApiDocument,
-  input: unknown,
-  seenRefs: Set<string> = new Set(),
-): NormalizedSchema {
-  const raw = deref(doc, input, seenRefs);
-  const empty: NormalizedSchema = {
-    types: [],
-    nullable: false,
-    enumValues: undefined,
-    properties: new Map(),
-    required: new Set(),
-    items: undefined,
-    additionalProperties: undefined,
-    minLength: undefined,
-    maxLength: undefined,
-    minimum: undefined,
-    maximum: undefined,
-  };
-  if (!raw) return empty;
-  const { types, nullable } = collectTypes(raw);
-  const result: NormalizedSchema = {
-    ...empty,
-    types,
-    nullable,
-    enumValues: enumStrings(raw),
-    items: isRecord(raw.items) ? raw.items : undefined,
-    additionalProperties:
-      typeof raw.additionalProperties === "boolean" || isRecord(raw.additionalProperties)
-        ? raw.additionalProperties
-        : undefined,
-    minLength: typeof raw.minLength === "number" ? raw.minLength : undefined,
-    maxLength: typeof raw.maxLength === "number" ? raw.maxLength : undefined,
-    minimum: typeof raw.minimum === "number" ? raw.minimum : undefined,
-    maximum: typeof raw.maximum === "number" ? raw.maximum : undefined,
-  };
-  if (isRecord(raw.properties)) {
-    for (const [name, prop] of Object.entries(raw.properties)) {
-      if (isRecord(prop)) result.properties.set(name, prop);
-    }
-  }
-  if (Array.isArray(raw.required)) {
-    for (const name of raw.required) {
-      if (typeof name === "string") result.required.add(name);
-    }
-  }
-  if (Array.isArray(raw.allOf)) {
-    for (const branch of raw.allOf) {
-      const merged = normalizeSchema(doc, branch, seenRefs);
-      for (const type of merged.types) {
-        if (!result.types.includes(type)) result.types.push(type);
-      }
-      result.types = result.types.toSorted();
-      if (merged.nullable) result.nullable = true;
-      for (const [name, prop] of merged.properties) {
-        if (!result.properties.has(name)) result.properties.set(name, prop);
-      }
-      for (const name of merged.required) result.required.add(name);
-      if (!result.enumValues && merged.enumValues) result.enumValues = merged.enumValues;
-      if (!result.items && merged.items) result.items = merged.items;
-    }
-  }
-  return result;
-}
-
-function isCompatibleType(baseType: string, headTypes: string[]): boolean {
-  if (headTypes.includes(baseType)) return true;
-  return baseType === "integer" && headTypes.includes("number");
-}
+const SUCCESS_STATUS = /^2(?:\d\d|XX)$/i;
 
 function collectParameters(
   doc: OpenApiDocument,
   pathItem: Record<string, unknown>,
   operation: Record<string, unknown>,
-): Map<string, ParameterSpec> {
-  const result = new Map<string, ParameterSpec>();
+): { params: Map<string, ParameterSpec>; unresolved: { ref: string; raw: unknown }[] } {
+  const params = new Map<string, ParameterSpec>();
+  const unresolved: { ref: string; raw: unknown }[] = [];
   const addList = (list: unknown): void => {
     if (!Array.isArray(list)) return;
     for (const raw of list) {
-      const param = deref(doc, raw);
-      if (!param || typeof param.name !== "string" || typeof param.in !== "string") continue;
+      const node = resolveNode(doc, raw);
+      if (node.status === "unresolved") {
+        unresolved.push({ ref: node.ref, raw });
+        continue;
+      }
+      if (node.status !== "resolved") continue;
+      const param = node.value;
+      if (typeof param.name !== "string" || typeof param.in !== "string") continue;
       const key = `${param.in}:${param.name}`;
-      result.set(key, {
+      params.set(key, {
         name: param.name,
         location: param.in,
         required: param.required === true || param.in === "path",
@@ -210,267 +56,30 @@ function collectParameters(
   };
   addList(pathItem.parameters);
   addList(operation.parameters);
-  return result;
+  return { params, unresolved };
 }
 
-function extractMediaSchemas(
+function extractMediaEntries(
   doc: OpenApiDocument,
   container: Record<string, unknown> | undefined,
-): Map<string, Record<string, unknown>> {
-  const map = new Map<string, Record<string, unknown>>();
+): Map<string, MediaEntry> {
+  const map = new Map<string, MediaEntry>();
   if (!container || !isRecord(container.content)) return map;
   for (const [mediaType, rawMedia] of Object.entries(container.content)) {
-    const media = deref(doc, rawMedia);
-    if (media && isRecord(media.schema)) map.set(mediaType, media.schema);
+    const node = resolveNode(doc, rawMedia);
+    if (node.status === "unresolved") {
+      map.set(mediaType, { raw: rawMedia, schema: undefined, unresolvedRef: node.ref });
+      continue;
+    }
+    if (node.status === "resolved") {
+      map.set(mediaType, {
+        raw: rawMedia,
+        schema: isRecord(node.value.schema) ? node.value.schema : undefined,
+        unresolvedRef: undefined,
+      });
+    }
   }
   return map;
-}
-
-function diffSchemas(
-  baseDoc: OpenApiDocument,
-  headDoc: OpenApiDocument,
-  baseRaw: unknown,
-  headRaw: unknown,
-  context: {
-    mode: "request" | "response";
-    location: string;
-    searchKey: string;
-    findings: OpenApiFinding[];
-    depth: number;
-  },
-): void {
-  if (context.depth > 12) return;
-  const base = normalizeSchema(baseDoc, baseRaw);
-  const head = normalizeSchema(headDoc, headRaw);
-  const { mode, location, searchKey, findings } = context;
-
-  if (base.types.length > 0 && head.types.length > 0) {
-    if (mode === "request") {
-      const dropped = base.types.filter((t) => !isCompatibleType(t, head.types));
-      if (dropped.length > 0) {
-        findings.push({
-          direction: "backward",
-          rule: "incompatible-request-type",
-          location,
-          searchKey,
-          message: `Request schema at ${location} dropped accepted type(s) ${dropped.join(", ")} (now ${head.types.join(" | ")}).`,
-          fix: "Accept both the previous and new request types, or introduce a new optional field.",
-        });
-      }
-      if (base.nullable && !head.nullable) {
-        findings.push({
-          direction: "backward",
-          rule: "request-became-non-nullable",
-          location,
-          searchKey,
-          message: `Request schema at ${location} changed from nullable to non-nullable.`,
-          fix: "Continue accepting null from older clients, or default null values on the server.",
-        });
-      }
-    } else {
-      const addedTypes = head.types.filter((t) => !isCompatibleType(t, base.types));
-      if (addedTypes.length > 0) {
-        findings.push({
-          direction: "backward",
-          rule: "incompatible-response-type",
-          location,
-          searchKey,
-          message: `Response schema at ${location} changed type from ${base.types.join(" | ")} to ${head.types.join(" | ")}.`,
-          fix: "Keep the existing response type for older clients, or add a new response field.",
-        });
-      }
-      if (!base.nullable && head.nullable) {
-        findings.push({
-          direction: "backward",
-          rule: "response-became-nullable",
-          location,
-          searchKey,
-          message: `Response schema at ${location} changed from non-nullable to nullable.`,
-          fix: "Keep returning a non-null value for older clients, or add a new optional field.",
-        });
-      }
-    }
-  }
-
-  if (base.enumValues && head.enumValues) {
-    const baseSet = new Set(base.enumValues);
-    const headSet = new Set(head.enumValues);
-    const removed = base.enumValues.filter((value) => !headSet.has(value));
-    const added = head.enumValues.filter((value) => !baseSet.has(value));
-    if (mode === "request") {
-      if (removed.length > 0) {
-        findings.push({
-          direction: "backward",
-          rule: "removed-request-enum",
-          location,
-          searchKey,
-          message: `Request enum at ${location} removed value(s) ${removed.join(", ")}.`,
-          fix: "Keep accepting legacy enum values from older clients until they are retired.",
-        });
-      }
-      if (added.length > 0) {
-        findings.push({
-          direction: "forward",
-          rule: "added-request-enum",
-          location,
-          searchKey,
-          message: `Request enum at ${location} added value(s) ${added.join(", ")}.`,
-          fix: "Deploy the server before clients send new enum values, and ensure rollback tolerance.",
-        });
-      }
-    } else if (added.length > 0) {
-      findings.push({
-        direction: "forward",
-        rule: "added-response-enum",
-        location,
-        searchKey,
-        message: `Response enum at ${location} added value(s) ${added.join(", ")}.`,
-        fix: "Verify existing clients handle unknown enum values without throwing.",
-      });
-    }
-  } else if (mode === "request" && !base.enumValues && head.enumValues) {
-    findings.push({
-      direction: "backward",
-      rule: "narrowed-request-to-enum",
-      location,
-      searchKey,
-      message: `Request schema at ${location} narrowed an open field into a closed enum (${head.enumValues.join(", ")}).`,
-      fix: "Keep request validation tolerant or use format checks instead of a closed enum.",
-    });
-  }
-
-  if (mode === "request") {
-    if (
-      base.minLength !== undefined &&
-      head.minLength !== undefined &&
-      head.minLength > base.minLength
-    ) {
-      findings.push({
-        direction: "backward",
-        rule: "tightened-request-constraint",
-        location,
-        searchKey,
-        message: `Request schema at ${location} raised minLength from ${base.minLength} to ${head.minLength}.`,
-        fix: "Keep the previous minLength so older clients remain accepted.",
-      });
-    }
-    if (
-      base.maxLength !== undefined &&
-      head.maxLength !== undefined &&
-      head.maxLength < base.maxLength
-    ) {
-      findings.push({
-        direction: "backward",
-        rule: "tightened-request-constraint",
-        location,
-        searchKey,
-        message: `Request schema at ${location} lowered maxLength from ${base.maxLength} to ${head.maxLength}.`,
-        fix: "Keep the previous maxLength so older clients remain accepted.",
-      });
-    }
-    if (base.minimum !== undefined && head.minimum !== undefined && head.minimum > base.minimum) {
-      findings.push({
-        direction: "backward",
-        rule: "tightened-request-constraint",
-        location,
-        searchKey,
-        message: `Request schema at ${location} raised minimum from ${base.minimum} to ${head.minimum}.`,
-        fix: "Keep the previous minimum so older clients remain accepted.",
-      });
-    }
-    if (base.maximum !== undefined && head.maximum !== undefined && head.maximum < base.maximum) {
-      findings.push({
-        direction: "backward",
-        rule: "tightened-request-constraint",
-        location,
-        searchKey,
-        message: `Request schema at ${location} lowered maximum from ${base.maximum} to ${head.maximum}.`,
-        fix: "Keep the previous maximum so older clients remain accepted.",
-      });
-    }
-    if (base.additionalProperties !== false && head.additionalProperties === false) {
-      findings.push({
-        direction: "backward",
-        rule: "tightened-request-constraint",
-        location,
-        searchKey,
-        message: `Request schema at ${location} disallowed additionalProperties.`,
-        fix: "Ignore unknown request fields instead of rejecting payloads from other client versions.",
-      });
-    }
-  }
-
-  for (const name of [
-    ...new Set([...base.properties.keys(), ...head.properties.keys()]),
-  ].toSorted()) {
-    const baseProp = base.properties.get(name);
-    const headProp = head.properties.get(name);
-    const propLocation = `${location}.${name}`;
-    if (!baseProp && headProp) {
-      if (mode === "request" && head.required.has(name)) {
-        findings.push({
-          direction: "backward",
-          rule: "added-required-request-property",
-          location: propLocation,
-          searchKey: name,
-          message: `Request object at ${location} added required property ${JSON.stringify(name)}.`,
-          fix: "Make the new request property optional with a server-side default for older clients.",
-        });
-      }
-      continue;
-    }
-    if (baseProp && !headProp) {
-      if (mode === "response") {
-        findings.push({
-          direction: "backward",
-          rule: "removed-response-property",
-          location: propLocation,
-          searchKey: name,
-          message: `Response object at ${location} removed property ${JSON.stringify(name)}.`,
-          fix: "Keep returning the property until older clients no longer read it.",
-        });
-      }
-      continue;
-    }
-    if (!baseProp || !headProp) continue;
-    if (mode === "request" && !base.required.has(name) && head.required.has(name)) {
-      findings.push({
-        direction: "backward",
-        rule: "request-property-became-required",
-        location: propLocation,
-        searchKey: name,
-        message: `Request property ${propLocation} changed from optional to required.`,
-        fix: "Keep the property optional and apply a server default when omitted by older clients.",
-      });
-    }
-    if (mode === "response" && base.required.has(name) && !head.required.has(name)) {
-      findings.push({
-        direction: "backward",
-        rule: "response-property-became-optional",
-        location: propLocation,
-        searchKey: name,
-        message: `Response property ${propLocation} changed from required to optional.`,
-        fix: "Continue populating the response property for older clients.",
-      });
-    }
-    diffSchemas(baseDoc, headDoc, baseProp, headProp, {
-      mode,
-      location: propLocation,
-      searchKey: name,
-      findings,
-      depth: context.depth + 1,
-    });
-  }
-
-  if (base.items && head.items) {
-    diffSchemas(baseDoc, headDoc, base.items, head.items, {
-      mode,
-      location: `${location}[]`,
-      searchKey,
-      findings,
-      depth: context.depth + 1,
-    });
-  }
 }
 
 export function scanOpenEnumFields(
@@ -479,30 +88,6 @@ export function scanOpenEnumFields(
 ): OpenApiFinding[] {
   if (openEnumFields.length === 0) return [];
   const findings: OpenApiFinding[] = [];
-  const inspectSchema = (
-    raw: unknown,
-    location: string,
-    fieldName: string | undefined,
-    depth: number,
-  ): void => {
-    if (depth > 12) return;
-    const schema = normalizeSchema(doc, raw);
-    if (fieldName && matchesFieldPattern(fieldName, openEnumFields) && schema.enumValues?.length) {
-      findings.push({
-        direction: "open-enum",
-        rule: "closed-enum-on-open-field",
-        location,
-        searchKey: fieldName,
-        message: `Non-core field ${JSON.stringify(fieldName)} at ${location} uses a closed enum (${schema.enumValues.join(", ")}).`,
-        fix: "Use a tolerant string format check and log or ignore unknown values instead of rejecting them with 400.",
-      });
-    }
-    for (const name of [...schema.properties.keys()].toSorted()) {
-      inspectSchema(schema.properties.get(name), `${location}.${name}`, name, depth + 1);
-    }
-    if (schema.items) inspectSchema(schema.items, `${location}[]`, undefined, depth + 1);
-  };
-
   for (const routePath of Object.keys(doc.paths).toSorted()) {
     const pathItem = doc.paths[routePath];
     if (!isRecord(pathItem)) continue;
@@ -510,22 +95,116 @@ export function scanOpenEnumFields(
       const op = pathItem[method];
       if (!isRecord(op)) continue;
       const opLabel = `${method.toUpperCase()} ${routePath}`;
-      for (const param of collectParameters(doc, pathItem, op).values()) {
+      for (const param of collectParameters(doc, pathItem, op).params.values()) {
         if (!param.schema) continue;
-        inspectSchema(
+        inspectOpenEnumSchema(
+          doc,
+          openEnumFields,
           param.schema,
           `${opLabel} param(${param.location}:${param.name})`,
           param.name,
           0,
+          new Set(),
+          findings,
         );
       }
-      const reqBody = deref(doc, op.requestBody);
-      for (const [mediaType, schema] of extractMediaSchemas(doc, reqBody)) {
-        inspectSchema(schema, `${opLabel} requestBody(${mediaType})`, undefined, 0);
+      const reqNode = resolveNode(doc, op.requestBody);
+      if (reqNode.status === "resolved") {
+        for (const [mediaType, entry] of extractMediaEntries(doc, reqNode.value)) {
+          if (entry.schema) {
+            inspectOpenEnumSchema(
+              doc,
+              openEnumFields,
+              entry.schema,
+              `${opLabel} requestBody(${mediaType})`,
+              undefined,
+              0,
+              new Set(),
+              findings,
+            );
+          }
+        }
       }
     }
   }
   return findings;
+}
+
+function diffMediaMaps(
+  baseDoc: OpenApiDocument,
+  headDoc: OpenApiDocument,
+  baseMedia: Map<string, MediaEntry>,
+  headMedia: Map<string, MediaEntry>,
+  mode: "request" | "response",
+  ownerLabel: string,
+  routePath: string,
+  findings: OpenApiFinding[],
+): void {
+  for (const mediaType of [...baseMedia.keys()].toSorted()) {
+    const before = baseMedia.get(mediaType)!;
+    const after = headMedia.get(mediaType);
+    const location = `${ownerLabel}(${mediaType})`;
+    if (!after) {
+      findings.push({
+        direction: "backward",
+        rule: mode === "request" ? "removed-request-media-type" : "removed-response-media-type",
+        location,
+        searchKey: routePath,
+        message: `Removed ${mode} content type ${JSON.stringify(mediaType)} at ${ownerLabel}.`,
+        fix: `Keep supporting ${mode} content type ${JSON.stringify(mediaType)} for older clients.`,
+      });
+      continue;
+    }
+    if (before.unresolvedRef || after.unresolvedRef) {
+      if (!sameUnresolvedNode(baseDoc, headDoc, before.raw, after.raw)) {
+        reportUnresolved(
+          findings,
+          location,
+          routePath,
+          after.unresolvedRef ?? before.unresolvedRef!,
+        );
+      }
+      continue;
+    }
+    if (before.schema && !after.schema) {
+      if (mode === "response") {
+        findings.push({
+          direction: "backward",
+          rule: "removed-response-schema",
+          location,
+          searchKey: routePath,
+          message: `Removed response schema for ${location}.`,
+          fix: "Keep documenting and returning the response schema for older clients.",
+        });
+      }
+      continue;
+    }
+    if (!before.schema && after.schema) {
+      if (mode === "request") {
+        diffSchemas(baseDoc, headDoc, {}, after.schema, {
+          mode: "request",
+          location,
+          searchKey: routePath,
+          findings,
+          depth: 0,
+          baseSeen: new Set(),
+          headSeen: new Set(),
+        });
+      }
+      continue;
+    }
+    if (before.schema && after.schema) {
+      diffSchemas(baseDoc, headDoc, before.schema, after.schema, {
+        mode,
+        location,
+        searchKey: routePath,
+        findings,
+        depth: 0,
+        baseSeen: new Set(),
+        headSeen: new Set(),
+      });
+    }
+  }
 }
 
 export function diffOpenApi(
@@ -539,9 +218,9 @@ export function diffOpenApi(
   ].toSorted();
 
   for (const routePath of allPaths) {
-    const basePath = baseDoc.paths[routePath];
-    const headPath = headDoc.paths[routePath];
-    if (basePath && !headPath) {
+    const basePathRaw = baseDoc.paths[routePath];
+    const headPathRaw = headDoc.paths[routePath];
+    if (basePathRaw !== undefined && headPathRaw === undefined) {
       findings.push({
         direction: "backward",
         rule: "removed-path",
@@ -552,7 +231,7 @@ export function diffOpenApi(
       });
       continue;
     }
-    if (!basePath && headPath) {
+    if (basePathRaw === undefined && headPathRaw !== undefined) {
       findings.push({
         direction: "forward",
         rule: "added-path",
@@ -563,7 +242,23 @@ export function diffOpenApi(
       });
       continue;
     }
-    if (!isRecord(basePath) || !isRecord(headPath)) continue;
+    if (sameUnresolvedNode(baseDoc, headDoc, basePathRaw, headPathRaw)) continue;
+    const basePathNode = resolveNode(baseDoc, basePathRaw);
+    const headPathNode = resolveNode(headDoc, headPathRaw);
+    if (basePathNode.status === "unresolved" || headPathNode.status === "unresolved") {
+      reportUnresolved(
+        findings,
+        routePath,
+        routePath,
+        headPathNode.status === "unresolved"
+          ? headPathNode.ref
+          : (basePathNode as { ref: string }).ref,
+      );
+      continue;
+    }
+    if (basePathNode.status !== "resolved" || headPathNode.status !== "resolved") continue;
+    const basePath = basePathNode.value;
+    const headPath = headPathNode.value;
 
     for (const method of HTTP_METHODS) {
       const baseOp = basePath[method];
@@ -593,8 +288,22 @@ export function diffOpenApi(
       }
       if (!isRecord(baseOp) || !isRecord(headOp)) continue;
 
-      const baseParams = collectParameters(baseDoc, basePath, baseOp);
-      const headParams = collectParameters(headDoc, headPath, headOp);
+      const baseParamInfo = collectParameters(baseDoc, basePath, baseOp);
+      const headParamInfo = collectParameters(headDoc, headPath, headOp);
+      const baseUnresolvedParams = new Set(
+        baseParamInfo.unresolved.map((u) => stableSerialize(u.raw)),
+      );
+      const headUnresolvedParams = new Set(
+        headParamInfo.unresolved.map((u) => stableSerialize(u.raw)),
+      );
+      for (const item of [...baseParamInfo.unresolved, ...headParamInfo.unresolved]) {
+        const key = stableSerialize(item.raw);
+        if (!baseUnresolvedParams.has(key) || !headUnresolvedParams.has(key)) {
+          reportUnresolved(findings, `${opLabel} parameters`, routePath, item.ref);
+        }
+      }
+      const baseParams = baseParamInfo.params;
+      const headParams = headParamInfo.params;
       for (const key of [...new Set([...baseParams.keys(), ...headParams.keys()])].toSorted()) {
         const before = baseParams.get(key);
         const after = headParams.get(key);
@@ -631,104 +340,120 @@ export function diffOpenApi(
             fix: "Keep the parameter optional and supply a fallback when older clients omit it.",
           });
         }
-        if (before.schema && after.schema) {
-          diffSchemas(baseDoc, headDoc, before.schema, after.schema, {
+        if (before.schema || after.schema) {
+          diffSchemas(baseDoc, headDoc, before.schema ?? {}, after.schema ?? {}, {
             mode: "request",
             location: `${opLabel} param(${key})`,
             searchKey: after.name,
             findings,
             depth: 0,
+            baseSeen: new Set(),
+            headSeen: new Set(),
           });
         }
       }
 
-      const baseBody = deref(baseDoc, baseOp.requestBody);
-      const headBody = deref(headDoc, headOp.requestBody);
-      if (!baseBody && headBody && headBody.required === true) {
+      const baseBodyRaw = baseOp.requestBody;
+      const headBodyRaw = headOp.requestBody;
+      if (baseBodyRaw !== undefined && headBodyRaw === undefined) {
         findings.push({
           direction: "backward",
-          rule: "added-required-request-body",
+          rule: "removed-request-body",
           location: `${opLabel} requestBody`,
           searchKey: routePath,
-          message: `Operation ${opLabel} added a required requestBody.`,
-          fix: "Make the requestBody optional so older clients sending empty requests continue working.",
+          message: `Operation ${opLabel} removed its requestBody.`,
+          fix: "Keep accepting the documented requestBody from older clients.",
         });
-      } else if (baseBody && headBody) {
-        if (baseBody.required !== true && headBody.required === true) {
-          findings.push({
-            direction: "backward",
-            rule: "request-body-became-required",
-            location: `${opLabel} requestBody`,
-            searchKey: routePath,
-            message: `Operation ${opLabel} changed requestBody from optional to required.`,
-            fix: "Keep requestBody optional for older clients.",
-          });
-        }
-        const baseMedia = extractMediaSchemas(baseDoc, baseBody);
-        const headMedia = extractMediaSchemas(headDoc, headBody);
-        for (const mediaType of [...baseMedia.keys()].toSorted()) {
-          const headSchema = headMedia.get(mediaType);
-          if (!headSchema) {
+      } else if (!sameUnresolvedNode(baseDoc, headDoc, baseBodyRaw, headBodyRaw)) {
+        const baseBodyNode = resolveNode(baseDoc, baseBodyRaw);
+        const headBodyNode = resolveNode(headDoc, headBodyRaw);
+        if (baseBodyNode.status === "unresolved" || headBodyNode.status === "unresolved") {
+          reportUnresolved(
+            findings,
+            `${opLabel} requestBody`,
+            routePath,
+            headBodyNode.status === "unresolved"
+              ? headBodyNode.ref
+              : (baseBodyNode as { ref: string }).ref,
+          );
+        } else if (baseBodyNode.status === "missing" && headBodyNode.status === "resolved") {
+          if (headBodyNode.value.required === true) {
             findings.push({
               direction: "backward",
-              rule: "removed-request-media-type",
-              location: `${opLabel} requestBody(${mediaType})`,
+              rule: "added-required-request-body",
+              location: `${opLabel} requestBody`,
               searchKey: routePath,
-              message: `Operation ${opLabel} removed accepted request content type ${JSON.stringify(mediaType)}.`,
-              fix: "Keep accepting the existing request content type for older clients.",
+              message: `Operation ${opLabel} added a required requestBody.`,
+              fix: "Make the requestBody optional so older clients sending empty requests continue working.",
             });
-            continue;
           }
-          diffSchemas(baseDoc, headDoc, baseMedia.get(mediaType), headSchema, {
-            mode: "request",
-            location: `${opLabel} requestBody(${mediaType})`,
-            searchKey: routePath,
+        } else if (baseBodyNode.status === "resolved" && headBodyNode.status === "resolved") {
+          if (baseBodyNode.value.required !== true && headBodyNode.value.required === true) {
+            findings.push({
+              direction: "backward",
+              rule: "request-body-became-required",
+              location: `${opLabel} requestBody`,
+              searchKey: routePath,
+              message: `Operation ${opLabel} changed requestBody from optional to required.`,
+              fix: "Keep requestBody optional for older clients.",
+            });
+          }
+          diffMediaMaps(
+            baseDoc,
+            headDoc,
+            extractMediaEntries(baseDoc, baseBodyNode.value),
+            extractMediaEntries(headDoc, headBodyNode.value),
+            "request",
+            `${opLabel} requestBody`,
+            routePath,
             findings,
-            depth: 0,
-          });
+          );
         }
       }
 
       const baseResponses = isRecord(baseOp.responses) ? baseOp.responses : {};
       const headResponses = isRecord(headOp.responses) ? headOp.responses : {};
       for (const status of Object.keys(baseResponses).toSorted()) {
-        if (!/^2\d\d$/.test(status)) continue;
-        const baseRes = deref(baseDoc, baseResponses[status]);
-        const headRes = deref(headDoc, headResponses[status]);
-        if (!headRes) {
+        if (!SUCCESS_STATUS.test(status)) continue;
+        const baseResRaw = baseResponses[status];
+        const headResRaw = headResponses[status];
+        const resLabel = `${opLabel} response(${status})`;
+        if (headResRaw === undefined) {
           findings.push({
             direction: "backward",
             rule: "removed-response-status",
-            location: `${opLabel} response(${status})`,
+            location: resLabel,
             searchKey: routePath,
             message: `Operation ${opLabel} removed success response status ${status}.`,
             fix: "Keep returning the documented success status code for existing callers.",
           });
           continue;
         }
-        const baseMedia = extractMediaSchemas(baseDoc, baseRes);
-        const headMedia = extractMediaSchemas(headDoc, headRes);
-        for (const mediaType of [...baseMedia.keys()].toSorted()) {
-          const headSchema = headMedia.get(mediaType);
-          if (!headSchema) {
-            findings.push({
-              direction: "backward",
-              rule: "removed-response-media-type",
-              location: `${opLabel} response(${status}:${mediaType})`,
-              searchKey: routePath,
-              message: `Operation ${opLabel} removed response content type ${JSON.stringify(mediaType)} on status ${status}.`,
-              fix: "Preserve the existing response content type for older clients.",
-            });
-            continue;
-          }
-          diffSchemas(baseDoc, headDoc, baseMedia.get(mediaType), headSchema, {
-            mode: "response",
-            location: `${opLabel} response(${status}:${mediaType})`,
-            searchKey: routePath,
+        if (sameUnresolvedNode(baseDoc, headDoc, baseResRaw, headResRaw)) continue;
+        const baseResNode = resolveNode(baseDoc, baseResRaw);
+        const headResNode = resolveNode(headDoc, headResRaw);
+        if (baseResNode.status === "unresolved" || headResNode.status === "unresolved") {
+          reportUnresolved(
             findings,
-            depth: 0,
-          });
+            resLabel,
+            routePath,
+            headResNode.status === "unresolved"
+              ? headResNode.ref
+              : (baseResNode as { ref: string }).ref,
+          );
+          continue;
         }
+        if (baseResNode.status !== "resolved" || headResNode.status !== "resolved") continue;
+        diffMediaMaps(
+          baseDoc,
+          headDoc,
+          extractMediaEntries(baseDoc, baseResNode.value),
+          extractMediaEntries(headDoc, headResNode.value),
+          "response",
+          resLabel,
+          routePath,
+          findings,
+        );
       }
     }
   }

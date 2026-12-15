@@ -12,11 +12,12 @@ od-harness openapi-compat --base origin/main --mode shadow --format json
 ## What it checks
 
 - **Backward compatibility (breaking for older clients and external callers)** — fails in `enforce` mode:
-  - removing an entire OpenAPI spec, path, HTTP operation, request media type, or 2xx response status/media type;
+  - removing an OpenAPI spec from disk or from `openapiCompat.specs`, or removing a path, HTTP operation, `requestBody`, media type, or `2xx`/`2XX` response status or response schema;
   - adding a required parameter, required `requestBody`, or required request body property, or changing an optional one to required;
-  - removing a request enum value, narrowing an open request field to a closed enum, changing a request/response type incompatibly, changing a request field from nullable to non-nullable, or changing a response field from non-nullable to nullable;
-  - tightening request bounds (`minLength`, `maxLength`, `minimum`, `maximum`) or disallowing `additionalProperties`;
-  - removing a 2xx response property or changing a required response property to optional.
+  - removing a request enum value, narrowing an open request field to a closed enum (including via OpenAPI 3.1 `$ref` sibling keywords), dropping a branch from a request `oneOf`/`anyOf` union, changing a request/response type incompatibly (including unconstrained vs `null`-only), changing a request field from nullable to non-nullable, or changing a response field from non-nullable to nullable;
+  - adding or tightening effective request bounds (`minLength`, `maxLength`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minItems`, `maxItems`, `pattern`, including through `allOf`) or disallowing `additionalProperties`;
+  - removing a `2xx`/`2XX` response property or changing a required response property to optional;
+  - introducing or changing unresolved/external `$ref` targets or complex schema compositions (`not`, `if`/`then`/`else`, non-scalar unions) that offline comparison cannot prove compatible. Unchanged external `$ref` targets are left alone.
 - **Forward rollout and rollback sensitivity (advisory only)** — always reported as `notice` (exit 0):
   - adding a new path, HTTP operation, or optional request parameter;
   - adding a new request enum value (requires deploying the server before clients send the value, and ensuring rollback tolerance);
@@ -51,10 +52,10 @@ Add an `openapiCompat` section to `.harness/config.json`:
 }
 ```
 
-- `specs`: list of repository-relative OpenAPI 3.x JSON or YAML paths (string shorthands or objects with `id`, `path`, `mode`, `openEnumFields`). Git renames are followed automatically.
+- `specs`: list of repository-relative OpenAPI 3.x JSON or YAML paths (string shorthands or objects with `id`, `path`, `mode`, `openEnumFields`). Unknown keys in `openapiCompat` or spec entries and empty spec selections fail with exit code `2`. Removing a previously configured spec from `openapiCompat.specs` is reported as a compatibility error unless the file was renamed via Git to a retained path.
 - `mode`: `"enforce"` (default) fails on backward-incompatible changes and closed enums on `openEnumFields`; `"shadow"` downgrades all findings to `notice` (exit 0) for rollout observation.
-- `openEnumFields`: optional case-insensitive field name patterns supporting `*` and `?` wildcards.
-- CLI flags `--spec <path>` (repeatable) and `--mode enforce|shadow` override the corresponding `.harness/config.json` values for that run.
+- `openEnumFields`: optional case-insensitive field name patterns supporting `*` and `?` wildcards. Checked even when a configured spec is byte-identical to the base commit so policy additions take effect immediately.
+- CLI flags `--spec <path>` (repeatable) and `--mode enforce|shadow` select or override targets for that run; selecting a configured path with `--spec` preserves its per-spec `id`, `mode` (unless `--mode` is passed) and `openEnumFields`.
 
 ## CI and verify integration
 
