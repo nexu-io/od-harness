@@ -66,8 +66,6 @@
     "check": "pnpm format:check && pnpm lint && pnpm size && pnpm build && pnpm typecheck && pnpm test && pnpm knip"
   },
   "dependencies": {
-    "jscpd": "catalog:",
-    "knip": "catalog:",
     "oxc-parser": "catalog:",
     "semver": "catalog:",
     "smol-toml": "catalog:",
@@ -81,6 +79,8 @@
     "@types/semver": "catalog:",
     "@typescript-eslint/types": "catalog:",
     "eslint": "catalog:",
+    "jscpd": "catalog:",
+    "knip": "catalog:",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
     "oxlint-tsgolint": "catalog:",
@@ -90,10 +90,18 @@
     "vitest": "catalog:"
   },
   "peerDependencies": {
+    "jscpd": "catalog:gate-peers",
+    "knip": "catalog:gate-peers",
     "oxlint": "catalog:",
     "oxlint-tsgolint": "catalog:"
   },
   "peerDependenciesMeta": {
+    "jscpd": {
+      "optional": true
+    },
+    "knip": {
+      "optional": true
+    },
     "oxlint-tsgolint": {
       "optional": true
     }

@@ -7,9 +7,9 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { runJscpd } from "jscpd";
 import { HARNESS_CONFIG, readHarnessConfig } from "./config.ts";
 import type { Diagnostic, GateOutcome } from "./diagnostic.ts";
+import { loadJscpd } from "./gate-tools.ts";
 import {
   EnvironmentError,
   UsageError,
@@ -107,6 +107,7 @@ export function runClones(options: ClonesOptions): ClonesResult {
   const commit = resolveRef(cwd, options.base);
   const at = `${options.base} (${commit.slice(0, 10)})`;
   const ignore = readHarnessConfig(cwd).clonesIgnore;
+  const { runJscpd } = loadJscpd();
   const temp = mkdtempSync(path.join(tmpdir(), "od-harness-clones-"));
   let report: Report;
   try {

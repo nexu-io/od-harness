@@ -252,12 +252,6 @@ importers:
 
   .:
     dependencies:
-      jscpd:
-        specifier: 'catalog:'
-        version: 5.4.3
-      knip:
-        specifier: 'catalog:'
-        version: 6.50.0
       oxc-parser:
         specifier: 'catalog:'
         version: 0.160.0
@@ -292,6 +286,12 @@ importers:
       eslint:
         specifier: 'catalog:'
         version: 10.16.0(jiti@2.7.0)
+      jscpd:
+        specifier: 'catalog:'
+        version: 5.4.3
+      knip:
+        specifier: 'catalog:'
+        version: 6.50.0
       oxfmt:
         specifier: 'catalog:'
         version: 0.81.0

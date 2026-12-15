@@ -2,6 +2,8 @@
 
 No new unused files, exports or dependencies. `od-harness unused --base <ref>` runs [knip](https://knip.dev) on the working tree and on the base commit (in CI: `"$HARNESS_BASE_REF"`, the PR base) and fails on findings the base does not have. Existing findings are tolerated; there is no baseline file.
 
+Only projects running `unused` need the optional peer `knip`. Install exactly 6.50.0 with `pnpm add -D -E knip@6.50.0` or `npm install -D -E knip@6.50.0` and commit the lockfile. A missing or incompatible version exits 2, including in `verify`. If your scripts use another version, see [the alias instructions](#using-another-knip-version) first.
+
 ```text
 od-harness unused --base <ref>
 ```
@@ -63,14 +65,16 @@ The report lists the new findings per type, with a fix and the exemption for eac
 - **Tracked file that `.gitignore` excludes**: change the rule so it no longer matches the file, or add a `!path` exception (for a file in an excluded directory, exclude `dir/*` instead of `dir/`, then add `!dir/file`); then, if knip must not analyse the file, exclude it in the knip configuration. The knip configuration alone is not enough while `.gitignore` still excludes the file.
 - **Unused dependency**: remove it from `package.json` and the lockfile, or import it. A dependency used where knip cannot see it goes into `ignoreDependencies` (owner review).
 
-## Why knip is a dependency of od-harness
+## Using another knip version
 
-knip and jscpd are `dependencies` of `@opendesignai/harness`, pinned exactly, not peer dependencies like Oxlint:
+The optional peer range allows a project to keep its own knip when the gate is off. When the gate runs, od-harness checks the exact tool version and uses the same executable for the working tree and the base, even after a fallback install. The harness pins oxc-parser to the version tested with knip because both read the comments that hide exports.
 
-- only od-harness runs them, never the repository's own scripts, so nothing in the repository has to agree with their version;
-- the comparison runs both sides with the same binary, and the three repositories get the same results from the same harness version;
-- an upgrade of either tool is a harness release, tested here, instead of a change in every repository.
+If your project needs a different knip **and** runs `unused`, keep the existing dependency and add a separate devDependency named `od-harness-knip` in the package where you run the gate.
 
-A repository that also runs knip itself can keep its own copy at any version; od-harness uses its own.
+```sh
+pnpm add -D -E od-harness-knip@npm:knip@6.50.0
+# or npm install -D -E od-harness-knip@npm:knip@6.50.0
+```
 
-oxc-parser is a dependency for the same reason, pinned to the version knip depends on (a test checks that they match): `unused` reads comments with it, so the tags `unused` finds are the ones knip reads.
+- Both packages expose a binary called `knip`. To keep your scripts on your own version, invoke its entry directly, for example `node node_modules/knip/bin/knip.js` for knip 6. Check the bin path in your version's manifest.
+- The gate always uses the declared alias, even when the regular knip peer is present. A missing or mismatched alias exits 2. If knip reports the alias as unused, include `"od-harness-knip"` in the owner-reviewed `ignoreDependencies` list. Commit the configuration and lockfile with the alias.
