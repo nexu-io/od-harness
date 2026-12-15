@@ -33,11 +33,11 @@ function help(): string {
 Commands:
   lint-scope                 Reject alternate lint configs, .eslintignore and ignored tracked files.
   size [--base <ref>]        File size budget: 800 lines for source, 1,500 for tests and CSS.
-                             Over-budget files may only shrink relative to the comparison commit.
+                             Over-budget files may only shrink relative to the merge base.
                              --merge-base <ref>     compare from the branch point (local default)
                              --update, --init       deprecated aliases for a read-only check
   ratchet --base <ref>       Fail if oxlint-suppressions.json grew
-                             relative to <ref>, lists files <ref> does not have (unless they
+                             since the merge base, lists files absent there (unless they
                              moved there), still lists deleted files, or appears outside the
                              adoption change.
                              --merge-base <ref>     instead of --base, for local runs: compare
@@ -57,7 +57,7 @@ Commands:
                              --check  report drift without writing files
   agents docs [--json]       Check references in agent instruction files.
   agents size [--json]       Check expanded agent instruction sizes and AGENTS.md chains.
-  verify [--quick | --ci]    Run the repository checks together. CI requires --base <ref>.
+  verify [--quick | --ci]    Run checks from the merge base. CI requires --base <ref>.
     --evidence               Capture runtime evidence for matching local changes.
                              --no-slot  bypass host verification slots
   baseline move <from> <to>  After moving files (git mv, staged), move their lint suppression

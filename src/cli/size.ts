@@ -14,7 +14,7 @@ import {
   movesSince,
   regularBlobsAt,
   readBlob,
-  resolveRef,
+  comparisonBase,
 } from "./git.ts";
 import { existsExactly } from "./moves.ts";
 import { readVerifyConfig, verifyBase } from "./verify-config.ts";
@@ -68,7 +68,7 @@ export function resolveSizeRef(cwd: string, ref: string): string {
       "No event base commit was supplied. Fetch the intended base and pass its SHA with --base.",
     );
   }
-  return resolveRef(cwd, ref);
+  return comparisonBase(cwd, ref);
 }
 
 function comparisonCommit({ cwd, base, mergeBase: localBase }: SizeOptions): string {
@@ -83,9 +83,7 @@ function comparisonCommit({ cwd, base, mergeBase: localBase }: SizeOptions): str
       );
     return verifyBase(cwd, undefined, readVerifyConfig(cwd).base);
   }
-  const commit = resolveSizeRef(cwd, ref);
-  mergeBase(cwd, commit); // Require shared history even for a direct comparison.
-  return commit;
+  return resolveSizeRef(cwd, ref);
 }
 
 export function runSize(options: SizeOptions): SizeResult {
@@ -131,5 +129,12 @@ export function runSize(options: SizeOptions): SizeResult {
     });
   }
   if (errors.length > 0) errors.push(`See ${SIZE_DOCS}`);
-  return { ok: errors.length === 0, checked, errors, diagnostics, notes: [] };
+  return {
+    ok: errors.length === 0,
+    checked,
+    errors,
+    diagnostics,
+    notes: [],
+    base: commit,
+  };
 }

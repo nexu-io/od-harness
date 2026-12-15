@@ -64,7 +64,7 @@ function branchBehindMain(): void {
 describe("od-harness ratchet --merge-base", () => {
   it("compares with the merge base, not the tip of <ref>", () => {
     branchBehindMain();
-    expect(main(["ratchet", "--base", "main"], repo.dir)).toBe(1);
+    expect(main(["ratchet", "--base", "main"], repo.dir)).toBe(0);
     vi.mocked(console.error).mockClear();
     expect(main(["ratchet", "--merge-base", "main"], repo.dir)).toBe(0);
     expect(out("error")).toBe("");

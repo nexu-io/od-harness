@@ -37,6 +37,8 @@ export function printGate(
   relativeTo?: string,
 ): number {
   const status = outcome.ok ? 0 : 1;
+  if (format !== "json" && outcome.base)
+    console.log(`od-harness ${command}: comparison base: ${outcome.base}`);
   if (format === "text") {
     print(command, outcome, summary);
     // The existing text presentation groups some findings and includes command-level guidance.
@@ -51,6 +53,7 @@ export function printGate(
   }));
   if (format === "json") {
     const report: DiagnosticReport = { ok: outcome.ok, diagnostics };
+    if (outcome.base) report.base = outcome.base;
     if (summary) report.summary = summary;
     if (outcome.notes.length > 0) report.notes = outcome.notes;
     printReport(report);
