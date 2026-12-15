@@ -172,13 +172,26 @@ describe("wiring review regressions", () => {
     git("tag", "-am", "New release tag", "v-new");
     for (const command of commands) {
       const result = invoke("cc", "pre-bash", bash("cc", command));
-      expect(decision(result)).toBe("deny");
+      expect(decision(result), JSON.stringify(result.output)).toBe("deny");
       expect(JSON.stringify(result.output)).toContain("refs/tags/v-new");
     }
     expect(
       invoke("cc", "pre-bash", bash("cc", "git push --no-follow-tags origin feat/wiring")).output,
     ).toEqual({});
   });
+
+  it.each(["cc", "codex", "agy"] as const)(
+    "E06 denies an unverifiable release tag on %s",
+    (agent) => {
+      git("switch", "-qc", "feat/wiring");
+      git("config", "push.followTags", "true");
+      git("tag", "-am", "New release tag", "v-new");
+      git("remote", "add", "origin", path.join(sandbox, "absent.git"));
+      const result = invoke(agent, "pre-bash", bash(agent, "git push origin feat/wiring"));
+      expect(decision(result)).toBe("deny");
+      expect(JSON.stringify(result.output)).toContain("Could not verify remote release tags");
+    },
+  );
 
   it("E01 allows recovery from a deleted working directory", () => {
     const deleted = path.join(root, "build");

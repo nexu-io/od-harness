@@ -17,7 +17,6 @@ export function scanNewFiles(
     let directory = cwd;
     const git = (args: string[]) =>
       io.git(directory, [...(literal ? ["--literal-pathspecs"] : []), ...args], [], {
-        timeout: io.remaining(),
         env: { GIT_NO_LAZY_FETCH: "1" },
       });
     const root = git(["rev-parse", "--show-toplevel"])?.trimEnd();
