@@ -1,0 +1,8 @@
+{
+  "overrides": [
+    {
+      "files": ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*"],
+      "rules": { "od/no-raw-fetch": "off", "od/no-api-path-literal": "off" }
+    }
+  ]
+}

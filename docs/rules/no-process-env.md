@@ -35,3 +35,25 @@ The env registry module is exempted with an `overrides` entry in the lint config
 ```
 
 `registry` only changes the message text.
+
+`allowLauncherEnv` defaults to `false`. Extend `presets/node-runtime.json` after `base` to enable it under `**/desktop/src/**`, `**/electron/**` and `**/launchers/**`. For other layouts, target the entry points directly.
+
+```json
+{
+  "files": ["scripts/start.ts"],
+  "rules": { "od/no-process-env": ["error", { "allowLauncherEnv": true }] }
+}
+```
+
+This permits three launcher patterns.
+
+- Inject the whole environment as a parameter default (including `{ env = process.env }`) or use `const env = options.env ?? process.env`.
+- Default a parameter to `process.env.PATH`, optionally with `|| ""` or `?? ""`.
+- Pass `env: process.env` or spread the environment into a child process's `env` object, inline or in a local `const` object. The same object can rebuild `PATH` from `process.env.PATH`.
+
+```ts
+const env = { ...process.env, PATH: augmentDesktopPath(process.env.PATH) };
+spawn(binary, args, { env });
+```
+
+The rule matches the final call name (`spawn`, `exec`, `execFile`, their synchronous variants or `fork`) and looks for an inline options object in argument two or three. A same-named helper can match. The rule checks direct reads only. A business variable like `process.env.PORT` still reports even inside a parameter default or a forwarded object. Review how the injected environment is used downstream.

@@ -20,7 +20,7 @@ it("exports a path for every preset JSON file", () => {
 // and the corresponding TypeScript option types in `pnpm typecheck`.
 const optionFields = {
   "no-api-path-literal": { prefixes: "stringArray", client: "string" },
-  "no-cjk-literal": { pattern: "string" },
+  "no-cjk-literal": { ignoreFields: "stringArray", pattern: "string" },
   "no-commented-out-code": null,
   "no-constant-flag": { pattern: "string" },
   "no-error-message-match": {
@@ -28,8 +28,12 @@ const optionFields = {
     errorPattern: "string",
     trackAliases: "boolean",
   },
-  "no-locale-branch": { trackAliases: "boolean", aliasPattern: "string" },
-  "no-process-env": { registry: "string" },
+  "no-locale-branch": {
+    ignoreFields: "stringArray",
+    trackAliases: "boolean",
+    aliasPattern: "string",
+  },
+  "no-process-env": { allowLauncherEnv: "boolean", registry: "string" },
   "no-product-literal": { products: "stringArray", accessors: "stringArray" },
   "no-product-token": { products: "stringArray", allow: "stringArray" },
   "no-raw-fetch": { client: "string" },
@@ -39,7 +43,7 @@ const optionFields = {
     product: "stringArray",
     aliases: "stringRecord",
   },
-  "no-swallowed-catch": { cleanupCallees: "stringArray" },
+  "no-swallowed-catch": { allowPromisifiedProbes: "boolean", cleanupCallees: "stringArray" },
   "no-window-bus": { allowEvents: "stringArray" },
 } as const;
 

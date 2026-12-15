@@ -6,7 +6,14 @@ import type { TSESTree } from "@typescript-eslint/types";
 import { docsUrl, message } from "../meta.ts";
 import type { RuleOptions } from "../rule-options.ts";
 import type { Comment, Node, RuleContext, RuleListener, RuleModule } from "../types.ts";
-import { calleeName, propertyName, someNode, staticString, unwrap } from "../utils/ast.ts";
+import {
+  calleeName,
+  definitionOf,
+  propertyName,
+  someNode,
+  staticString,
+  unwrap,
+} from "../utils/ast.ts";
 
 const RULE = "no-swallowed-catch";
 const FAIL_OPEN = /^\s*fail-open:\s*\S/;
@@ -93,10 +100,31 @@ function isChainedCall(callee: Node): boolean {
   return target?.type === "CallExpression" || target?.type === "NewExpression";
 }
 
+/** Only an awaited invocation of the named Node utility can extend the probe shape. */
+function isPromisified(context: RuleContext, call: TSESTree.CallExpression): boolean {
+  const factory = unwrap(call.callee);
+  if (
+    factory?.type !== "CallExpression" ||
+    factory.arguments.length !== 1 ||
+    factory.arguments[0]?.type !== "Identifier"
+  )
+    return false;
+  const specifier = definitionOf(context, factory.callee)?.node;
+  if (
+    specifier?.type !== "ImportSpecifier" ||
+    specifier.imported.type !== "Identifier" ||
+    specifier.imported.name !== "promisify"
+  )
+    return false;
+  const source = specifier.parent?.source?.value;
+  return source === "node:util" || source === "util";
+}
+
 function isProbePredicate(
   tryBlock: TSESTree.BlockStatement,
   catchBlock: TSESTree.BlockStatement,
-  visitorKeys: RuleContext["sourceCode"]["visitorKeys"],
+  context: RuleContext,
+  allowPromisified: boolean,
 ): boolean {
   const [probe, success] = tryBlock.body;
   if (
@@ -109,17 +137,20 @@ function isProbePredicate(
     return false;
   }
   let expression = unwrap(probe.expression);
+  const awaited = expression?.type === "AwaitExpression";
   if (expression?.type === "AwaitExpression") expression = unwrap(expression.argument);
   if (expression?.type !== "CallExpression") return false;
   return !someNode(
     expression,
-    visitorKeys,
+    context.sourceCode.visitorKeys,
     (node) =>
       node.type === "AssignmentExpression" ||
       node.type === "UpdateExpression" ||
       node.type === "FunctionExpression" ||
       node.type === "ArrowFunctionExpression" ||
-      (node.type === "CallExpression" && isChainedCall(node.callee)),
+      (node.type === "CallExpression" &&
+        isChainedCall(node.callee) &&
+        !(node === expression && awaited && allowPromisified && isPromisified(context, node))),
   );
 }
 
@@ -156,7 +187,10 @@ export const noSwallowedCatch: RuleModule = {
     schema: [
       {
         type: "object",
-        properties: { cleanupCallees: { type: "array", items: { type: "string" } } },
+        properties: {
+          allowPromisifiedProbes: { type: "boolean" },
+          cleanupCallees: { type: "array", items: { type: "string" } },
+        },
         additionalProperties: false,
       },
     ],
@@ -207,7 +241,12 @@ export const noSwallowedCatch: RuleModule = {
         const tryStatement = node.parent;
         if (
           tryStatement?.type === "TryStatement" &&
-          isProbePredicate(tryStatement.block, node.body, context.sourceCode.visitorKeys)
+          isProbePredicate(
+            tryStatement.block,
+            node.body,
+            context,
+            options.allowPromisifiedProbes === true,
+          )
         ) {
           return;
         }

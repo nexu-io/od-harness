@@ -3,8 +3,21 @@ import { invalid, type RuleCases } from "./case-helpers.ts";
 const M = "processEnv";
 const generic = { registry: "the env registry module" };
 
+const launcher = { options: [{ allowLauncherEnv: true }] };
+const forwarded =
+  "const env = { ...process.env, PATH: process.env.PATH === '' ? '' : augmentDesktopPath(process.env.PATH) }; spawn(bin, args, { env });";
+
 export const cases: RuleCases = {
   valid: [
+    { code: "function start({ env = process.env } = {}) {}", ...launcher },
+    { code: forwarded, ...launcher },
+    { code: "function start({ env = process.env }) {}", ...launcher },
+    {
+      code: "function start(basePath = process.env.PATH || '', env = process.env) {}",
+      ...launcher,
+    },
+    { code: "const env = options.env ?? process.env;", ...launcher },
+    { code: "spawn(bin, {env: process.env}); fork(file, {env: {...process.env}});", ...launcher },
     "const env = config.env;",
     "function f(process: { env: Record<string, string> }) { return process.env.X; }",
     "import process from './proc';\nprocess.env.X;",
@@ -20,6 +33,39 @@ export const cases: RuleCases = {
     "function g(process: { env: object }) { const { env } = process; return env; }",
   ],
   invalid: [
+    invalid(forwarded, [
+      ["process.env", M, generic],
+      ["process.env", M, generic, 2],
+      ["process.env", M, generic, 3],
+    ]),
+    invalid(
+      "function start(port = process.env.OPENTV_PORT) {}",
+      [["process.env", M, generic]],
+      launcher,
+    ),
+    invalid("const {env = process.env} = options;", [["process.env", M, generic]], launcher),
+    invalid(
+      "const env = {...process.env}; publish({env});",
+      [["process.env", M, generic]],
+      launcher,
+    ),
+    invalid("const env = process.env; spawn(bin, {env});", [["process.env", M, generic]], launcher),
+    invalid(
+      "spawn(bin, {env: {...process.env, PORT: process.env.PORT}});",
+      [["process.env", M, generic, 2]],
+      launcher,
+    ),
+    invalid(
+      "const devUrl = process.env.OPENTV_DESKTOP_DEV_URL?.trim();",
+      [["process.env", M, generic]],
+      launcher,
+    ),
+    invalid("const p = process.env.PATH;", [["process.env", M, generic]], launcher),
+    invalid(
+      "spawn(bin, {env: {PATH: process.env.PATH}});",
+      [["process.env", M, generic]],
+      launcher,
+    ),
     invalid("const port = process.env.PORT;", [["process.env", M, generic]]),
     invalid("const { NODE_ENV } = process.env;", [["process.env", M, generic]]),
     invalid("const x = process['env'].X;", [["process[", M, generic]]),

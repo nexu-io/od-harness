@@ -1,0 +1,11 @@
+{
+  "overrides": [
+    {
+      "files": ["**/desktop/src/**", "**/electron/**", "**/launchers/**"],
+      "rules": {
+        "od/no-process-env": ["error", { "allowLauncherEnv": true }],
+        "od/no-swallowed-catch": ["error", { "allowPromisifiedProbes": true }]
+      }
+    }
+  ]
+}

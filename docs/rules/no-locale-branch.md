@@ -50,6 +50,8 @@ Inline `eslint-disable` / `oxlint-disable` comments for `od/*` rules are rejecte
 ["error", { "trackAliases": true, "aliasPattern": "^is(Zh|Chinese|Cn|CN|En|English)$" }]
 ```
 
+`ignoreFields` defaults to `[]`. It excludes literal values in named data fields from the search for copy. With `["keywords"]`, `{ keywords: isZh ? "本地" : "local" }` is allowed. A branch containing other copy still reports. See the [path and field example](no-cjk-literal.md#chinese-first-products) for matching details. Configure each rule separately.
+
 ## Limits
 
 Only values named `locale`, `.locale` members and the aliases above are followed: `navigator.language` or `userLocale === "zh"` is not seen, and `switch (locale)` is not checked. Alias tracking is per file and follows scopes. Ported from the prototype of the linter evaluation ([ADR 0001](../decisions/0001-oxlint.md)), where ESLint and Oxlint reported identical lines on opengame (399) and openmotion (73).

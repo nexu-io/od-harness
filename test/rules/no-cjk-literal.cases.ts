@@ -2,8 +2,15 @@ import { invalid, type RuleCases } from "./case-helpers.ts";
 
 const M = "cjk";
 
+const keywords = { options: [{ ignoreFields: ["keywords"] }] };
+
 export const cases: RuleCases = {
   valid: [
+    { code: "const data = { keywords: '本地', 'other': 1 };", ...keywords },
+    {
+      code: "const data = { 'keywords': [isZh ? '本地' : 'local', `默认`] as const };",
+      ...keywords,
+    },
     "const a = 'hello';",
     "// 中文注释\nconst a = 1;",
     "import x from './中文';",
@@ -21,6 +28,20 @@ export const cases: RuleCases = {
     "declare namespace N { const t = `标题`; }",
   ],
   invalid: [
+    invalid("const data = { keywords: '本地' };", [["'本地'", M, { sample: '"本地"' }]]),
+    invalid(
+      "const data = { keywords: '本地', labelZh: '设置' };",
+      [["'设置'", M, { sample: '"设置"' }]],
+      keywords,
+    ),
+    invalid(
+      "const data = { [keywords]: '设置', keywords: () => '标题' };",
+      [
+        ["'设置'", M, { sample: '"设置"' }],
+        ["'标题'", M, { sample: '"标题"' }],
+      ],
+      keywords,
+    ),
     invalid("const a = '标题';", [["'标题'", M, { sample: '"标题"' }]]),
     invalid("const b = `你好 ${name}`;", [["`你好", M, { sample: '"你好 ${}"' }]]),
     invalid("const el = <div>中文</div>;", [["中文", M, { sample: '"中文"' }]]),
