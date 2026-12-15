@@ -308,11 +308,12 @@ jobs:
       use-verify: true # omit for individual gates
 ```
 
-Open a pull request with a known violation. Look for a warning on the affected line and **Findings** in the job summary. The job can succeed with findings or incomplete checks. Read the summary before treating a run as clean.
+Open a pull request with a known violation. Look for a warning on the affected line and **Findings** in the job summary. A completed run succeeds with **Clean** or **Findings**. An **Unverified** run fails the job so that incomplete checks stay visible in the PR list. Keeping the check optional allows merges during the trial.
 
 - Exit 0 means clean, 1 means findings and 2 means unavailable. Other nonzero exits also count as **Unverified**. The workflow applies this convention to extra `commands` too. Use a wrapper if a tool has different exit codes.
-- A failed prerequisite, such as a failed install or an invalid harness binary, skips dependent steps and produces an **Unverified** warning and summary. Setup actions and integrity checks retain their own error diagnostics to help diagnose the failure. Gate annotations on stdout and stderr become warnings.
-- After setup, a failed command leaves later commands enabled. An unavailable result takes priority over findings. A cancelled or timed-out job may never reach the summary.
+- The individual Oxlint gate treats exit 1 as findings only when it receives file diagnostics. Without them, it reports exit 2 so a missing executable or broken lint configuration fails the job.
+- A failed prerequisite, such as an install or a harness integrity check, stops setup. The error annotation and **Unverified** summary name the failed step.
+- After setup, a failed command leaves later commands enabled. An unavailable result takes priority over findings and produces an error annotation. A cancelled or timed-out job may never reach the summary.
 
 When the team is ready to enforce the checks, remove `advisory: true` or set it to `false`. Confirm a violation fails the job, fix it and make `harness-gates / harness-gates` required. Local agent hooks are independent of this switch.
 

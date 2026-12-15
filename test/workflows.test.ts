@@ -65,24 +65,21 @@ describe("gates.yml", () => {
     );
   });
 
-  it("only tolerates setup failures in advisory mode and skips dependent steps", () => {
+  it("keeps all prerequisites blocking and reports setup failures only in advisory mode", () => {
     expect(inputs.advisory).toMatchObject({ type: "boolean", default: false });
     const steps = job?.steps ?? [];
-    const report = steps.find((step) => step.name === "Report unavailable gates");
-    for (const step of steps.slice(0, -2)) {
-      expect(step["continue-on-error"]).toBe("${{ inputs.advisory }}");
+    for (const step of steps) {
+      expect(step["continue-on-error"]).toBeUndefined();
+      if (step.name !== "Set up pnpm" && step.name !== "Report unavailable gates") {
+        expect(step.if).toBeUndefined();
+      }
     }
-    expect(steps.find((step) => step.name === "Install")?.if).toBe(
-      "steps.harness-source.outcome == 'success'",
-    );
-    expect(steps.find((step) => step.name === "Check harness bin")?.if).toBe(
-      "steps.install.outcome == 'success'",
-    );
-    expect(steps.find((step) => step.name === "Resolve base ref")?.if).toBe(
-      "steps.bin.outcome == 'success'",
-    );
-    expect(report?.if).toBe("inputs.advisory && steps.base.outcome != 'success'");
-    expect(steps.at(-1)?.if).toBe("steps.base.outcome == 'success'");
+    const report = steps.at(-2);
+    expect(report?.name).toBe("Report unavailable gates");
+    expect(report?.if).toBe("failure() && inputs.advisory");
+    for (const id of ["checkout", "pm", "pnpm", "node", "harness-source", "install", "bin"]) {
+      expect(report?.env?.FAILED_STEP).toContain(`steps.${id}.outcome == 'failure'`);
+    }
     expect(steps.at(-1)?.env?.HARNESS_ADVISORY).toBe("${{ inputs.advisory }}");
   });
 
@@ -91,7 +88,7 @@ describe("gates.yml", () => {
     const node = steps.findIndex((step) => step.name === "Set up Node");
     const check = steps[node + 1];
     expect(check?.name).toBe("Check harness source");
-    expect(check?.if).toBe("steps.node.outcome == 'success'");
+    expect(check?.if).toBeUndefined();
     expect(check?.env?.WORKFLOW_REPOSITORY).toContain("workflow_repository");
     expect(check?.env?.WORKFLOW_SHA).toContain("workflow_sha");
     expect(check?.run).toContain("check-harness-source.ts");
@@ -131,7 +128,7 @@ describe("gates.yml", () => {
     expect(script).toContain("pnpm install --frozen-lockfile");
     expect(script).toContain("npm ci");
     expect(steps.find((s) => s.uses?.startsWith("pnpm/action-setup@"))?.if).toBe(
-      "steps.pm.outcome == 'success' && steps.pm.outputs.manager == 'pnpm'",
+      "steps.pm.outputs.manager == 'pnpm'",
     );
     expect(
       steps.find((s) => s.uses?.startsWith("actions/setup-node@"))?.with?.["node-version-file"],
@@ -246,27 +243,33 @@ describe("gates.yml gate script", () => {
   const script = job?.steps.find((s) => s.name === "Run gates")?.run ?? "";
   const dir = mkdtempSync(path.join(tmpdir(), "od-harness-gates-"));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
-  it.each([
-    ["failure", "Dependency installation failed"],
-    ["skipped", "Setup failed"],
-  ])("reports installation outcome %s as unverified after failed setup", (outcome, reason) => {
-    const report = job?.steps.find((step) => step.name === "Report unavailable gates");
-    const summary = path.join(dir, "setup-summary");
-    const result = spawnSync("bash", ["-e", "-c", report?.run ?? ""], {
-      env: { GITHUB_STEP_SUMMARY: summary, INSTALL_OUTCOME: outcome },
-      encoding: "utf8",
-    });
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("::warning");
-    expect(readFileSync(summary, "utf8")).toContain("### harness-gates (advisory) — Unverified");
-    expect(result.stdout).toContain(reason);
-  });
+  it.each(["Install", "Check harness source", "Set up Node"])(
+    "names the failed prerequisite %s",
+    (step) => {
+      const report = job?.steps.find((item) => item.name === "Report unavailable gates");
+      const summary = path.join(dir, `setup-${step}`);
+      const result = spawnSync("bash", ["-e", "-c", report?.run ?? ""], {
+        env: { GITHUB_STEP_SUMMARY: summary, FAILED_STEP: step },
+        encoding: "utf8",
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain(`::error title=harness-gates::Unverified. ${step} failed`);
+      const text = readFileSync(summary, "utf8");
+      expect(text).toContain("### harness-gates (advisory) — Unverified");
+      expect(text).toContain(`${step} failed`);
+      expect(text).not.toContain("0 clean");
+    },
+  );
 
   // Stub package managers as exported bash functions (they win over PATH, so the real pnpm never
   // runs): log the command line, fail when it contains the word in $FAIL.
   const STUBS = `stub() {
   echo "$*" >> "$LOG"
-  case " $* " in *" oxlint "*) echo "::error file=index.ts,line=2::Lint failure";; esac
+  case " $* " in *" oxlint "*)
+    if [ -n "$REAL_OXLINT" ]; then "$REAL_OXLINT" "\${@:4}"; return; fi
+    if [ "$MISSING_OXLINT" = true ]; then echo 'Command "oxlint" not found' >&2; return 1; fi
+    echo "::error file=index.ts,line=2::Lint failure";;
+  esac
   case " $* " in *" $FAIL "*) echo "::error::Diagnostic" >&2; return "\${FAIL_STATUS:-3}";; esac
   if [ "\${*: -1}" = --version ]; then printf '%s\\n' "$HARNESS_VERSION"; fi
 }
@@ -294,6 +297,7 @@ export -f stub pnpm npx
       encoding: "utf8",
       env: {
         PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        TMPDIR: dir,
         LOG: log,
         FAIL: "no-such-tool",
         GITHUB_STEP_SUMMARY: summary,
@@ -347,20 +351,56 @@ export -f stub pnpm npx
     },
   );
 
-  it.each(["2", "127"])("prioritizes unavailable tools (exit %s) over later findings", (status) => {
+  it.each(["npm", "pnpm"])("fails missing Oxlint even when %s exits 1", (manager) => {
+    const env = { MANAGER: manager, MISSING_OXLINT: "true" };
+    expect(runGates(env).status).toBe(1);
+    const advice = runGates({ ...env, HARNESS_ADVISORY: "true" });
+    expect(advice.status).toBe(2);
+    expect(advice.output).toContain("Oxlint exited 1 without file diagnostics");
+    expect(advice.output).toContain("::error title=harness-gates::Unverified");
+    expect(advice.summary).toContain("advisory) — Unverified");
+    expect(advice.log.filter((cmd) => cmd.includes("oxlint"))).toHaveLength(1);
+    expect(advice.log.at(-1)).toContain("unused");
+  });
+
+  it("distinguishes a broken config from actual Oxlint findings", () => {
+    const cwd = mkdtempSync(path.join(dir, "oxlint-"));
+    expect(spawnSync("git", ["init", "-q"], { cwd }).status).toBe(0);
+    const config = path.join(cwd, ".oxlintrc.json");
+    writeFileSync(path.join(cwd, "file.js"), "debugger;\n");
+    const env = {
+      HARNESS_ADVISORY: "true",
+      REAL_OXLINT: path.join(root, "node_modules/.bin/oxlint"),
+    };
+    writeFileSync(config, "{ invalid json");
+    const broken = runGates(env, cwd);
+    expect(broken.status).toBe(2);
+    expect(broken.summary).toContain("advisory) — Unverified");
+    writeFileSync(config, JSON.stringify({ rules: { "no-debugger": "error" } }));
+    const lint = runGates(env, cwd);
+    expect(lint.status).toBe(0);
+    expect(lint.output).toContain("::warning file=file.js,line=1");
+    expect(lint.summary).toContain("advisory) — Findings");
+  });
+
+  it.each([
+    ["2", "1"],
+    ["127", "1"],
+    ["1", "2"],
+  ])("prioritizes unverified results for exits %s then %s", (first, second) => {
     const result = runGates({
       HARNESS_ADVISORY: "true",
       HARNESS_USE_VERIFY: "true",
       FAIL: "verify",
-      FAIL_STATUS: status,
-      HARNESS_COMMANDS: "exit 1",
+      FAIL_STATUS: first,
+      HARNESS_COMMANDS: `exit ${second}`,
       HARNESS_TIMINGS: "true",
     });
-    expect(result.status).toBe(0);
-    expect(result.output).toContain("::warning title=harness-gates::Unverified");
-    expect(result.summary).toContain("advisory) — Unverified");
-    expect(result.summary).toContain("exit " + status);
-    expect(result.summary).toContain("— exit 1");
+    expect(result.status).toBe(2);
+    expect(result.output).toContain("::error title=harness-gates::Unverified");
+    expect(result.summary).toMatch(/^### harness-gates \(advisory\) — Unverified/);
+    expect(result.summary).toContain("— exit " + first);
+    expect(result.summary).toContain("— exit " + second);
     expect(result.summary).toContain('"success":false');
     expect(result.summary).not.toContain("All commands passed");
   });
@@ -368,10 +408,12 @@ export -f stub pnpm npx
   it("reports an unsupported verify version as unverified and a clean run as clean", () => {
     const env = { HARNESS_ADVISORY: "true", HARNESS_USE_VERIFY: "true" };
     const result = runGates({ ...env, HARNESS_VERSION: "0.2.0" });
-    expect(result.status).toBe(0);
-    expect(result.output).toContain("::warning title=harness-gates::Unverified");
+    expect(result.status).toBe(2);
+    expect(result.output).toContain("::error title=harness-gates::Unverified");
     expect(result.summary).toContain("use-verify requires");
-    expect(runGates(env).summary).toContain("advisory) — Clean");
+    const clean = runGates(env);
+    expect(clean.status).toBe(0);
+    expect(clean.summary).toContain("advisory) — Clean");
   });
 
   it("keeps known issues offline and opt-in", () => {
@@ -567,15 +609,20 @@ export -f stub pnpm npx
   });
 
   it("fails when nothing is left to run", () => {
-    const result = runGates({
+    const env = {
       HARNESS_LINT_SCOPE: "false",
       HARNESS_LINT: "false",
       HARNESS_SIZE: "false",
       HARNESS_RATCHET: "false",
       HARNESS_CLONES: "false",
       HARNESS_UNUSED: "false",
-    });
-    expect(result.status).not.toBe(0);
+    };
+    const result = runGates(env);
+    expect(result.status).toBe(1);
+    const advice = runGates({ ...env, HARNESS_ADVISORY: "true" });
+    expect(advice.status).toBe(2);
+    expect(advice.output).toContain("::error title=harness-gates::Unverified. Nothing to run");
+    expect(advice.summary).toContain("advisory) — Unverified");
     expect(result.log).toEqual([]);
   });
 });
