@@ -193,7 +193,21 @@ Upstream `@eslint-community/eslint-plugin-eslint-comments` crashes under Oxlint 
 
 ## 3a. Configure the incremental checks
 
-`od-harness clones` (jscpd) and `od-harness unused` (knip) keep no baseline: they compare the change with its base commit and fail only on what the change adds. Both tools are dependencies of od-harness; do not install them for the gates. In `gates.yml@v1` both gates are off by default: turn them on with `clones: true` and `unused: true` (step 5).
+`od-harness clones` (jscpd) and `od-harness unused` (knip) keep no baseline: they compare the change with its base commit and fail only on what the change adds. Both gates default to off. Enable each separately with `clones: true` or `unused: true` in the workflow (step 5). With `use-verify: true`, set `verify.clones` or `verify.unused` in `.harness/config.json` instead.
+
+**Upgrade from 0.7.0-alpha.4 or earlier.** The harness no longer installs either tool. Install only the tools for the gates you enable, including gates run directly by scripts. Use these exact versions in the package where the harness runs.
+
+```sh
+# clones
+pnpm add -D -E jscpd@5.4.3
+# or npm install -D -E jscpd@5.4.3
+
+# unused
+pnpm add -D -E knip@6.50.0
+# or npm install -D -E knip@6.50.0
+```
+
+Commit the devDependencies and lockfile together. The frozen install in `gates.yml` uses that lockfile. If a required tool is absent or incompatible, the command exits 2 and advisory mode reports **Unverified** and fails the job. If your own scripts need another knip version, follow [the alias instructions](unused.md#using-another-knip-version) before installing.
 
 - **knip** runs with the repository's knip configuration at the root (`knip.json`, `package.json#knip`, …), on both sides. A repository that ran the maintainability report moves `.github/maintainability/knip.json` to `knip.json` at the root, in the adoption change, and removes the old report job. Without a configuration knip's defaults apply. Exemptions (`entry`, `ignore`, `ignoreDependencies`) live there, so the file belongs to the owner. Details: [unused](unused.md).
 - **jscpd** runs with od-harness's settings (JavaScript and TypeScript, 12 lines and 80 tokens) and ignores only what `.harness/config.json` lists in `clones.ignore`: od-harness has no ignore list of its own, so without the file jscpd checks tests, fixtures, generated and vendored code too. A `.jscpd.json` is not read. Details: [clones](clones.md).

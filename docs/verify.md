@@ -139,7 +139,7 @@ Set repository-specific checks in the owner-reviewed `.harness/config.json`. A r
 }
 ```
 
-- `lint`, `size` and `ratchet` default to true. `clones`, `unused` and `openapiCompat` default to false, matching the default workflow inputs. Set the booleans to match the gates enabled in CI. [OpenAPI compatibility gate](openapi-compat.md)
+- `lint`, `size` and `ratchet` default to true. `clones`, `unused` and `openapiCompat` default to false, matching the default workflow inputs. Set the booleans to match the gates enabled in CI. Install the [optional gate tools](adopting.md#3a-configure-the-incremental-checks) before enabling `clones` or `unused`. [OpenAPI compatibility gate](openapi-compat.md)
 - `prepare` commands run in order before selected typechecks and tests. `when` accepts `typecheck`, `tests` and `typecheck|tests` (the default). CI runs all preparation commands.
 - `typecheck[].paths` and `tests[].paths` select affected projects locally and default to all paths. Patterns are repository-relative and accept `*`, `**` and `?`. CI selects all projects.
 - `tests[].roots` adds directories, searched recursively, to the source file's own directory. For each changed JavaScript or TypeScript source, verify takes the basename before the first dot and looks for `<stem>*.test.*`. For example `Dock.view.tsx` matches `DockTabs.test.tsx`. Changed tests must be in project paths or roots and match the glob when one is configured. Verify passes absolute paths to the runner so it can select files below a custom Vitest root. A project with a current test candidate and zero matched files fails, as does a runner that reports zero tests or files.

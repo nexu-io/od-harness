@@ -68,6 +68,7 @@ function runGates(
   cwd: string,
   manager: "npm" | "pnpm",
   base = must("git", ["rev-parse", "HEAD"], cwd).trim(),
+  advisory = false,
 ): { status: number; ran: string[]; output: string } {
   const summary = path.join(cwd, "..", `gates-summary-${manager}.md`);
   const pnpmFunction = pnpm === "pnpm" ? "" : `pnpm() { "${pnpm}" "$@"; }\nexport -f pnpm\n`;
@@ -82,6 +83,7 @@ function runGates(
       HARNESS_LINT: "true",
       HARNESS_SIZE: "true",
       HARNESS_RATCHET: "true",
+      HARNESS_ADVISORY: String(advisory),
       HARNESS_CLONES: "true",
       HARNESS_UNUSED: "true",
       HARNESS_COMMANDS: "",
@@ -136,6 +138,7 @@ check(
 );
 const manifest = JSON.parse(must("tar", ["-xzOf", tarball, "package/package.json"], work)) as {
   [key: string]: unknown;
+  devDependencies: Record<string, string>;
   peerDependencies: Record<string, string>;
   peerDependenciesMeta: Record<string, { optional?: boolean }>;
 };
@@ -331,6 +334,14 @@ for (const manager of ["npm", "pnpm"] as const) {
             ? readdirSync(path.join(app, "node_modules", name)).map((sub) => `${name}/${sub}`)
             : [name],
         );
+  for (const tool of ["jscpd", "knip"]) {
+    check(
+      `${tool} is an optional peer and absent from the default install`,
+      manifest.peerDependencies[tool] === "*" &&
+        manifest.peerDependenciesMeta[tool]?.optional === true &&
+        !installed.some((name) => name === tool || name.startsWith(`${tool}@`)),
+    );
+  }
   const eslintPackages = installed.filter((name) =>
     /^(?:eslint|@eslint(?:-community)?[+/][^@]+)(?:@|$)/.test(name),
   );
@@ -556,6 +567,41 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
     ratchet.stdout.trim().split("\n").pop(),
   );
 
+  const tools: string[] = [];
+  for (const [gate, tool] of [
+    ["clones", "jscpd"],
+    ["unused", "knip"],
+  ] as const) {
+    const spec = `${tool}@${manifest.devDependencies[tool]}`;
+    tools.push(spec);
+    const missing = run(cli, [gate, "--base", "HEAD"], app);
+    check(
+      `${gate} exits 2 with installation instructions when ${tool} is missing`,
+      missing.status === 2 &&
+        missing.stderr.trim() ===
+          `od-harness ${gate}: ${tool} could not be resolved. Install the gate tool with \`npm install -D -E ${spec}\` or \`pnpm add -D -E ${spec}\`.`,
+      missing.stderr.trim(),
+    );
+  }
+  const advice = runGates(app, manager, "HEAD", true);
+  check(
+    "advisory gates mark both missing tools unverified",
+    advice.status === 2 &&
+      ["clones", "unused"].every((gate) =>
+        advice.output
+          .split("\n")
+          .some(
+            (line) => line.includes("Unverified (exit 2)") && line.includes(`od-harness ${gate} `),
+          ),
+      ),
+    advice.status === 2 ? "" : advice.output.slice(-800),
+  );
+  must(manager === "npm" ? "npm" : pnpm, ["add", "-D", "-E", ...tools], app);
+  must(
+    "git",
+    ["add", "package.json", manager === "npm" ? "package-lock.json" : "pnpm-lock.yaml"],
+    app,
+  );
   const gates = runGates(app, manager);
   check(
     `gates.yml gates pass with a new ${LINT_CONFIG} registered in scripts (${manager})`,

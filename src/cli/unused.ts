@@ -11,7 +11,6 @@
 // itself skips (.gitignore). `clones.ignore` in .harness/config.json does not apply to `unused`.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import {
   type Checkout,
@@ -22,6 +21,7 @@ import {
   unlinkNodeModules,
 } from "./checkout.ts";
 import type { Diagnostic, GateOutcome } from "./diagnostic.ts";
+import { knipBin } from "./gate-tools.ts";
 import { EnvironmentError, UsageError, changedLines, renamesSince, resolveRef } from "./git.ts";
 import { SCRIPT_EXTENSIONS, changedIgnoredFiles, hidingTags, scriptPathspecs } from "./hiding.ts";
 
@@ -70,24 +70,6 @@ interface KnipItem {
 
 type KnipRow = { file: string } & Partial<Record<string, KnipItem[]>>;
 
-/** knip's CLI entry, resolved from od-harness's own dependencies. */
-function knipBin(): string {
-  const require = createRequire(import.meta.url);
-  let dir = path.dirname(require.resolve("knip"));
-  for (;;) {
-    const manifest = path.join(dir, "package.json");
-    if (
-      existsSync(manifest) &&
-      (JSON.parse(readFileSync(manifest, "utf8")) as { name?: string }).name === "knip"
-    ) {
-      return path.join(dir, "bin/knip.js");
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) throw new EnvironmentError("cannot locate the knip package");
-    dir = parent;
-  }
-}
-
 /** knip exited with an error: it could not load the project (its configuration, a plugin's file). */
 class KnipFailed extends Error {
   override name = "KnipFailed";
@@ -100,11 +82,11 @@ class KnipFailed extends Error {
   }
 }
 
-function runKnip(dir: string, label: string): Finding[] {
+function runKnip(bin: string, dir: string, label: string): Finding[] {
   const result = spawnSync(
     process.execPath,
     [
-      knipBin(),
+      bin,
       "--reporter",
       "json",
       "--no-exit-code",
@@ -253,6 +235,7 @@ function describe(finding: Finding): string {
  * its lockfile in the checkout, and knip runs once more.
  */
 function analyseBase(
+  bin: string,
   checkout: Checkout,
   at: string,
   install: InstallDependencies,
@@ -261,7 +244,7 @@ function analyseBase(
   const links = linkNodeModules(checkout);
   let first: KnipFailed;
   try {
-    return runKnip(checkout.dir, at);
+    return runKnip(bin, checkout.dir, at);
   } catch (error) {
     if (!(error instanceof KnipFailed)) throw error;
     first = error;
@@ -279,7 +262,7 @@ function analyseBase(
   }
   notes.push(`${cannot}; installed its own dependencies (\`${ran}\`) and analysed it again.`);
   try {
-    return runKnip(checkout.dir, at);
+    return runKnip(bin, checkout.dir, at);
   } catch (error) {
     if (!(error instanceof KnipFailed)) throw error;
     throw new EnvironmentError(
@@ -298,10 +281,11 @@ export function runUnused(options: UnusedOptions): UnusedResult {
       `no package.json in ${cwd}: run od-harness unused from the package root.`,
     );
   }
+  const bin = knipBin(cwd);
   const notes: string[] = [];
   let head: Finding[];
   try {
-    head = runKnip(cwd, "the working tree");
+    head = runKnip(bin, cwd, "the working tree");
   } catch (error) {
     if (!(error instanceof KnipFailed)) throw error;
     throw new EnvironmentError(
@@ -314,6 +298,7 @@ export function runUnused(options: UnusedOptions): UnusedResult {
     if (existsSync(path.join(checkout.dir, "package.json"))) {
       applyWorkingConfig(cwd, checkout.dir);
       base = analyseBase(
+        bin,
         checkout,
         at,
         options.installBaseDependencies ?? installFromLockfile,
