@@ -222,7 +222,6 @@ export function followedTags(
     .git(cwd, ["remote", "get-url", "--push", "--all", "--", remote], 2)
     ?.trimEnd()
     .split("\n") ?? [remote];
-  let unknown = sources.includes(null);
   const missing = new Set<string>();
   for (const url of urls) {
     const advertisement = reads.io.git(
@@ -241,17 +240,16 @@ export function followedTags(
       ],
       128,
       {
-        timeout: 650,
         env: {
           GIT_ALLOW_PROTOCOL: "file:git:http:https:ssh",
           GIT_SSH_COMMAND: "ssh -oBatchMode=yes",
         },
       },
     );
-    if (advertisement === null) {
-      unknown = true;
-      continue;
-    }
+    if (advertisement === null)
+      throw new Error(
+        "Could not verify remote release tags. Check the remote or push the branch with --no-follow-tags",
+      );
     const advertised = new Set(
       advertisement
         .trimEnd()
@@ -262,5 +260,6 @@ export function followedTags(
       if (!advertised.has(tag)) missing.add(tag);
     }
   }
-  return missing.size > 0 ? [...missing].map((tag) => target(tag)) : unknown ? null : [];
+  if (missing.size > 0) return [...missing].map((tag) => target(tag));
+  return sources.includes(null) ? null : [];
 }

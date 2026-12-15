@@ -45,7 +45,8 @@ function hookEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
 
 function launcher({ onTestFinished }: TestContext) {
   const root = mkdtempSync(path.join(tmpdir(), "od-harness-launcher-"));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  // Windows can hold the worker cwd briefly after the supervisor terminates it.
+  onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   mkdirSync(path.join(root, ".agents"));
   writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "fixture" }));
 

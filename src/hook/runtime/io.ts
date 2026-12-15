@@ -68,19 +68,18 @@ export class HookIO {
     cwd: string,
     args: readonly string[],
     expectedFailure: number | readonly number[] = [],
-    options?: { timeout: number; env: Record<string, string> },
+    options?: { env: Record<string, string> },
   ): string | null {
     const result = spawnSync("git", ["-C", cwd, "-c", "core.fsmonitor=false", ...args], {
       encoding: "utf8",
       env: childEnv({ GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", ...options?.env }),
-      timeout: Math.min(this.remaining(), options?.timeout ?? Infinity),
+      timeout: this.remaining(),
       killSignal: "SIGKILL",
       maxBuffer: 32 * 1024 * 1024,
       windowsHide: true,
     });
     if (result.error) {
       const code = (result.error as NodeJS.ErrnoException).code;
-      if (options && code === "ETIMEDOUT") return null;
       throw new Error(`Git is unavailable or did not complete (${code ?? "error"})`);
     }
     const expectedExitCodes =

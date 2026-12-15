@@ -19,7 +19,6 @@ export function readMessage(
     } else {
       if (!source || source.startsWith("-")) return null;
       const object = io.git(cwd, ["cat-file", kind, source], [], {
-        timeout: io.remaining(),
         env: { GIT_NO_LAZY_FETCH: "1" },
       });
       if (object !== null)

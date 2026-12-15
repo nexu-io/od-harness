@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { childEnv } from "../../src/cli/child-env.ts";
 import { readHarnessHooks } from "../../src/cli/config.ts";
 import { normalizeHookPayload } from "../../src/hook/adapters/normalize.ts";
@@ -30,8 +30,8 @@ const modified = original.replace(
 let repo: TempRepo;
 let base: string;
 
-function config(enabled?: boolean, exit = 0, mode?: "advisory") {
-  repo.write(
+function config(target: TempRepo, enabled?: boolean, exit = 0, mode?: "advisory") {
+  target.write(
     ".harness/config.json",
     JSON.stringify({
       hooks: {
@@ -43,16 +43,25 @@ function config(enabled?: boolean, exit = 0, mode?: "advisory") {
   );
 }
 
+// Commit once, then give each test its own worktree, Git state and hook state.
+let template: TempRepo;
+let initial: string;
+beforeAll(() => {
+  template = createRepo();
+  template.write(".gitignore", ".tmp/\n");
+  config(template, true);
+  template.write(file, original);
+  initial = template.commit();
+}, 30_000);
+afterAll(() => template.cleanup());
+
 beforeEach(() => {
-  repo = createRepo();
+  repo = createRepo(template);
+  base = initial;
   const tmp = path.join(repo.dir, ".tmp");
   mkdirSync(tmp);
   for (const key of ["TMPDIR", "TMP", "TEMP"]) vi.stubEnv(key, tmp);
   vi.stubEnv("OD_HARNESS_HOOK_LOG", "");
-  repo.write(".gitignore", ".tmp/\n");
-  config(true);
-  repo.write(file, original);
-  base = repo.commit();
   vi.stubEnv("OD_HARNESS_BASE", base);
 });
 
@@ -104,7 +113,7 @@ function patches() {
 }
 
 it("reports advisory findings without counting a review block", async () => {
-  config(true, 0, "advisory");
+  config(repo, true, 0, "advisory");
   vi.spyOn(reviewer, "runReviewer").mockResolvedValue(["Check ReadError."]);
   repo.write(file, modified);
   await dirty("cc");
@@ -194,13 +203,13 @@ it("uses the remaining shared Stop budget after verification turns green", async
   const review = vi
     .spyOn(reviewer, "runReviewer")
     .mockResolvedValue(["Fix the exception contract."]);
-  config(true, 2);
+  config(repo, true, 2);
   repo.write(file, modified);
   await dirty("cc");
   expect((await finish("cc")).decision).toBe("block");
   expect((await finish("cc", "first", true)).decision).toBe("block");
   expect(review).not.toHaveBeenCalled();
-  config(true);
+  config(repo, true);
   await dirty("cc");
   expect(await finish("cc", "first", true)).toMatchObject({
     decision: "allow-with-notice",
@@ -219,7 +228,7 @@ it("skips Q&A, clean or documentation-only sessions and the default configuratio
   repo.write("readme.md", "catch / throw");
   await dirty("cc");
   await finish("cc");
-  config();
+  config(repo);
   repo.write(file, modified);
   await dirty("cc");
   await finish("cc");

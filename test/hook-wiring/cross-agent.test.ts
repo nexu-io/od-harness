@@ -74,7 +74,10 @@ function across(
 
 function expectSame(results: Feedback[][], decisions: Feedback["decision"][]): void {
   const [first, ...rest] = results;
-  expect(first?.map(({ decision }) => decision)).toEqual(decisions);
+  expect(
+    first?.map(({ decision }) => decision),
+    JSON.stringify(first),
+  ).toEqual(decisions);
   for (const [index, other] of rest.entries()) expect(other, ALL_AGENTS[index + 1]).toEqual(first);
 }
 
@@ -87,7 +90,8 @@ describe("cross-agent post-tool and Stop sequences", () => {
       command: "node script.mjs",
     };
     const results = await across(async (fixture, agent) => {
-      await fixture.observe(agent, call);
+      const pre = await fixture.observe(agent, call);
+      expect(pre.decision, pre.text).toBe("allow");
       fixture.write("oxlint-suppressions.json", '{"changed":true}\n');
       return [
         await fixture.after(agent, call),
@@ -116,7 +120,8 @@ describe("cross-agent post-tool and Stop sequences", () => {
           },
         }),
       );
-      await fixture.observe(agent, call);
+      const pre = await fixture.observe(agent, call);
+      expect(pre.decision, pre.text).toBe("allow");
       fixture.write("oxlint-suppressions.json", '{"changed":true}\n');
       return [await fixture.after(agent, call), await fixture.stop(agent, false)];
     });

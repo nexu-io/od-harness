@@ -119,7 +119,7 @@ it.each(ALL_AGENTS)(
           rule: "message-attribution",
           expect: { cc: expected, agy: expected, codex: expected },
         });
-        expect(result.decision, id).toBe(expected);
+        expect(result.decision, `${id}: ${result.text}`).toBe(expected);
         if (expected === "deny") expect(result.audit["ruleId"]).toBe("message-attribution");
       }
     } finally {

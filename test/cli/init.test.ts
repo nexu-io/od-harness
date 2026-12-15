@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runAgentsDocs } from "../../src/cli/agents/docs.ts";
 import { childEnv } from "../../src/cli/child-env.ts";
 import { runInit } from "../../src/cli/init.ts";
@@ -57,28 +57,6 @@ function packageLock(name = PACKAGE, ...aliases: string[]): void {
     ),
   });
 }
-
-// The first PowerShell start on a fresh Windows runner takes about 2 seconds idle and up to 10 on a
-// busy runner; later starts take under half a second. Start it once here, so the per-launch limit
-// in shellRun times the generated Codex command and its parsing, not that one-time cost. These
-// tests do not cover the cold start of a real Codex session.
-beforeAll(() => {
-  if (process.platform !== "win32") return;
-  const warm = spawnSync(
-    "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-Command", "exit 0"],
-    {
-      encoding: "utf8",
-      timeout: 60_000,
-      windowsHide: true,
-    },
-  );
-  if (warm.status !== 0) {
-    throw new Error(
-      `PowerShell did not start (status ${warm.status}, signal ${warm.signal}, ${String(warm.error)}): ${warm.stderr}`,
-    );
-  }
-}, 60_000);
 
 beforeEach(() => {
   repo = createRepo();
@@ -544,10 +522,15 @@ function shellRun(command: string, shell: "sh" | "cmd" | "powershell") {
       windowsVerbatimArguments: true,
     });
   }
-  return spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "-"], {
+  // The first real command took over 10 s on Windows even after warming with exit 0.
+  // This checks argument parsing, so include cold startup in the fixture budget.
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "-"], {
     ...options,
+    timeout: 20_000,
     input: `${command}\r\nexit $LASTEXITCODE\r\n`,
   });
+  if (result.error) throw result.error;
+  return result;
 }
 
 function runGeneratedHook(agent: AgentKind, hook: Hook) {
