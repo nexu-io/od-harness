@@ -91,7 +91,7 @@ describe("cross-agent post-tool and Stop sequences", () => {
     };
     const results = await across(async (fixture, agent) => {
       const pre = await fixture.observe(agent, call);
-      expect(pre.decision, pre.text).toBe("allow");
+      expect(pre.decision, pre.text).toBe(call.expect[agent]);
       fixture.write("oxlint-suppressions.json", '{"changed":true}\n');
       return [
         await fixture.after(agent, call),
@@ -121,7 +121,7 @@ describe("cross-agent post-tool and Stop sequences", () => {
         }),
       );
       const pre = await fixture.observe(agent, call);
-      expect(pre.decision, pre.text).toBe("allow");
+      expect(pre.decision, pre.text).toBe(call.expect[agent]);
       fixture.write("oxlint-suppressions.json", '{"changed":true}\n');
       return [await fixture.after(agent, call), await fixture.stop(agent, false)];
     });
