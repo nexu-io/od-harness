@@ -26,6 +26,8 @@ All modes compare the working tree with the merge base of `HEAD` and the selecte
 
 In every mode verify passes the resolved comparison commit to size. Growth in a previously oversized file fails even if its legacy JSON entry was raised. A reduction passes immediately. CI size checks also require shared history with the supplied base. [Size budgets](size.md)
 
+In every mode, when Oxlint reports only “There are suppressions that do not occur anymore.”, lint passes with a note in `checks[].notes` and a GitHub notice when annotations are enabled. Run [`od-harness baseline refresh`](ratchet.md#refresh-the-lint-baseline) from a clean worktree. New violations, warnings and unused disable directives still fail lint. The separate ratchet check still checks growth and missing files.
+
 The `lint-scope` check guards alternate lint configs and ignored tracked files in every mode. To omit it for a run, pass `--skip lint-scope`.
 
 The local base ref comes from `--base <ref>`, then a nonblank `OD_HARNESS_BASE`, then `verify.base`, then `origin/main`. For example, the pilot branch can commit `"verify": {"base": "origin/pilot/mfe"}` in `.harness/config.json`. Verify resolves this base before running any checks, including ratchet. An unavailable ref or history without a merge base exits 2 with a fetch hint. For a remote-free task sandbox, set `OD_HARNESS_BASE` to the initial snapshot SHA before starting the agent. The fixed SHA also covers changes the agent later commits. CI requires `--base <ref>`.

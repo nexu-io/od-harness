@@ -6,17 +6,13 @@ import { EnvironmentError, changedLines, repositoryPrefix } from "./git.ts";
 import { escapeAnnotationProperty } from "./github-annotation.ts";
 import { SCRIPT_EXTENSIONS, scriptPathspecs } from "./hiding.ts";
 import { oxlintBin } from "./lint-config.ts";
+import {
+  type Diagnostic as OxlintDiagnostic,
+  staleSuppression,
+} from "../../scripts/lib/oxlint-diagnostics.ts";
+import { maintenanceHint, oxlintFailures, REFRESH_HINT } from "./oxlint-report.ts";
 import { SUPPRESSIONS, parseSuppressions } from "./suppressions.ts";
 import { commandOutput, type VerifyInvoke } from "./verify-process.ts";
-
-interface OxlintDiagnostic {
-  code?: string;
-  message: string;
-  help?: string;
-  url?: string;
-  filename?: string;
-  labels?: { span: { line: number; column: number } }[];
-}
 
 const DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/verify.md";
 const SCRIPT = new RegExp(`\\.(?:${SCRIPT_EXTENSIONS.join("|")})$`);
@@ -29,24 +25,22 @@ function lintDiagnostic(diagnostic: OxlintDiagnostic, cwd: string): Diagnostic {
   const span = diagnostic.labels?.[0]?.span;
   const [, message, fix, exemption, docs] =
     /^Violation: (.*?) Fix: (.*?) Exemption: (.*?) Docs: (\S+)$/s.exec(diagnostic.message) ?? [];
-  const stale = diagnostic.help?.includes("--prune-suppressions");
   const item: Diagnostic = {
     kind: "lint",
     file,
     message: message ?? diagnostic.message,
     fix:
       fix ??
-      (stale
-        ? "Run oxlint --prune-suppressions and review the removed entries."
-        : diagnostic.help && !diagnostic.help.includes("--suppress-all")
-          ? diagnostic.help
-          : "Fix the reported code or configuration and rerun od-harness verify."),
+      maintenanceHint(diagnostic) ??
+      (diagnostic.help && !diagnostic.help.includes("--suppress-all")
+        ? diagnostic.help
+        : "Fix the reported code or configuration and rerun od-harness verify."),
     exemption: exemption ?? "Review legitimate overrides with the repository owner.",
     docs: docs ?? (rule?.startsWith("od/") ? docsUrl(rule.slice(3)) : (diagnostic.url ?? DOCS)),
   };
   if (rule) item.rule = rule;
   if (span && span.line > 0) item.line = span.line;
-  if (span && span.column > 0) item.column = span.column;
+  if (span?.column && span.column > 0) item.column = span.column;
   return item;
 }
 
@@ -135,7 +129,7 @@ export async function lintChanged(
   if (!bin)
     throw new EnvironmentError("Install the repository dependencies to make Oxlint available.");
   const raw: OxlintDiagnostic[] = [];
-  let failed = false;
+  let onlyStale = true;
   for (const batch of batches(ci ? [] : scripts)) {
     const args = ["--deny-warnings", "--format", "json"];
     if (!ci) {
@@ -144,31 +138,28 @@ export async function lintChanged(
     }
     const output = await runProcess(process.execPath, [bin, ...args]);
     if (output.code === 0) continue;
-    let rows: OxlintDiagnostic[];
-    try {
-      const report = JSON.parse(output.stdout) as { diagnostics?: OxlintDiagnostic[] };
-      if (!Array.isArray(report.diagnostics)) throw new TypeError("missing diagnostics");
-      rows = report.diagnostics;
-    } catch {
-      throw new EnvironmentError(
-        `Oxlint could not complete: ${commandOutput(output) || output.problem || output.code}`,
-      );
-    }
-    failed = true;
+    const rows = oxlintFailures(
+      output.stdout,
+      commandOutput(output) || output.problem || String(output.code),
+    );
+    if (output.code !== 1 || !rows.every(staleSuppression)) onlyStale = false;
     raw.push(...rows);
   }
-  if (!failed) return { ok: true, diagnostics: [] };
+  if (!raw.length) return { ok: true, diagnostics: [] };
+  if (onlyStale) {
+    return {
+      ok: true,
+      diagnostics: [],
+      notes: [REFRESH_HINT],
+      ...(annotate ? { annotations: [`::notice title=oxlint::${REFRESH_HINT}`] } : {}),
+    };
+  }
   const rows = raw.filter((item) => !item.help?.includes("--suppress-all") || item.filename);
   const diagnostics = markChangedLines(
     cwd,
     base,
     (rows.length ? rows : raw).map((item) => lintDiagnostic(item, cwd)),
   );
-  if (!diagnostics.length) {
-    throw new EnvironmentError(
-      "Oxlint failed without diagnostics. Run oxlint --deny-warnings to inspect the failure.",
-    );
-  }
   const prefix = repositoryPrefix(cwd);
   const annotations = ci && annotate ? await nativeAnnotations(runProcess, bin, prefix) : undefined;
   return {
