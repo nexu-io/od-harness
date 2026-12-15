@@ -13,6 +13,7 @@ export interface Diagnostic {
 }
 
 export interface DiagnosticReport {
+  base?: string;
   ok: boolean;
   diagnostics: (Diagnostic & { line: number })[];
   summary?: string;
@@ -41,6 +42,7 @@ export interface TextOutcome {
 }
 
 export interface GateOutcome extends TextOutcome {
+  base?: string;
   diagnostics: Diagnostic[];
 }
 

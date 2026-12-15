@@ -262,7 +262,7 @@ export default { rules: {
   expect(annotations(textActions.stderr).toSorted()).toEqual(annotations(github.stderr).toSorted());
 });
 
-it("keeps HEAD in CI ratchet guidance for working-tree changes", () => {
+it("uses the resolved commit in CI ratchet guidance for working-tree changes", () => {
   config({ lint: false, size: false });
   repo.write("src/lint.ts", 'console.log("example");\n');
   repo.write("oxlint-suppressions.json", '{"src/lint.ts":{"no-console":{"count":1}}}');
@@ -274,7 +274,7 @@ it("keeps HEAD in CI ratchet guidance for working-tree changes", () => {
   expect(report.diagnostics).toEqual([
     expect.objectContaining({
       kind: "suppression-growth",
-      fix: expect.stringContaining("restore oxlint-suppressions.json from HEAD,"),
+      fix: expect.stringContaining(`restore oxlint-suppressions.json from ${base},`),
     }),
   ]);
 });
@@ -316,7 +316,7 @@ it("checks lint scope in every mode unless explicitly skipped", () => {
   expectVerifyError(["--skip", "unknown", "--json"], "--skip accepts lint-scope");
 });
 
-it("uses a divergent base in CI and the shared ancestor locally", () => {
+it("uses the shared ancestor of divergent tips in CI and locally", () => {
   config({ lint: false, ratchet: false });
   repo.write("src/large.ts", "\n".repeat(820));
   const ancestor = repo.commit();
@@ -330,14 +330,12 @@ it("uses a divergent base in CI and the shared ancestor locally", () => {
     cwd: repo.dir,
     encoding: "utf8",
   });
-  expect(size.status, size.stderr || size.stdout).toBe(1);
-  const ci = verify(["--ci", "--base", base, "--json"], 1);
-  expect(ci.base).toBe(base);
-  expect(ci.checks.find(({ id }) => id === "size")).toMatchObject({
-    id: "size",
-    status: "failed",
-    diagnostics: JSON.parse(size.stdout).diagnostics,
-  });
+  expect(size.status, size.stderr || size.stdout).toBe(0);
+  expect(JSON.parse(size.stdout).base).toBe(ancestor);
+  const ci = verify(["--ci", "--base", base, "--json"], 0);
+  expect(ci.base).toBe(ancestor);
+  expect(ci.changedFiles).toEqual(["src/topic.ts"]);
+  expect(ci.diagnostics).toEqual([]);
   expect(verify(["--base", base, "--json"], 0).base).toBe(ancestor);
   expect(verify(["--quick", "--base", base, "--json"], 0).base).toBe(ancestor);
 });

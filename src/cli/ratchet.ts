@@ -1,8 +1,8 @@
 // od-harness ratchet --base <ref> compares oxlint-suppressions.json with the base version. A
 // baseline that the base does not have may only appear in the adoption change, which adds the
 // harness to package.json. Entries may follow a moved file (`od-harness baseline move`) only when
-// git sees the rename at 30% similarity or more (`git diff -M30% -l0 <base>`). For local runs,
-// `--merge-base <ref>` compares with `git merge-base HEAD <ref>` instead. Both modes require a usable base.
+// git sees the rename at 30% similarity or more (`git diff -M30% -l0 <base>`). Both flags use
+// `git merge-base HEAD <ref>` and require a usable base.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import semver from "semver";
@@ -17,7 +17,7 @@ import {
   listFilesAt,
   mergeBase,
   movesSince,
-  resolveRef,
+  comparisonBase,
   showFile,
 } from "./git.ts";
 import { resolveSpecifier } from "./harness-source.ts";
@@ -36,21 +36,21 @@ function seesRename(base: string): string {
 
 export interface RatchetOptions {
   cwd: string;
-  /** The commit to compare with (`--base`). */
+  /** The integration ref (`--base`). */
   base?: string;
-  /** Compare with `git merge-base HEAD <mergeBase>` instead (`--merge-base`, local runs). */
+  /** Use the local branch point (`--merge-base`, local runs). */
   mergeBase?: string;
   suppressions?: string;
   lintConfig?: string;
 }
 
-/** The commit to compare with and how to name it in diagnostics. */
+/** The integration ref and how to name it in diagnostics. */
 function baseCommit(options: RatchetOptions): { commit: string; ref: string; label: string } {
   const { cwd, base, mergeBase: other } = options;
   if (base && other) throw new UsageError("use --base or --merge-base, not both");
   if (base) {
-    const commit = resolveRef(cwd, base);
-    return { commit, ref: base, label: `${base} (${commit.slice(0, 10)})` };
+    const commit = comparisonBase(cwd, base);
+    return { commit, ref: commit, label: commit };
   }
   if (other) {
     const commit = mergeBase(cwd, other);
@@ -380,5 +380,5 @@ export function runRatchet(options: RatchetOptions): GateOutcome {
   }
 
   if (errors.length > 0) errors.push(`See ${RATCHET_DOCS}`);
-  return { ok: errors.length === 0, errors, diagnostics, notes };
+  return { ok: errors.length === 0, errors, diagnostics, notes, base: commit };
 }

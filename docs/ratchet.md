@@ -1,6 +1,6 @@
 # od-harness ratchet
 
-`od-harness ratchet --base <ref>` compares the working tree with the base commit (in CI: `"$HARNESS_BASE_REF"`, the PR base). For a local run, `od-harness ratchet --merge-base origin/main` compares with the commit the branch left `origin/main` at (below).
+`od-harness ratchet --base <ref>` compares the working tree with the merge base of `HEAD` and `<ref>`. For a local run, `od-harness ratchet --merge-base origin/main` compares with the commit the branch left `origin/main` at (below).
 
 File size is checked independently against the source at the base commit. The legacy size JSON is ignored. [Size](size.md)
 
@@ -55,7 +55,7 @@ Ratchet reads the version declaration from `dependencies` or `devDependencies` i
 --lint-config <path>    default: .oxlintrc.json
 ```
 
-`--merge-base <ref>` compares with the commit where the current branch diverged from `<ref>`. A baseline tightened on the base branch after divergence does not count as growth on the current branch. If the ref is missing or there is no common ancestor, ratchet exits 2. Use `git fetch origin main:refs/remotes/origin/main` to update `origin/main` even in a single-branch clone. Deepen a shallow clone with `git fetch --unshallow` or select the correct integration commit for the checkout. CI uses the supplied `--base` commit directly.
+`--merge-base <ref>` compares with the commit where the current branch diverged from `<ref>`. A baseline tightened on the base branch after divergence does not count as growth on the current branch. If the ref is missing or there is no common ancestor, ratchet exits 2. Use `git fetch origin main:refs/remotes/origin/main` to update `origin/main` even in a single-branch clone. Deepen a shallow clone with `git fetch --unshallow` or select the correct integration commit for the checkout. CI uses the same merge-base comparison and reports the resolved SHA in `base` in JSON. [Choosing a base in CI](verify.md#choosing-a-base-in-ci)
 
 Exit code 0 means the check passed. Exit code 1 means the check failed. Exit code 2 means a usage or environment error. Usage errors, such as combining `--base` and `--merge-base`, print a one-line diagnostic followed by a prompt to run `od-harness --help`. Environment errors print one line, for example when `--base` cannot resolve (check out with `fetch-depth: 0`), the command runs outside a git work tree, or a baseline is malformed. The base's `oxlint-suppressions.json` is read leniently so a change can repair it. A file that maps to anything but an object in that baseline counts as having no entries. An entry for a new file is reported whatever its counts, also `"count": 0`.
 

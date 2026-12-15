@@ -204,7 +204,7 @@ it.each(["notes.md", "big.test.ts"])(
   },
 );
 
-it("compares with the event commit directly and the configured local branch point otherwise", () => {
+it("uses the branch point for both the event commit and the configured local ref", () => {
   repo.write("big.ts", lines(910));
   const fork = repo.commit();
   repo.write("big.ts", lines(850));
@@ -214,7 +214,7 @@ it("compares with the event commit directly and the configured local branch poin
   repo.write(".harness/config.json", '{"verify":{"base":"main"}}');
   expect(runSize({ cwd: repo.dir }).ok).toBe(true);
   vi.stubEnv("HARNESS_BASE_REF", tip);
-  expect(runSize({ cwd: repo.dir }).diagnostics).toMatchObject([{ file: "big.ts", line: 851 }]);
+  expect(runSize({ cwd: repo.dir })).toMatchObject({ ok: true, base: fork });
   expect(runSize({ cwd: repo.dir, mergeBase: "main" }).ok).toBe(true);
 });
 

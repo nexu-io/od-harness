@@ -137,7 +137,13 @@ it.each(cases)("reports $kind in all three formats", (test) => {
 
   expect(main([...test.command, "--format=github"], cwd)).toBe(1);
   expect(error.mock.calls).toEqual([[annotation], [expect.stringMatching(/: FAILED$/)]]);
-  expect(log).not.toHaveBeenCalled();
+  const gate = test.command[0];
+  if (gate === "size" || gate === "ratchet") {
+    expect(log.mock.calls).toEqual([
+      [`od-harness ${gate}: comparison base: ${repo.git("rev-parse", "HEAD")}`],
+    ]);
+  } else expect(log).not.toHaveBeenCalled();
+  log.mockClear();
   error.mockClear();
 
   vi.stubEnv("GITHUB_ACTIONS", "true");
