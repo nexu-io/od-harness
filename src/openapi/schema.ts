@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { EnvironmentError } from "../cli/git.ts";
 
@@ -93,6 +92,99 @@ function resolveLocalPointer(root: OpenApiDocument, ref: string): unknown {
   return current;
 }
 
+const ANNOTATIONS = new Set([
+  "description",
+  "title",
+  "summary",
+  "example",
+  "examples",
+  "deprecated",
+]);
+const SCHEMA_MAPS = new Set([
+  "properties",
+  "patternProperties",
+  "dependentSchemas",
+  "dependencies",
+  "$defs",
+  "definitions",
+]);
+const SUBSCHEMAS = new Set([
+  "items",
+  "additionalItems",
+  "allOf",
+  "prefixItems",
+  "contains",
+  "additionalProperties",
+  "propertyNames",
+  "unevaluatedProperties",
+  "unevaluatedItems",
+  "not",
+  "if",
+  "then",
+  "else",
+  "contentSchema",
+]);
+
+type Position = "schema" | "map" | "union" | "unknown" | "literal";
+
+// Positions govern annotation removal and branch ordering. Even unknown
+// dialect containers are traversed for references, except for literal data.
+function childPosition(parent: Position, key: string): Position {
+  if (parent === "literal") return "literal";
+  if (parent === "map") return "schema";
+  if (parent !== "schema") return "unknown";
+  if (key === "enum" || key === "const" || key === "default") return "literal";
+  if (SCHEMA_MAPS.has(key)) return "map";
+  if (SUBSCHEMAS.has(key)) return "schema";
+  if (key === "oneOf" || key === "anyOf") return "union";
+  return "unknown";
+}
+
+function serialize(
+  value: unknown,
+  position: Position,
+  pointers: Set<string>,
+  active: Map<object, number>,
+): string {
+  if (!Array.isArray(value) && !isRecord(value)) return JSON.stringify(value);
+
+  // YAML aliases can point to ancestors. An unquoted back-reference cannot
+  // collide with a JSON value. Only the active path matters for shared nodes.
+  const ancestor = active.get(value);
+  if (ancestor !== undefined) return `@${ancestor}`;
+  active.set(value, active.size);
+  try {
+    if (Array.isArray(value)) {
+      const item = position === "union" ? "schema" : position;
+      const children = value.map((child) => serialize(child, item, pointers, active));
+      return `[${(position === "union" ? children.toSorted() : children).join(",")}]`;
+    }
+
+    const entries: string[] = [];
+    for (const key of Object.keys(value).toSorted()) {
+      if (position === "schema" && ANNOTATIONS.has(key)) continue;
+      const child = value[key];
+      if (
+        position !== "literal" &&
+        key === "$ref" &&
+        typeof child === "string" &&
+        child.startsWith("#/")
+      ) {
+        pointers.add(child);
+      }
+      const shape = serialize(child, childPosition(position, key), pointers, active);
+      entries.push(`${JSON.stringify(key)}:${shape}`);
+    }
+    return `{${entries.join(",")}}`;
+  } finally {
+    active.delete(value);
+  }
+}
+
+export function stableSerialize(value: unknown): string {
+  return serialize(value, "literal", new Set(), new Map());
+}
+
 /** Equal pointers only prove equality if all reachable local targets are also equal. */
 export function sameSchemaGraph(
   baseDoc: OpenApiDocument,
@@ -100,25 +192,13 @@ export function sameSchemaGraph(
   before: unknown,
   after: unknown,
 ): boolean {
-  if (!isDeepStrictEqual(before, after)) return false;
-  const pending = [before];
-  const seen = new Set<object>();
   const pointers = new Set<string>();
-  while (pending.length > 0) {
-    const node = pending.pop();
-    if (!isRecord(node) && !Array.isArray(node)) continue;
-    if (seen.has(node)) continue;
-    seen.add(node);
-    if (isRecord(node) && typeof node.$ref === "string" && node.$ref.startsWith("#/")) {
-      if (!pointers.has(node.$ref)) {
-        pointers.add(node.$ref);
-        const base = resolveLocalPointer(baseDoc, node.$ref);
-        const head = resolveLocalPointer(headDoc, node.$ref);
-        if (!isDeepStrictEqual(base, head)) return false;
-        pending.push(base);
-      }
-    }
-    for (const child of Object.values(node)) pending.push(child);
+  const shape = (node: unknown) => serialize(node, "schema", pointers, new Map());
+  if (shape(before) !== shape(after)) return false;
+  // Iteration visits newly discovered pointers once, including in recursive schemas.
+  for (const ref of pointers) {
+    if (shape(resolveLocalPointer(baseDoc, ref)) !== shape(resolveLocalPointer(headDoc, ref)))
+      return false;
   }
   return true;
 }
@@ -168,15 +248,6 @@ export function resolveNode(
     return { status: "unresolved", ref: resolved.ref, raw: input };
   }
   return resolved;
-}
-
-export function stableSerialize(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(",")}]`;
-  if (isRecord(value)) {
-    const keys = Object.keys(value).toSorted();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableSerialize(value[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
 }
 
 function collectTypes(raw: Record<string, unknown>): string[] | undefined {
@@ -254,11 +325,31 @@ function emptySchema(seenRefs: Set<string>): NormalizedSchema {
   };
 }
 
+type SchemaNode = Record<string, unknown>;
+
+// Re-normalizing a recursive property or item must preserve the identity of
+// the intersection so the ancestor pair check can recognize it.
+const intersections = new WeakMap<SchemaNode, WeakMap<SchemaNode, SchemaNode>>();
+
+function intersectNodes(left: SchemaNode, right: SchemaNode): SchemaNode {
+  let byRight = intersections.get(left);
+  if (!byRight) {
+    byRight = new WeakMap();
+    intersections.set(left, byRight);
+  }
+  let node = byRight.get(right);
+  if (!node) {
+    node = { allOf: [left, right] };
+    byRight.set(right, node);
+  }
+  return node;
+}
+
 function mergeNormalized(base: NormalizedSchema, extra: NormalizedSchema): NormalizedSchema {
   const properties = new Map(base.properties);
   for (const [name, prop] of extra.properties) {
     const existing = properties.get(name);
-    properties.set(name, existing ? { allOf: [existing, prop] } : prop);
+    properties.set(name, existing ? intersectNodes(existing, prop) : prop);
   }
   const required = new Set([...base.required, ...extra.required]);
   const enumValues =
@@ -291,7 +382,7 @@ function mergeNormalized(base: NormalizedSchema, extra: NormalizedSchema): Norma
     required,
     items:
       base.items && extra.items
-        ? { allOf: [base.items, extra.items] }
+        ? intersectNodes(base.items, extra.items)
         : (base.items ?? extra.items),
     additionalProperties,
     minLength: maxDefined(base.minLength, extra.minLength),
@@ -457,6 +548,11 @@ export function isScalarSubsumed(narrower: NormalizedSchema, wider: NormalizedSc
   if (wider.enumValues !== undefined) {
     if (narrower.enumValues === undefined) return false;
     if (narrower.enumValues.some((v) => !wider.enumValues!.includes(v))) return false;
+  }
+  // An untyped branch can still accept arrays and constrain their length.
+  if (narrower.types === undefined) {
+    if ((narrower.minItems ?? 0) < (wider.minItems ?? 0)) return false;
+    if ((narrower.maxItems ?? Infinity) > (wider.maxItems ?? Infinity)) return false;
   }
   if (wider.minLength !== undefined && (narrower.minLength ?? 0) < wider.minLength) return false;
   if (wider.maxLength !== undefined && (narrower.maxLength ?? Infinity) > wider.maxLength) {

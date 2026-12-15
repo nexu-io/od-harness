@@ -581,11 +581,27 @@ describe("YAML specs, forward notices, renames and verify integration", () => {
 type Schema = Record<string, unknown>;
 
 function expectCompatibility(before: Schema, after: Schema, code: 0 | 1, rules: string[]): void {
+  expectDocumentCompatibility(
+    "spec.json",
+    JSON.stringify(before),
+    JSON.stringify(after),
+    code,
+    rules,
+  );
+}
+
+function expectDocumentCompatibility(
+  file: string,
+  before: string,
+  after: string,
+  code: 0 | 1,
+  rules: string[],
+): void {
   const repo = makeRepo();
-  repo.write("spec.json", JSON.stringify(before));
+  repo.write(file, before);
   const base = repo.commit("base");
-  repo.write("spec.json", JSON.stringify(after));
-  const result = runCli(["--base", base, "--spec", "spec.json", "--format", "json"], repo.dir);
+  repo.write(file, after);
+  const result = runCli(["--base", base, "--spec", file, "--format", "json"], repo.dir);
   expect(result.code).toBe(code);
   const report = JSON.parse(result.stdout) as { diagnostics: { rule: string; severity: string }[] };
   expect(report.diagnostics.map(({ rule, severity }) => ({ rule, severity }))).toEqual(
@@ -896,5 +912,247 @@ describe("OpenAPI version and parameter semantics", () => {
 
   it("matches header names without regard to case", () => {
     expectCompatibility(headerSpec("X-ID"), headerSpec("x-id"), 0, []);
+  });
+});
+
+const barRef = { $ref: "#/components/schemas/Bar" };
+const nullableFoo = { anyOf: [fooRef, { type: "null" }] };
+const objectFoo = { type: "object", properties: { id: textType } };
+
+function objectUnion(branches: Schema[], foo: Schema = objectFoo): Schema {
+  return simpleSpec({ anyOf: branches }, textType, {
+    schemas: { Foo: foo, Bar: { type: "object", properties: { name: textType } } },
+  });
+}
+
+function recursiveIntersection(extra: Schema): Schema {
+  return referencedRequest({
+    allOf: [
+      { type: "object", properties: { child: fooRef, ...extra } },
+      { type: "object", properties: { child: { description: "nested" } } },
+    ],
+  });
+}
+
+describe("OpenAPI union and intersection equivalence", () => {
+  it("accepts reordered object references in anyOf", () => {
+    expectCompatibility(objectUnion([fooRef, barRef]), objectUnion([barRef, fooRef]), 0, []);
+  });
+
+  it("still compares referenced constraints after reordering branches", () => {
+    expectCompatibility(
+      objectUnion([fooRef, barRef]),
+      objectUnion([barRef, fooRef], { ...objectFoo, required: ["id"] }),
+      1,
+      ["unsupported-schema-comparison"],
+    );
+  });
+
+  it("preserves repeated branches when comparing oneOf", () => {
+    expectCompatibility(
+      simpleSpec({ oneOf: [objectFoo, textType] }),
+      simpleSpec({ oneOf: [textType, objectFoo, objectFoo] }),
+      1,
+      ["unsupported-schema-comparison"],
+    );
+  });
+
+  it("ignores documentation changes to a referenced nullable object", () => {
+    const request = { type: "object", properties: { user: nullableFoo } };
+    expectCompatibility(
+      referencedRequest({ ...objectFoo, description: "Old user doc" }, request),
+      referencedRequest({ ...objectFoo, description: "New user doc" }, request),
+      0,
+      [],
+    );
+  });
+
+  it("ignores nested schema annotations in reordered inline oneOf branches", () => {
+    const documented = {
+      type: "object",
+      properties: {
+        id: {
+          ...textType,
+          title: "Identifier",
+          summary: "Key",
+          description: "ID",
+          example: "a",
+          examples: ["b"],
+          deprecated: true,
+        },
+      },
+    };
+    expectCompatibility(
+      simpleSpec({ oneOf: [documented, textType] }),
+      simpleSpec({ oneOf: [textType, objectFoo] }),
+      0,
+      [],
+    );
+  });
+
+  it("keeps properties named description when comparing references", () => {
+    const before = { type: "object", properties: { description: textType } };
+    const after = { type: "object", properties: { description: integerType } };
+    expectCompatibility(
+      referencedRequest(before, nullableFoo),
+      referencedRequest(after, nullableFoo),
+      1,
+      ["unsupported-schema-comparison"],
+    );
+  });
+
+  it("keeps annotation names inside literal enum values", () => {
+    const before = { ...objectFoo, enum: [{ title: "A" }] };
+    const after = { ...objectFoo, enum: [{ title: "B" }] };
+    expectCompatibility(
+      referencedRequest(before, nullableFoo),
+      referencedRequest(after, nullableFoo),
+      1,
+      ["unsupported-schema-comparison"],
+    );
+  });
+
+  it("terminates repeated allOf property pairs after adding an optional field", () => {
+    expectCompatibility(
+      recursiveIntersection({}),
+      recursiveIntersection({ extra: textType }),
+      0,
+      [],
+    );
+  });
+
+  it("terminates repeated allOf item pairs after relaxing a limit", () => {
+    const before = { type: "array", items: fooRef };
+    const annotation = { type: "array", items: { description: "nested" } };
+    const base = referencedRequest({ allOf: [before, annotation, { maxItems: 10 }] });
+    const head = referencedRequest({ allOf: [before, annotation] });
+    expectCompatibility(base, head, 0, []);
+  });
+
+  it("detects tighter minItems in an untyped request union branch", () => {
+    expectCompatibility(
+      simpleSpec({ anyOf: [{ minItems: 1 }, textType] }),
+      simpleSpec({ anyOf: [{ minItems: 2 }, textType] }),
+      1,
+      ["removed-request-union-branch"],
+    );
+  });
+
+  it("detects wider maxItems in an untyped response union branch", () => {
+    expectCompatibility(
+      simpleSpec(textType, { anyOf: [{ maxItems: 2 }, textType] }),
+      simpleSpec(textType, { anyOf: [{ maxItems: 3 }, textType] }),
+      1,
+      ["added-response-union-branch"],
+    );
+  });
+
+  it("allows relaxed limits in an untyped request union branch", () => {
+    expectCompatibility(
+      simpleSpec({ anyOf: [{ minItems: 1, maxItems: 3 }, textType] }),
+      simpleSpec({ anyOf: [{ maxItems: 5 }, textType] }),
+      0,
+      [],
+    );
+  });
+});
+
+function anchoredRequest(schema: string, version = "1.0.0"): string {
+  return `openapi: 3.1.0
+info: { title: Items, version: "${version}" }
+paths:
+  /items:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: ${schema}
+      responses:
+        "200": { description: ok }
+`;
+}
+
+const recursiveNode = "&node { type: object, properties: { child: *node } }";
+const broadEnum = { type: "string", enum: ["A", "B"] };
+const narrowEnum = { type: "string", enum: ["A"] };
+
+function expectReferencedNarrowing(
+  branch: Schema,
+  before: Schema = broadEnum,
+  after: Schema = narrowEnum,
+): void {
+  const request = { anyOf: [branch, { type: "null" }] };
+  expectCompatibility(referencedRequest(before, request), referencedRequest(after, request), 1, [
+    "unsupported-schema-comparison",
+  ]);
+}
+
+describe("OpenAPI schema graph traversal", () => {
+  it.each(["anyOf", "oneOf"])(
+    "accepts a version-only edit with a recursive YAML alias in %s",
+    (kind) => {
+      const schema = `{ ${kind}: [${recursiveNode}, { type: "null" }] }`;
+      expectDocumentCompatibility(
+        "spec.yaml",
+        anchoredRequest(schema),
+        anchoredRequest(schema, "2.0.0"),
+        0,
+        [],
+      );
+    },
+  );
+
+  it("accepts a version-only edit with a recursive YAML alias beside not", () => {
+    const schema = "&node { type: object, not: { required: [bad] }, properties: { child: *node } }";
+    expectDocumentCompatibility(
+      "spec.yaml",
+      anchoredRequest(schema),
+      anchoredRequest(schema, "2.0.0"),
+      0,
+      [],
+    );
+  });
+
+  it("keeps comparing constraints after a recursive YAML alias", () => {
+    const before = `{ anyOf: [${recursiveNode}, { type: "null" }] }`;
+    const after = before.replace("child: *node", "child: *node, id: { type: string }");
+    expectDocumentCompatibility("spec.yaml", anchoredRequest(before), anchoredRequest(after), 1, [
+      "unsupported-schema-comparison",
+    ]);
+  });
+
+  it("checks references in tuple items", () => {
+    expectReferencedNarrowing({ type: "array", items: [fooRef] });
+  });
+
+  it("checks references in additionalItems", () => {
+    expectReferencedNarrowing({ type: "array", prefixItems: [textType], additionalItems: fooRef });
+  });
+
+  it("checks references in schema dependencies", () => {
+    expectReferencedNarrowing(
+      { type: "object", properties: { a: textType }, dependencies: { a: fooRef } },
+      objectFoo,
+      { ...objectFoo, required: ["id"] },
+    );
+  });
+
+  it("follows local references through unknown dialect containers", () => {
+    expectReferencedNarrowing({ type: "object", "x-constraints": [{ nested: [fooRef] }] });
+  });
+
+  it("does not follow reference-shaped literal values", () => {
+    const request = {
+      anyOf: [
+        { type: "object", enum: [fooRef], const: fooRef, default: fooRef, examples: [fooRef] },
+        textType,
+      ],
+    };
+    expectCompatibility(
+      referencedRequest(broadEnum, request),
+      referencedRequest(narrowEnum, request),
+      0,
+      [],
+    );
   });
 });

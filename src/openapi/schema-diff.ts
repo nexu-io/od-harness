@@ -100,8 +100,14 @@ function compareUnions(
   const both = Boolean(base.unionBranches && head.unionBranches);
   if (
     both &&
-    base.unionKind === head.unionKind &&
-    sameSchemaGraph(baseDoc, headDoc, base.unionBranches, head.unionBranches)
+    base.unionKind &&
+    head.unionKind &&
+    sameSchemaGraph(
+      baseDoc,
+      headDoc,
+      { [base.unionKind]: base.unionBranches },
+      { [head.unionKind]: head.unionBranches },
+    )
   )
     return false;
   const rawBaseBranches = normalizeUnionBranches(baseDoc, base, !both);
