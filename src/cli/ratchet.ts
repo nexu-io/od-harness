@@ -74,7 +74,7 @@ function readWorking(cwd: string, file: string): string | null {
  * valid JSON fails the command: read as "no harness", it would look like an adoption or an upgrade
  * and admit what only those may.
  */
-function harnessVersion(packageJson: string | null, origin: string): string | null {
+export function harnessVersion(packageJson: string | null, origin: string): string | null {
   if (packageJson === null) return null;
   let pkg: Record<string, Record<string, string> | undefined>;
   try {

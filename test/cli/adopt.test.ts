@@ -20,7 +20,12 @@ beforeEach(() => {
   mkdirSync(scope, { recursive: true });
   symlinkSync(path.resolve(import.meta.dirname, "../.."), path.join(scope, "harness"), "junction");
   repo.write("app.ts", "export const x = process.env.X;\nexport const y = process.env.Y;\n");
+  repo.write("package.json", '{"private":true}');
   repo.commit();
+  repo.write(
+    "package.json",
+    '{"private":true,"devDependencies":{"@opendesignai/harness":"0.8.0-alpha.1"}}',
+  );
 });
 
 it("creates only the advisory caller, configs and real lint debt, then keeps the original counts", () => {
@@ -113,10 +118,11 @@ it("shows comments Oxlint cannot baseline without editing source", () => {
 });
 
 it("rejects unknown presets before writing", () => {
+  const before = repo.git("status", "--porcelain");
   const result = run(["adopt", "--preset", "bogus"]);
   expect(result.status).toBe(2);
   expect(result.stderr).toContain('od-harness: unknown preset "bogus"');
-  expect(repo.git("status", "--porcelain")).toBe("");
+  expect(repo.git("status", "--porcelain")).toBe(before);
 });
 
 it.each([config, lint, workflow])(
@@ -182,9 +188,35 @@ it("requires the harness installation even with an existing baseline", () => {
   expect(files()).toEqual([baseline]);
 });
 
+function pinnedWorkflow(root: string, sha: string): string {
+  const file = ".github/workflows/gates.yml";
+  // Refresh both IDs together after verifying the real release pin with full history.
+  expect(sha).toBe("8774169dca2aef8ce63a902f3510afcee5a930da");
+  const blob = "959d031051d70d7860d203510bb9f3a5149d01ae";
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  const { CI, GITHUB_ACTIONS } = childEnv({});
+  let ref = sha;
+  if (
+    !CI &&
+    GITHUB_ACTIONS !== "true" &&
+    git("rev-parse", "--is-shallow-repository").trim() === "true"
+  ) {
+    // Only an absent commit permits fallback. A missing path or git failure must fail.
+    const info = execFileSync("git", ["--no-lazy-fetch", "cat-file", "--batch-check"], {
+      cwd: root,
+      encoding: "utf8",
+      input: sha + "\n",
+    });
+    if (info.trim() === sha + " missing") ref = "HEAD";
+  }
+  const actual = git("rev-parse", "--verify", `${ref}:${file}`).trim();
+  expect(actual, `Fetch the reviewed pin with git fetch origin ${sha} --depth 1`).toBe(blob);
+  return git("cat-file", "blob", actual);
+}
+
 it.each(["new debt", "stale suppression"])("runs the pinned advisory gates for %s", (scenario) => {
   const root = path.resolve(import.meta.dirname, "../..");
-  repo.write("package.json", '{"private":true}\n');
+
   mkdirSync(path.join(repo.dir, "node_modules/.bin"));
   symlinkSync(path.join(root, "dist/cli.mjs"), path.join(repo.dir, "node_modules/.bin/od-harness"));
   symlinkSync(
@@ -203,10 +235,7 @@ it.each(["new debt", "stale suppression"])("runs the pinned advisory gates for %
   const { uses, with: inputs } = caller.jobs["harness-advice"];
   const sha = uses.split("@")[1];
   expect(sha).toMatch(/^[0-9a-f]{40}$/);
-  const pinned = execFileSync("git", ["show", `${sha}:.github/workflows/gates.yml`], {
-    cwd: root,
-    encoding: "utf8",
-  });
+  const pinned = pinnedWorkflow(root, sha!);
   const gates = parse(pinned) as {
     on: { workflow_call: { inputs: { advisory: { type: string } } } };
     jobs: { "harness-gates": { steps: { name: string; run?: string }[] } };
@@ -253,4 +282,84 @@ it.each(["new debt", "stale suppression"])("runs the pinned advisory gates for %
   }
   expect(result.stdout).not.toContain("::error");
   expect(readFileSync(summary, "utf8")).toContain("### harness-gates (advisory) — Findings");
+});
+
+it.each([true, false])(
+  "validates type-aware before any write (existing baseline %s)",
+  (existing) => {
+    if (existing) repo.write(baseline, "{}\n");
+    const result = run(["adopt", "--preset", "type-aware"]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("oxlint-tsgolint@7.0.2009");
+    expect(files().filter(Boolean)).toEqual(existing ? [baseline] : []);
+    if (existing) expect(read(baseline)).toBe("{}\n");
+    const root = path.resolve(import.meta.dirname, "../..");
+    symlinkSync(
+      path.join(root, "node_modules/oxlint-tsgolint"),
+      path.join(repo.dir, "node_modules/oxlint-tsgolint"),
+      "junction",
+    );
+    repo.write("tsconfig.json", '{"files":["app.ts"]}');
+    const retry = run(["adopt", "--preset", "type-aware"]);
+    expect(retry.status, retry.stderr).toBe(0);
+    if (existing) expect(read(baseline)).toBe("{}\n");
+  },
+);
+
+it("rejects an incompatible backend and a missing optional preset before writes", () => {
+  repo.write(baseline, "{}");
+  repo.write(
+    "node_modules/oxlint-tsgolint/package.json",
+    '{"name":"oxlint-tsgolint","version":"7.0.2008"}',
+  );
+  expect(run(["adopt", "--preset", "type-aware"]).stderr).toContain("oxlint-tsgolint@7.0.2009");
+  repo.remove("node_modules/@opendesignai/harness");
+  repo.write("node_modules/@opendesignai/harness/presets/base.json", "{}");
+  expect(run(["adopt", "--preset", "product"]).stderr).toContain("product.json");
+  expect(files()).toEqual([baseline]);
+});
+
+function upgrade() {
+  repo.write("package.json", '{"devDependencies":{"@opendesignai/harness":"0.7.0-alpha.4"}}');
+  const base = repo.commit();
+  repo.write("package.json", '{"devDependencies":{"@opendesignai/harness":"0.8.0-alpha.1"}}');
+  return base;
+}
+
+it("leaves an upgraded clean repository baseline-free across retries and passes ratchet", () => {
+  const base = upgrade();
+  repo.write("app.ts", "export const x = 1;");
+  for (let n = 0; n < 2; n++) {
+    const result = run(["adopt"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("No baseline");
+    expect(files()).toEqual([workflow, config, lint]);
+  }
+  repo.commit();
+  expect(run(["ratchet", "--base", base]).status).toBe(0);
+});
+
+it("reports real upgrade debt without freezing it", () => {
+  upgrade();
+  const result = run(["adopt"]);
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain("Fix");
+  expect(result.stdout + result.stderr).toContain("no-process-env");
+  expect(files().filter(Boolean)).toEqual([]);
+});
+
+it("refuses an unavailable base before writing", () => {
+  const result = run(["adopt", "--base", "unavailable"]);
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain("cannot resolve");
+  expect(files().filter(Boolean)).toEqual([]);
+});
+
+it("recognizes adoption even after committing the installation on the branch", () => {
+  const base = repo.git("rev-parse", "HEAD");
+  repo.write("package.json", '{"dependencies":{"@opendesignai/harness":"0.8.0-alpha.1"}}');
+  repo.commit();
+  expect(run(["adopt", "--base", base]).status).toBe(0);
+  expect(read(baseline)).toContain("no-process-env");
+  expect(run(["ratchet", "--base", base]).status).toBe(0);
 });
