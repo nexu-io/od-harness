@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { HARNESS_CONFIG } from "../../src/cli/config.ts";
@@ -37,7 +37,8 @@ function linkedWorktree(): string {
 
 it("denies edits when only the linked worktree root query exits 128", () => {
   const linked = linkedWorktree();
-  writeFileSync(path.join(linked, ".git"), "gitdir: missing\n");
+  // Git for Windows hides this file, so opening it with the default write flag fails.
+  renameSync(path.join(linked, ".git"), path.join(linked, ".git-away"));
   const payload = {
     ...edit("cc", "guard.txt"),
     cwd: path.join(linked, "src"),
@@ -49,12 +50,12 @@ it("denies edits when only the linked worktree root query exits 128", () => {
 it("warns and retries a dirty linked worktree after its root query recovers", () => {
   const linked = linkedWorktree();
   const pointer = path.join(linked, ".git");
-  const original = readFileSync(pointer);
+  const saved = path.join(linked, ".git-away");
   writeFileSync(path.join(linked, "changed.txt"), "changed");
   invoke("cc", "post-tool", { ...edit("cc", "changed.txt"), cwd: linked });
-  writeFileSync(pointer, "gitdir: missing\n");
+  renameSync(pointer, saved);
   expect(invoke("cc", "stop", stop("cc")).output["systemMessage"]).toContain("NOT VERIFIED");
-  writeFileSync(pointer, original);
+  renameSync(saved, pointer);
   expect(decision(invoke("cc", "stop", stop("cc")))).toBe("block");
 });
 

@@ -64,7 +64,9 @@ function checkOutsideWorktrees(io: HookIO, project: string, cwd: string): void {
     if (!entry.startsWith("worktree ") || !directory || !path.isAbsolute(directory)) {
       throw new Error("Git returned an invalid worktree path");
     }
-    if (path.relative(directory, cwd) === "" || inside(directory, cwd) !== null) {
+    // Git may list a Windows short path even though cwd has already been expanded.
+    const root = canonicalPath(directory);
+    if (path.relative(root, cwd) === "" || inside(root, cwd) !== null) {
       throw new Error("NOT VERIFIED: Git could not resolve the worktree root");
     }
   }
