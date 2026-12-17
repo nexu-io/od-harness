@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { docsUrl } from "../plugin/meta.ts";
+import { childEnv } from "./child-env.ts";
 import { remainingSlack } from "./baseline-refresh.ts";
 import type { Diagnostic, DiagnosticReport } from "./diagnostic.ts";
 import { EnvironmentError, changedLines, repositoryPrefix } from "./git.ts";
@@ -13,6 +14,7 @@ import {
 } from "../../scripts/lib/oxlint-diagnostics.ts";
 import { maintenanceHint, oxlintFailures, REFRESH_HINT } from "./oxlint-report.ts";
 import { SUPPRESSIONS, parseSuppressions } from "./suppressions.ts";
+import type { VerifyOptions } from "./verify-options.ts";
 import { commandOutput, type VerifyInvoke } from "./verify-process.ts";
 
 const DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/verify.md";
@@ -123,8 +125,13 @@ export async function lintChanged(
   ci: boolean,
   annotate: boolean,
   runProcess: VerifyInvoke,
-  strict = false,
-  slack: "warn" | "error" = "warn",
+  {
+    strictChecks: strict,
+    baselineSlack: slack,
+    throttle,
+  }: Pick<VerifyOptions, "strictChecks" | "baselineSlack"> & {
+    throttle?: () => Record<string, string>;
+  },
 ): Promise<DiagnosticReport & { annotations?: string[] }> {
   const scripts = files.filter((file) => SCRIPT.test(file));
   if (!ci && scripts.length === 0) return { ok: true, diagnostics: [] };
@@ -168,7 +175,10 @@ export async function lintChanged(
   }
   const block = stale && slack === "error";
   if (!stale && !raw.length) return { ok: true, diagnostics: [] };
-  const count = stale && ci && !raw.length ? remainingSlack(cwd, bin) : "";
+  const count =
+    stale && ci && !raw.length
+      ? remainingSlack(cwd, { bin, env: childEnv(throttle?.() ?? {}) })
+      : "";
   const hint = `${count}${REFRESH_HINT}`;
   const maintenance = stale && !block ? { notes: [`Warning: ${hint}`] } : {};
   const prefix = repositoryPrefix(cwd);

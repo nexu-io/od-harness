@@ -1,8 +1,17 @@
-import { readFileSync, renameSync, symlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmdirSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { repo } from "./repo-fixture.ts";
-import { run, verify } from "./verify-fixture.ts";
+import { cli, run, verify } from "./verify-fixture.ts";
 
 const file = "oxlint-suppressions.json";
 const refresh = ["baseline", "refresh"];
@@ -142,7 +151,8 @@ it("blocks unused capacity on the fixing PR before a second PR can refill it", (
   repo.commit("include the pruned baseline with the fix");
   expect(verify(args, 0).ok).toBe(true);
   repo.write("legacy.ts", "debugger;\nexport const other = 1;\ndebugger;\n");
-  expect(verify(["--ci", "--base", "HEAD", "--json"], 1).diagnostics).toContainEqual(
+  repo.commit("refill the same rule in a later PR");
+  expect(verify(["--ci", "--base", "HEAD^", "--json"], 1).diagnostics).toContainEqual(
     expect.objectContaining({ file: "legacy.ts", isNew: true, line: 3 }),
   );
 });
@@ -163,9 +173,10 @@ it("keeps slack separate from real findings in JSON and GitHub output", () => {
 it("rejects unsupported slack policies and cannot silently skip a requested CI check", () => {
   drift();
   expect(run(["verify", "--baseline-slack", "error"]).status).toBe(2);
-  const args = ["verify", "--ci", "--base", "HEAD", "--baseline-slack"];
+  const args = ["verify", "--ci", "--base", "HEAD^", "--baseline-slack"];
   expect(run([...args, "invalid"]).status).toBe(2);
   expect(run([...args, "warn"]).status).toBe(0);
+  expect(run(["verify", "--ci", "--base", "HEAD", "--baseline-slack", "warn"]).status).toBe(2);
   repo.write(".harness/config.json", '{"verify":{"lint":false}}');
   expect(run([...args, "error"]).status).toBe(2);
 });
@@ -264,7 +275,7 @@ it("keeps the selected slack policy when an isolated count fails", () => {
      process.exit(1);`,
   );
   repo.commit();
-  const args = ["--ci", "--base", "HEAD", "--json"];
+  const args = ["--ci", "--base", "HEAD^", "--json"];
   expect(verify(args, 0).checks.find((check) => check.id === "lint")?.notes?.[0]).toContain(
     "Count unavailable",
   );
@@ -272,4 +283,138 @@ it("keeps the selected slack policy when an isolated count fails", () => {
     "baseline-slack",
   );
   expect(repo.git("status", "--porcelain")).toBe("");
+});
+
+it.each(["sub", "missing-target"])("preserves a tracked link to %s when pruning", (target) => {
+  drift();
+  if (target === "sub") {
+    repo.write("sub/preset.json", config);
+    repo.write(".oxlintrc.json", '{"extends":["./link/preset.json"]}');
+  }
+  const link = path.join(repo.dir, "link");
+  symlinkSync(target, link, "dir");
+  repo.commit();
+  const check = run([...refresh, "--check"]);
+  expect(check.status, check.stderr).toBe(1);
+  expect(check.stderr).toContain("1 unused suppression");
+  const result = verify(["--ci", "--base", "HEAD^", "--json"], 0);
+  expect(result.checks.find((item) => item.id === "lint")?.notes).toEqual([
+    `Warning: 1 unused suppression. ${hint}`,
+  ]);
+  expect(repo.git("status", "--porcelain")).toBe("");
+  expect(run(refresh).status).toBe(0);
+  expect(repo.git("diff", "--name-only")).toBe(file);
+  expect(readlinkSync(link)).toBe(target);
+});
+
+it("checks the working file once for multiple unmerged index entries", () => {
+  drift();
+  repo.write("conflict.txt", "first");
+  repo.commit();
+  repo.git("switch", "main");
+  repo.write("conflict.txt", "second");
+  repo.commit();
+  expect(() => repo.git("merge", "feature")).toThrow("git merge feature");
+  expect(repo.git("ls-files", "conflict.txt").split("\n")).toHaveLength(2);
+  const check = run([...refresh, "--check"]);
+  expect(check.status, check.stderr).toBe(1);
+  expect(check.stderr).toContain("1 unused suppression");
+  expect(repo.git("diff", "--", file)).toBe("");
+});
+
+it.each(["file", "symlink"])(
+  "skips tracked descendants of a directory replaced by a %s",
+  (kind) => {
+    drift();
+    repo.write("dir/a.ts", "export {};");
+    repo.commit();
+    repo.remove("dir/a.ts");
+    rmdirSync(path.join(repo.dir, "dir"));
+    if (kind === "file") repo.write("dir", "text");
+    else {
+      repo.write("replacement/a.ts", "export {};");
+      symlinkSync("replacement", path.join(repo.dir, "dir"), "dir");
+    }
+    const check = run([...refresh, "--check"]);
+    expect(check.status, check.stderr).toBe(1);
+    expect(check.stderr).toContain("1 unused suppression");
+  },
+);
+
+it.skipIf(process.platform === "win32")("keeps baseline permissions despite umask", () => {
+  drift();
+  const baseline = path.join(repo.dir, file);
+  chmodSync(baseline, 0o664);
+  const result = spawnSync(
+    "bash",
+    ["-c", 'umask 0022; exec "$@"', "test", process.execPath, cli, ...refresh],
+    { cwd: repo.dir, encoding: "utf8" },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(statSync(baseline).mode & 0o777).toBe(0o664);
+});
+
+it.each(["preset", "plugin", "linked install"])(
+  "can resolve an ignored %s during isolated pruning",
+  (kind) => {
+    drift();
+    repo.write(".gitignore", "node_modules\ndist/\n");
+    if (kind !== "plugin") {
+      if (kind === "linked install") {
+        repo.write("installed/preset/base.json", config);
+        symlinkSync("installed", path.join(repo.dir, "node_modules"), "dir");
+      } else repo.write("node_modules/preset/base.json", config);
+      repo.write(".oxlintrc.json", '{"extends":["./node_modules/preset/base.json"]}');
+    } else {
+      repo.write("dist/local-plugin.mjs", 'export default { meta: { name: "local" }, rules: {} };');
+      repo.write(
+        ".oxlintrc.json",
+        JSON.stringify({ ...JSON.parse(config), jsPlugins: ["./dist/local-plugin.mjs"] }),
+      );
+    }
+    repo.commit();
+    if (kind === "preset") repo.write("package.json", "{}");
+    const check = run([...refresh, "--check"]);
+    expect(check.status, check.stderr).toBe(1);
+    expect(check.stderr).toContain("1 unused suppression");
+    expect(repo.git("diff", "--", file)).toBe("");
+    if (kind === "plugin") expect(run(refresh).status).toBe(0);
+  },
+);
+
+it("identifies obsolete entries even when the removed count is zero", () => {
+  drift();
+  repo.write("legacy.ts", "export {};");
+  repo.write(file, '{"legacy.ts":{"no-debugger":{"count":0}}}');
+  repo.commit();
+  const result = verify(["--ci", "--base", "HEAD^", "--json"], 0);
+  expect(result.checks.find((item) => item.id === "lint")?.notes).toEqual([
+    `Warning: 0 unused suppressions (obsolete entries). ${hint}`,
+  ]);
+});
+
+it("reports blocking slack as advisory findings and a disabled lint check as a config error", () => {
+  drift();
+  const args = [
+    "verify",
+    "--ci",
+    "--base-sha",
+    repo.git("rev-parse", "main"),
+    "--advisory",
+    "--result-file=verify.json",
+    "--baseline-slack",
+    "error",
+  ];
+  const result = run(args);
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(path.join(repo.dir, "verify.json"), "utf8"))).toMatchObject({
+    rawExit: 1,
+    processExit: 0,
+    verdict: "findings",
+  });
+  repo.remove("verify.json");
+  repo.write(".harness/config.json", '{"verify":{"lint":false}}');
+  const disabled = run(args);
+  expect(disabled.status).toBe(2);
+  expect(JSON.parse(disabled.stdout)).toMatchObject({ phase: "config", verdict: "unverified" });
 });

@@ -100,6 +100,13 @@ export function listFiles(cwd: string, pathspecs: string[] = []): string[] {
     .filter(Boolean);
 }
 
+/** Collapse ignored trees such as node_modules to one directory entry with a trailing slash. */
+export function ignoredPaths(cwd: string): string[] {
+  return git(cwd, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])
+    .split("\0")
+    .filter(Boolean);
+}
+
 /**
  * Paths, relative to the repository root, that the working tree adds, changes, deletes or moves
  * relative to `commit` anywhere in the repository (a move counts under both paths), plus untracked

@@ -1,23 +1,25 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   constants,
   copyFileSync,
-  cpSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { TextOutcome } from "./diagnostic.ts";
-import { linkNodeModules } from "./checkout.ts";
 import {
   EnvironmentError,
+  ignoredPaths,
   isCleanWorkTree,
   listFiles,
   repositoryPrefix,
@@ -41,11 +43,14 @@ function count(data: Suppressions): number {
   return [...totals(data).values()].reduce((sum, value) => sum + value, 0);
 }
 
-function lint(cwd: string, bin: string, prune: boolean): OxlintDiagnostic[] {
+type Oxlint = { bin: string; env?: NodeJS.ProcessEnv };
+
+function lint(cwd: string, { bin, env }: Oxlint, prune: boolean): OxlintDiagnostic[] {
   const args = [bin, "--deny-warnings", "--format", "json"];
   if (prune) args.push("--prune-suppressions");
   const result = spawnSync(process.execPath, args, {
     cwd,
+    env,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -71,34 +76,57 @@ function readBaseline(file: string): string | undefined {
   return readFileSync(file, "utf8");
 }
 
+// The index can still name descendants of a directory replaced by a file or symlink.
+function workingDirectory(dir: string, known: Set<string>): boolean {
+  if (known.has(dir)) return true;
+  const parent = path.dirname(dir);
+  if (parent === dir || !workingDirectory(parent, known)) return false;
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false;
+  known.add(dir);
+  return true;
+}
+
 // Oxlint writes to a fixed path, even when pruning fails. Copy working files
 // (including edits and untracked inputs for --check), never link the baseline.
-function pruneCopy(cwd: string, bin: string, original: string): Suppressions | OxlintDiagnostic[] {
-  const top = repositoryRoot(cwd);
+function pruneCopy(
+  cwd: string,
+  oxlint: Oxlint,
+  original: string,
+): Suppressions | OxlintDiagnostic[] {
+  const top = path.resolve(repositoryRoot(cwd));
   const root = mkdtempSync(path.join(tmpdir(), "od-harness-prune-"));
   try {
     const dir = path.join(root, repositoryPrefix(cwd));
     const file = path.join(dir, SUPPRESSIONS);
     mkdirSync(dir, { recursive: true });
     writeFileSync(file, original, { flag: "wx" });
-    const links: [string, string][] = [];
-    for (const name of listFiles(top)) {
+    const directories = new Set([top]);
+    const links: [string, string, ("junction" | "file")?][] = [];
+    for (const name of new Set(listFiles(top))) {
       const target = path.join(root, name);
       if (target === file) continue;
       const source = path.join(top, name);
+      if (!workingDirectory(path.dirname(source), directories)) continue;
       const stat = lstatSync(source, { throwIfNoEntry: false });
       if (!stat || stat.isDirectory()) continue;
       mkdirSync(path.dirname(target), { recursive: true });
-      if (stat.isSymbolicLink()) links.push([source, target]);
+      if (stat.isSymbolicLink()) links.push([readlinkSync(source), target]);
       else if (stat.isFile())
         copyFileSync(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
       else throw new EnvironmentError(`Cannot copy ${name} for baseline refresh.`);
     }
-    linkNodeModules({ top, root });
-    // Create symlinks last so no destination can traverse a copied link.
-    for (const [source, target] of links)
-      cpSync(source, target, { verbatimSymlinks: true, errorOnExist: true, force: false });
-    const rows = lint(dir, bin, true);
+    // Resolve installed packages and generated modules even for untracked manifests.
+    for (const name of ignoredPaths(top)) {
+      const directory = name.endsWith("/") || path.posix.basename(name) === "node_modules";
+      if (!directory && !/\.[cm]?[jt]sx?$/.test(name)) continue;
+      const target = path.resolve(root, name);
+      if (lstatSync(target, { throwIfNoEntry: false })) continue;
+      mkdirSync(path.dirname(target), { recursive: true });
+      links.push([path.resolve(top, name), target, directory ? "junction" : "file"]);
+    }
+    // Create links last, preserving relative and dangling destinations without following them.
+    for (const [source, target, type] of links) symlinkSync(source, target, type);
+    const rows = lint(dir, oxlint, true);
     if (rows.length) return rows;
     const output = readBaseline(file);
     if (output === undefined) throw new EnvironmentError(`Oxlint removed ${SUPPRESSIONS}.`);
@@ -111,7 +139,9 @@ function pruneCopy(cwd: string, bin: string, original: string): Suppressions | O
 function replaceBaseline(file: string, original: string, content: string): void {
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temp, content, { flag: "wx", mode: lstatSync(file).mode });
+    const mode = lstatSync(file).mode & 0o777;
+    writeFileSync(temp, content, { flag: "wx", mode });
+    chmodSync(temp, mode); // Restore bits masked by umask.
     if (readBaseline(file) !== original)
       throw new EnvironmentError(`${SUPPRESSIONS} changed during refresh. Retry.`);
     renameSync(temp, file);
@@ -120,8 +150,8 @@ function replaceBaseline(file: string, original: string, content: string): void 
   }
 }
 
-function measure(cwd: string, bin: string, original: string, before: Suppressions) {
-  const after = pruneCopy(cwd, bin, original);
+function measure(cwd: string, oxlint: Oxlint, original: string, before: Suppressions) {
+  const after = pruneCopy(cwd, oxlint, original);
   if (Array.isArray(after)) return after;
   for (const [name, rules] of Object.entries(after)) {
     if (
@@ -138,17 +168,21 @@ function measure(cwd: string, bin: string, original: string, before: Suppression
   return { removed, content, changed };
 }
 
+function slackCount(removed: number, changed: boolean): string {
+  return `${removed} unused suppression${removed === 1 ? "" : "s"}${changed && !removed ? " (obsolete entries)" : ""}`;
+}
+
 // A failed count must never turn an existing warning into a CI failure or
 // hide the original finding in blocking mode.
-export function remainingSlack(cwd: string, bin: string): string {
+export function remainingSlack(cwd: string, oxlint: Oxlint): string {
   const unavailable =
     "Count unavailable. Run `od-harness baseline refresh --check` to investigate. ";
   try {
     const original = readBaseline(path.join(cwd, SUPPRESSIONS));
     if (original !== undefined) {
-      const result = measure(cwd, bin, original, parseSuppressions(original, SUPPRESSIONS));
+      const result = measure(cwd, oxlint, original, parseSuppressions(original, SUPPRESSIONS));
       if (!Array.isArray(result) && result.changed)
-        return `${result.removed} unused suppression${result.removed === 1 ? "" : "s"}. `;
+        return `${slackCount(result.removed, result.changed)}. `;
     }
   } catch {
     return unavailable;
@@ -174,7 +208,7 @@ export function runBaselineRefresh(cwd: string, check: boolean): TextOutcome {
     throw new EnvironmentError("Install the repository dependencies to make Oxlint available.");
 
   // Oxlint can write a pruned file even on failure. Check for real findings first.
-  const rows = lint(cwd, bin, false);
+  const rows = lint(cwd, { bin }, false);
   const errors = rows.filter((row) => !staleSuppression(row));
   if (errors.length)
     return {
@@ -186,13 +220,13 @@ export function runBaselineRefresh(cwd: string, check: boolean): TextOutcome {
     };
   if (original === undefined || !before)
     return { ok: true, errors: [], notes: [`no ${SUPPRESSIONS} present`] };
-  const result = measure(cwd, bin, original, before);
+  const result = measure(cwd, { bin }, original, before);
   if (Array.isArray(result)) return { ok: false, errors: result.map(describe), notes: [] };
   const { removed, content, changed } = result;
   if (rows.length && !changed)
     throw new EnvironmentError("Oxlint reported unused suppressions but pruning removed none.");
   if (check) {
-    const slack = `${removed} unused suppression${removed === 1 ? "" : "s"}${changed && !removed ? " (obsolete entries)" : ""} in the working tree`;
+    const slack = `${slackCount(removed, changed)} in the working tree`;
     return changed
       ? { ok: false, errors: [slack], notes: [] }
       : { ok: true, errors: [], notes: [slack] };

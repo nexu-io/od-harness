@@ -38,7 +38,7 @@ on:
         description: Aggregate status (0 clean, 1 findings, 2 unverified) before advisory policy.
         value: ${{ jobs.harness-gates.outputs.raw-exit }}
       has-notices:
-        description: Whether gate annotations included notices, independently of the verdict.
+        description: Whether gates reported notices or baseline maintenance warnings, independently of the verdict.
         value: ${{ jobs.harness-gates.outputs.has-notices }}
     inputs:
       strict-results:
@@ -460,7 +460,10 @@ jobs:
                 log="$annotated"
                 maintenance=true
               fi
-              if grep -q '^::notice title=oxlint::Unused suppressions[.]' "$log"; then maintenance=true; fi
+              if grep -Eq '^::(notice title=oxlint::Unused suppressions[.]|warning title=oxlint::Warning: .*Baseline slack remains[.])' "$log"; then
+                maintenance=true
+                notices=true
+              fi
               if grep -Eq '^::notice( |::)' "$log"; then notices=true; fi
             fi
             if [ "$HARNESS_ADVISORY" = true ] && { [ "$code" -eq 1 ] || { [ "$reporting" != true ] && [ "$code" -eq 0 ]; }; }; then

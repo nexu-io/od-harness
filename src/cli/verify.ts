@@ -55,7 +55,12 @@ const NO_TESTS = /^(?:\s*(?:ℹ|#) tests 0\s*$|\s*No (?:test files|tests) found\
 const MAX_TEXT_DIAGNOSTICS = 20;
 const MAX_LINT_LOCATIONS = 10;
 
-type Options = VerifyOptions & { cwd: string; cli: string; result?: VerifyRun };
+type Options = VerifyOptions & {
+  cwd: string;
+  cli: string;
+  result?: VerifyRun;
+  throttle?: () => Record<string, string>;
+};
 
 type Status = VerifyCheck["status"];
 
@@ -358,8 +363,7 @@ function checkRegistry(
   if (config.lint && (ci || present.length > 0)) {
     tasks.push({
       id: "lint",
-      run: () =>
-        lintChanged(cwd, base, present, ci, annotate, runProcess, strict, options.baselineSlack),
+      run: () => lintChanged(cwd, base, present, ci, annotate, runProcess, options),
     });
   }
   for (const gate of ["size", "ratchet", "clones", "unused"] as const) {
@@ -501,6 +505,8 @@ export async function runVerify(options: Options): Promise<number> {
   let exitCode = 2;
   try {
     slot = await acquireVerifySlot(options);
+    const throttle = () =>
+      slot ? { ...verifyThrottleEnv(slot.activeSlots), OD_HARNESS_NO_SLOT: "1" } : {};
     const runProcess: VerifyInvoke = (bin, args, extraEnv, timeout) =>
       invoke(
         cwd,
@@ -509,11 +515,11 @@ export async function runVerify(options: Options): Promise<number> {
         args,
         {
           ...extraEnv,
-          ...(slot && { ...verifyThrottleEnv(slot.activeSlots), OD_HARNESS_NO_SLOT: "1" }),
+          ...throttle(),
         },
         timeout,
       );
-    exitCode = await verifyChecks(options, config, base, start, runProcess);
+    exitCode = await verifyChecks({ ...options, throttle }, config, base, start, runProcess);
     return exitCode;
   } finally {
     slot?.release();
