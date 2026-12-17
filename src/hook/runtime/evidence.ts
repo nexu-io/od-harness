@@ -205,8 +205,18 @@ export function stopEvidence(
   rules: EvidenceRule[],
   sandbox: boolean,
 ): { block: boolean; notice: string } | undefined {
+  let matches: EvidenceRule[];
   try {
-    const results = matchingEvidence(io, change.root, change.base, rules)
+    matches = matchingEvidence(io, change.root, change.base, rules);
+  } catch {
+    return {
+      block: false,
+      notice:
+        "Runtime evidence scope is unknown because changed paths could not be matched. Stop will retry. Run od-harness verify --quick --evidence manually.",
+    };
+  }
+  try {
+    const results = matches
       .map((rule) => checkEvidence(io, change, rule, sandbox))
       .filter((result) => result.status !== "passed");
     if (!results.length) return undefined;
