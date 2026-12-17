@@ -22,6 +22,7 @@ import { maskingReport } from "../masking/report.ts";
 import { runPerf } from "./perf.ts";
 import { runHooksReport } from "./hooks-report.ts";
 import { runInit } from "./init.ts";
+import { checkLauncherOptions } from "./lint-config.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
 import { runOpenApiCompat } from "./openapi-compat.ts";
 import { runRatchet } from "./ratchet.ts";
@@ -35,6 +36,7 @@ function help(): string {
   return `Usage: od-harness <command> [options]
 
 Commands:
+  config-check               Check for root options lost in node-runtime overrides.
   lint-scope                 Reject alternate lint configs, .eslintignore and ignored tracked files.
   size [--base <ref>]        File size budget: 800 lines for source, 1,500 for tests and CSS.
                              Over-budget files may only shrink relative to the merge base.
@@ -112,6 +114,7 @@ function nonEmpty(option: string, value: string): string {
 
 /** The commands that read the repository: they run inside a git work tree only. */
 const REPOSITORY_COMMANDS = [
+  "config-check",
   "lint-scope",
   "size",
   "ratchet",
@@ -162,6 +165,11 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
     return runHooksReport(args);
   }
   if (REPOSITORY_COMMANDS.some((candidate) => candidate === command)) requireWorkTree(cwd);
+  if (command === "config-check") {
+    parseArgs({ args: rest, strict: true });
+    const errors = checkLauncherOptions(cwd);
+    return print(command, { ok: errors.length === 0, errors, notes: [] }, "");
+  }
   if (command === "lint-scope") {
     const { values } = parseArgs({ args: rest, options: { format: formatOption }, strict: true });
     const format = outputFormat(values.format);
