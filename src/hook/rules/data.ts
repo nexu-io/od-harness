@@ -198,6 +198,12 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
     category: "Bare git push with unresolved target",
     decisions: ASK_CC_NOTICE_OTHERS,
   },
+  "git-push-remote": {
+    id: "git-push-remote",
+    row: "7",
+    category: "Push requiring unavailable remote workspace state",
+    decisions: DENY_ALL,
+  },
   "git-push-all": {
     id: "git-push-all",
     row: "7b",

@@ -191,6 +191,10 @@ function evaluateDynamicRefspec(
   const dstStatic = colonSeg !== -1 && dstSegments.every((seg) => seg !== null);
   if (dstStatic) {
     const dst = dstSegments.join("");
+    if (ctx.toolTargetIsRemote && (dst === "HEAD" || dst === "@")) {
+      verdicts.push(remotePushDenial(ctx));
+      return;
+    }
     const srcForced = typeof segments[0] === "string" && (segments[0] ?? "").startsWith("+");
     if (dst.includes("*")) {
       verdicts.push(
@@ -223,6 +227,9 @@ function evaluateDynamicRefspec(
       return;
     }
     evaluatePushTarget(target, ctx, verdicts);
+  } else if (ctx.toolTargetIsRemote) {
+    verdicts.push(remotePushDenial(ctx));
+    return;
   } else if (fragmentsNameProtectedBranch(dstSegments, ctx)) {
     verdicts.push(
       makeVerdict(
@@ -239,6 +246,14 @@ function evaluateDynamicRefspec(
       ctx,
       `Dynamic refspec '${refArg.raw}' in git push cannot be verified statically.`,
     ),
+  );
+}
+
+function remotePushDenial(ctx: HookEvalContext): RuleVerdict {
+  return makeVerdict(
+    "git-push-remote",
+    ctx,
+    "Cannot verify the remote workspace branch or push configuration. Use --no-follow-tags and an explicit destination such as HEAD:refs/heads/topic.",
   );
 }
 
@@ -328,6 +343,11 @@ export function evaluateGitPush(
   // `git push` (0 positionals) or `git push <remote>` (1 positional) -> bare push
   const refspecArgs = positionals.slice(1);
   const remote = positionals[0] ?? optionRemote;
+  // Codex supplies the host cwd. Neither its refs nor its push config describe the target.
+  if (ctx.toolTargetIsRemote && (refspecArgs.length === 0 || (!skipFollowTags && !hasDeleteFlag))) {
+    verdicts.push(remotePushDenial(ctx));
+    return;
+  }
   const resolveTargets = (implicit: boolean): readonly PushTargetInfo[] | undefined => {
     if (!ctx.resolvePushTargets) return ctx.resolvedPushTargets;
     if (cwd === null || (remote && (!remote.isStatic || remote.value === null))) return undefined;
@@ -409,6 +429,10 @@ export function evaluateGitPush(
       const tagArg = refspecArgs[k + 1];
       k++;
       if (!tagArg || !tagArg.isStatic || tagArg.value === null) {
+        if (ctx.toolTargetIsRemote) {
+          verdicts.push(remotePushDenial(ctx));
+          continue;
+        }
         verdicts.push(
           makeVerdict(
             "git-push-bare",
@@ -450,6 +474,10 @@ export function evaluateGitPush(
     }
     const isHeadRef = spec.dst === "HEAD" || spec.dst === "@";
     if (isHeadRef) {
+      if (ctx.toolTargetIsRemote) {
+        verdicts.push(remotePushDenial(ctx));
+        continue;
+      }
       const targets = resolveTargets(false);
       if (targets && targets.length > 0) {
         for (const target of targets) {
