@@ -369,6 +369,11 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
         continue;
       }
       const tag = args[i];
+      // Draft and prerelease can precede a value flag in a cluster such as -dn.
+      if (tag?.value && /^-[dp]+[nFtR]$/.test(tag.value)) {
+        i++;
+        continue;
+      }
       if (!tag || literalPrefix(tag).startsWith("-")) continue;
       if (mayBeReleaseTag(tag.value, tag.segments?.[0])) {
         verdicts.push(

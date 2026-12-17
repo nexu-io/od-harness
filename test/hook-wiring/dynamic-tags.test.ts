@@ -58,3 +58,20 @@ it("H04 distinguishes known sources, unknown sources, and published tags", () =>
   expect(decision(result)).toBe("deny");
   expect(JSON.stringify(result.output)).toContain("--no-follow-tags");
 });
+
+it("H04 does not confuse attached push options with an unknown remote", () => {
+  git("config", "push.followTags", "true");
+  git("tag", "-am", "published", "v1");
+  const remote = path.join(sandbox, "origin.git");
+  git("clone", "-q", "--bare", ".", remote);
+  git("remote", "add", "origin", remote);
+  for (const option of ['-o"$OPT"', '--signed="$MODE"', '--recurse-submodules="$MODE"']) {
+    const command = `git push ${option} origin HEAD:refs/heads/topic`;
+    expect.soft(decision(invoke("cc", "pre-bash", bash("cc", command))), command).toBe("allow");
+  }
+  git("tag", "-am", "local", "v2");
+  const command = 'git push -o"$OPT" origin HEAD:refs/heads/topic';
+  const result = invoke("cc", "pre-bash", bash("cc", command));
+  expect(decision(result)).toBe("deny");
+  expect(JSON.stringify(result.output)).toContain("refs/tags/v2");
+});

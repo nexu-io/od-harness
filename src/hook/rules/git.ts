@@ -1,7 +1,7 @@
 // Structured git command policy evaluator (Plan 2.1.2 rows 1, 2, 3, 4-9, 15, 16).
 import { isCaseInsensitivePlatform, joinPaths, resolveRepoRelative } from "../paths.ts";
 import { parseGitArgv } from "../shell/git-argv.ts";
-import { isLongOption } from "../shell/options.ts";
+import { isLongOption, resolveLongOption } from "../shell/options.ts";
 import type { AnalyzedCommand, ResolvedArg } from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
 import {
@@ -57,12 +57,12 @@ const AM_VALUE_FLAGS = new Set([
   "--quoted-cr",
 ]);
 
-const TAG_VALUE_FLAGS = new Set([
-  "-m",
+const TAG_LONG_OPTIONS = [
+  "--force",
+  "--delete",
+  "--trailer",
   "--message",
-  "-F",
   "--file",
-  "-u",
   "--local-user",
   "--cleanup",
   "--format",
@@ -72,8 +72,42 @@ const TAG_VALUE_FLAGS = new Set([
   "--no-contains",
   "--merged",
   "--no-merged",
-  "--color",
-]);
+];
+
+// Parse modes and operands together so an option value cannot become a flag or tag name.
+function tagWriteTargets(args: readonly ResolvedArg[]): ResolvedArg[] {
+  const names: ResolvedArg[] = [];
+  let force = false;
+  let remove = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg) continue;
+    if (arg.value === "--") {
+      names.push(...args.slice(i + 1));
+      break;
+    }
+    const prefix = arg.value ?? arg.segments?.[0] ?? "";
+    if (prefix.startsWith("--")) {
+      const option = resolveLongOption(prefix, TAG_LONG_OPTIONS);
+      if (option === "--force") force = true;
+      else if (option === "--delete") remove = true;
+      else if (option && arg.value !== null && !prefix.includes("=")) i++;
+    } else if (prefix.startsWith("-")) {
+      for (let k = 1; k < prefix.length; k++) {
+        const flag = prefix[k];
+        if (flag === "f") force = true;
+        if (flag === "d") remove = true;
+        if (flag === "m" || flag === "F" || flag === "u") {
+          // Only a complete -am consumes the next word. In -am"$MSG" the value is attached.
+          if (arg.value !== null && k === prefix.length - 1) i++;
+          break;
+        }
+      }
+    } else names.push(arg);
+  }
+  // With --force the optional second operand is the target object.
+  return remove ? names : force ? names.slice(0, 1) : [];
+}
 
 const CONFIG_VALUE_FLAGS = new Set([
   "-f",
@@ -96,11 +130,10 @@ function hasShortFlag(
   valueFlags?: ReadonlySet<string>,
 ): boolean {
   for (let i = 0; i < args.length; i++) {
-    const word = args[i];
-    const v = word?.value ?? (valueFlags === TAG_VALUE_FLAGS ? word?.segments?.[0] : null);
+    const v = args[i]?.value;
     if (v === "--") break;
     if (!v) continue;
-    if (word?.value && valueFlags?.has(v)) {
+    if (valueFlags?.has(v)) {
       i++;
       continue;
     }
@@ -156,13 +189,6 @@ function collectPositionals(
       }
       if (v.startsWith("-")) continue;
     }
-    if (
-      !afterDashDash &&
-      valueFlags === TAG_VALUE_FLAGS &&
-      v === null &&
-      a.segments?.[0]?.startsWith("-")
-    )
-      continue;
     out.push(a);
   }
   return out;
@@ -438,25 +464,15 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
       break;
 
     case "tag": {
-      const isForce =
-        hasLongFlag(subArgs, "--force", TAG_VALUE_FLAGS) ||
-        hasShortFlag(subArgs, "f", TAG_VALUE_FLAGS);
-      const isDelete =
-        hasLongFlag(subArgs, "--delete", TAG_VALUE_FLAGS) ||
-        hasShortFlag(subArgs, "d", TAG_VALUE_FLAGS);
-      if (isForce || isDelete) {
-        const tagNames = collectPositionals(subArgs, TAG_VALUE_FLAGS);
-        // With --force the optional second operand is the target object.
-        for (const t of isDelete ? tagNames : tagNames.slice(0, 1)) {
-          if (mayBeReleaseTag(t.value, t.segments?.[0])) {
-            verdicts.push(
-              makeVerdict(
-                "publish-or-tag",
-                ctx,
-                `Force-moving or deleting release tag '${t.value ?? t.raw}' is denied.`,
-              ),
-            );
-          }
+      for (const t of tagWriteTargets(subArgs)) {
+        if (mayBeReleaseTag(t.value, t.segments?.[0])) {
+          verdicts.push(
+            makeVerdict(
+              "publish-or-tag",
+              ctx,
+              `Force-moving or deleting release tag '${t.value ?? t.raw}' is denied.`,
+            ),
+          );
         }
       }
       break;

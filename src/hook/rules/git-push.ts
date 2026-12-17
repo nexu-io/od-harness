@@ -33,9 +33,13 @@ const PUSH_LONG_OPTIONS: readonly string[] = [
 const PUSH_LONG_VALUE_OPTIONS: readonly string[] = [
   "--repo",
   "--receive-pack",
+  "--recurse-submodules",
   "--exec",
   "--push-option",
 ];
+
+const DYNAMIC_TAG_REASON =
+  "A dynamic tag destination may write a release tag. Specify a non-release tag explicitly.";
 
 interface ParsedRefspec {
   readonly raw: string;
@@ -187,16 +191,10 @@ function evaluateDynamicRefspec(
   const dynamic = destination.includes("\0");
   if (
     dynamic &&
-    (tagDestination || /^v\d/.test(destination)) &&
+    (tagDestination || (!destination.includes("/") && /^v\d/.test(destination))) &&
     mayBeReleaseTag(null, destination.split("\0")[0])
   ) {
-    verdicts.push(
-      makeVerdict(
-        "publish-or-tag",
-        ctx,
-        "A dynamic tag destination may write a release tag. Specify a non-release tag explicitly.",
-      ),
-    );
+    verdicts.push(makeVerdict("publish-or-tag", ctx, DYNAMIC_TAG_REASON));
     return;
   }
   const dstStatic = colon !== -1 && !dynamic;
@@ -219,7 +217,9 @@ function evaluateDynamicRefspec(
     }
     const target = {
       dstBranch: dst,
-      isTag: tagNameOf(dst) !== null || (!dst.includes("/") && isProtectedTag(dst, tagDestination)),
+      isTag:
+        tagNameOf(dst) !== null ||
+        ((tagDestination || !dst.includes("/")) && isProtectedTag(dst, tagDestination)),
       isForce: force || srcForced,
       isDelete,
     };
@@ -295,7 +295,7 @@ export function evaluateGitPush(
     if (!afterDashDash && v === null && prefix.startsWith("--") && prefix.includes("=")) {
       const option = resolveLongOption(prefix, PUSH_LONG_VALUE_OPTIONS);
       if (option === "--repo") optionRemote = a;
-      if (option) continue;
+      if (option || resolveLongOption(prefix, ["--signed"])) continue;
       if (resolveLongOption(prefix, PUSH_LONG_OPTIONS)?.startsWith("--force")) {
         hasForceFlag = true;
         continue;
@@ -331,12 +331,14 @@ export function evaluateGitPush(
       }
       continue;
     }
-    if (!afterDashDash && v?.startsWith("-") && v.length > 1) {
-      // Short flags, also combined (`-f`, `-d`, `-fu`, `-df`); `-o <option>` takes a value.
-      const flags = v.slice(1);
+    const short = v ?? prefix;
+    if (!afterDashDash && (v ? v.startsWith("-") && v.length > 1 : /^-[vqdnfu46]*o/.test(short))) {
+      // Everything after -o is its value, including any dynamic suffix.
+      const option = short.indexOf("o");
+      const flags = short.slice(1, option < 0 ? undefined : option);
       if (flags.includes("f")) hasForceFlag = true;
       if (flags.includes("d")) hasDeleteFlag = true;
-      if (flags.endsWith("o")) i++;
+      if (v && option === v.length - 1) i++;
       continue;
     }
     positionals.push(a);
@@ -464,13 +466,14 @@ export function evaluateGitPush(
           verdicts.push(remotePushDenial(ctx));
           continue;
         }
+        const protectedTag = !tagArg || mayBeReleaseTag(tagArg.value, tagArg.segments?.[0]);
         verdicts.push(
           makeVerdict(
-            !tagArg || mayBeReleaseTag(tagArg.value, tagArg.segments?.[0])
-              ? "publish-or-tag"
-              : "git-push-bare",
+            protectedTag ? "publish-or-tag" : "git-push-bare",
             ctx,
-            `Dynamic tag refspec '${tagArg?.raw ?? ""}' in git push cannot be verified statically.`,
+            protectedTag
+              ? DYNAMIC_TAG_REASON
+              : `Dynamic tag refspec '${tagArg?.raw ?? ""}' in git push cannot be verified statically.`,
           ),
         );
         continue;
