@@ -26,7 +26,11 @@ Local checks and CI pull requests compare the working tree with the merge base o
 
 In every mode verify passes the resolved comparison commit to size. Growth in a previously oversized file fails even if its legacy JSON entry was raised. A reduction passes immediately. Merge-base comparisons require shared history with the supplied base. [Size budgets](size.md)
 
-In every mode, when Oxlint reports only “There are suppressions that do not occur anymore.”, lint passes with a note in `checks[].notes` and a GitHub notice when annotations are enabled. Run [`od-harness baseline refresh`](ratchet.md#refresh-the-lint-baseline) from a clean worktree. New violations, warnings and unused disable directives still fail lint. The separate ratchet check still checks growth and missing files.
+When Oxlint reports unused suppressions, verify warns in `checks[].notes` and GitHub annotations by default. With only unused suppressions in CI, verify prunes a temporary copy to count them. If counting fails the warning still appears with “Count unavailable”. Local runs and reports mixed with real findings flag the slack without a count. New violations, warnings and unused disable directives still fail lint.
+
+To close the window for reusing a fixed violation, run `od-harness verify --ci --base "$HARNESS_BASE_REF" --baseline-slack error`. This fails lint with a `baseline-slack` diagnostic (exit 1) when Oxlint reports unused suppressions. Explicit `warn` and `error` require CI mode with lint enabled. Start with `warn`, then run [`od-harness baseline refresh`](ratchet.md#refresh-the-lint-baseline) from a clean worktree and commit the smaller baseline with the fix. Use `baseline refresh --check` for a read-only check. Ratchet still checks growth and missing files.
+
+For example, fixing one of two frozen findings leaves room for another finding under the same file and rule. Enforce pruning on the fixing PR. Once that room is filled, a count comparison cannot identify the replacement, including a replacement in the same PR.
 
 The `lint-scope` check guards alternate lint configs and ignored tracked files in every mode. To omit it for a run, pass `--skip lint-scope`.
 

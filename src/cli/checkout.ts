@@ -63,7 +63,7 @@ function packageDirs(top: string): string[] {
  * the head): every directory with a package.json gets a link to its installed node_modules.
  * Returns the links.
  */
-export function linkNodeModules(checkout: Checkout): string[] {
+export function linkNodeModules(checkout: Pick<Checkout, "top" | "root">): string[] {
   const links: string[] = [];
   for (const dir of packageDirs(checkout.top)) {
     const installed = path.join(checkout.top, dir, "node_modules");

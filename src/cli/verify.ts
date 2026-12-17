@@ -27,6 +27,7 @@ import {
   repositoryPrefix,
   comparisonBase,
 } from "./git.ts";
+import { escapeAnnotationData } from "./github-annotation.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
 import { reportDiagnostic } from "./report.ts";
 import {
@@ -357,7 +358,7 @@ function checkRegistry(
   if (config.lint && (ci || present.length > 0)) {
     tasks.push({
       id: "lint",
-      run: () => lintChanged(cwd, base, present, ci, annotate, runProcess, strict),
+      run: () => lintChanged(cwd, base, present, ci, annotate, runProcess, strict, options.baselineSlack),
     });
   }
   for (const gate of ["size", "ratchet", "clones", "unused"] as const) {
@@ -480,6 +481,8 @@ export async function runVerify(options: Options): Promise<number> {
   }
   if (options.result) options.result.phase = "config";
   const config = readVerifyConfig(cwd, options.strictChecks);
+  if (options.baselineSlack && !config.lint)
+    throw new EnvironmentError("--baseline-slack requires verify.lint to be enabled.");
   if (options.result) options.result.phase = "base";
   const base =
     options.mode === "ci"
@@ -614,6 +617,10 @@ function printVerify(
       }
     }
     if (annotate) {
+      if (check.id === "lint") {
+        for (const note of check.notes ?? [])
+          console.error(`::warning title=oxlint::${escapeAnnotationData(note)}`);
+      }
       if (check.annotations) {
         for (const annotation of check.annotations) console.error(annotation);
       } else {

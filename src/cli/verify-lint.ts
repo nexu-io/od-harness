@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { docsUrl } from "../plugin/meta.ts";
+import { remainingSlack } from "./baseline-refresh.ts";
 import type { Diagnostic, DiagnosticReport } from "./diagnostic.ts";
 import { EnvironmentError, changedLines, repositoryPrefix } from "./git.ts";
 import { escapeAnnotationProperty } from "./github-annotation.ts";
@@ -123,6 +124,7 @@ export async function lintChanged(
   annotate: boolean,
   runProcess: VerifyInvoke,
   strict = false,
+  slack: "warn" | "error" = "warn",
 ): Promise<DiagnosticReport & { annotations?: string[] }> {
   const scripts = files.filter((file) => SCRIPT.test(file));
   if (!ci && scripts.length === 0) return { ok: true, diagnostics: [] };
@@ -130,7 +132,7 @@ export async function lintChanged(
   if (!bin)
     throw new EnvironmentError("Install the repository dependencies to make Oxlint available.");
   const raw: OxlintDiagnostic[] = [];
-  let onlyStale = true;
+  let stale = false;
   for (const batch of batches(ci ? [] : scripts)) {
     const args = ["--deny-warnings", "--format", "json"];
     if (!ci) {
@@ -159,34 +161,49 @@ export async function lintChanged(
       output.stdout,
       commandOutput(output) || output.problem || String(output.code),
     );
-    if (output.code !== 1 || !rows.every(staleSuppression)) onlyStale = false;
-    raw.push(...rows);
+    for (const row of rows) {
+      if (output.code === 1 && staleSuppression(row)) stale = true;
+      else raw.push(row);
+    }
   }
-  if (!raw.length) return { ok: true, diagnostics: [] };
-  if (onlyStale) {
-    return {
-      ok: true,
-      diagnostics: [],
-      notes: [REFRESH_HINT],
-      ...(annotate ? { annotations: [`::notice title=oxlint::${REFRESH_HINT}`] } : {}),
-    };
-  }
+  const block = stale && slack === "error";
+  if (!stale && !raw.length) return { ok: true, diagnostics: [] };
+  const count = stale && ci && !raw.length ? remainingSlack(cwd, bin) : "";
+  const hint = `${count}${REFRESH_HINT}`;
+  const maintenance = stale && !block ? { notes: [`Warning: ${hint}`] } : {};
+  const prefix = repositoryPrefix(cwd);
+  const slackDiagnostics = block
+    ? [
+        {
+          kind: "baseline-slack",
+          file: path.posix.join(prefix, SUPPRESSIONS),
+          line: 1,
+          message: hint,
+        },
+      ]
+    : [];
+  if (!raw.length) return { ok: !block, diagnostics: slackDiagnostics, ...maintenance };
   const rows = raw.filter((item) => !item.help?.includes("--suppress-all") || item.filename);
   const diagnostics = markChangedLines(
     cwd,
     base,
     (rows.length ? rows : raw).map((item) => lintDiagnostic(item, cwd)),
   );
-  const prefix = repositoryPrefix(cwd);
+  // In mixed reports render the real findings ourselves so Oxlint's native
+  // fileless suppression error cannot override the chosen severity.
   const annotations =
-    ci && annotate && !strict ? await nativeAnnotations(runProcess, bin, prefix) : undefined;
+    ci && annotate && !stale ? await nativeAnnotations(runProcess, bin, prefix) : undefined;
   return {
     ok: false,
-    diagnostics: diagnostics.map((item) => ({
-      ...item,
-      file: item.file ? path.posix.join(prefix, item.file) : "",
-      line: item.line ?? 1,
-    })),
+    diagnostics: [
+      ...slackDiagnostics,
+      ...diagnostics.map((item) => ({
+        ...item,
+        file: item.file ? path.posix.join(prefix, item.file) : "",
+        line: item.line ?? 1,
+      })),
+    ],
+    ...maintenance,
     ...(annotations ? { annotations } : {}),
   };
 }
