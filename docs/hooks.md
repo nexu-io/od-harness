@@ -559,6 +559,8 @@ When an explicit tag write uses a dynamic name, the hook denies it if the name c
 
 Give the directory, remote and source explicitly when automatic tag following cannot be checked. A dynamic directory hides the Git configuration. With following enabled and local candidates, an unknown remote or an unknown source with outstanding tags blocks the push. `--no-follow-tags` disables only this implicit check.
 
+A static `git push -n` or `git push --dry-run` previews changes without updating remote refs, so the hook skips push target and followed tag checks. A later `--no-dry-run` restores those checks. `--porcelain` only changes the output format. The hook still denies `--no-verify`.
+
 Git interprets `push.followTags`, including numeric values such as `1k`. When enabled, the hook checks each push URL independently for missing protected annotated tags. Git can follow a tag reachable from the new sources or a locally available remote tip, even during a deletion or a push of unrelated history. A replaced tip no longer counts. A missing reachable tag blocks the push. The hook does not fetch objects. It skips absent remote tips in complete clones and blocks unverifiable checks with outstanding candidates in shallow or partial clones. Failed Git reads, malformed records and timed-out lookups also block the push. Use `git push --no-follow-tags` to push the branch alone.
 
 `git prune` can immediately delete unreachable objects and falls under row 15. Its `--dry-run` and `-n` previews are allowed. For `git clean`, `-e` consumes its exclude pattern even inside a short option cluster.
