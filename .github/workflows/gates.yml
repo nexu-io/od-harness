@@ -30,7 +30,25 @@ name: harness-gates
 
 on:
   workflow_call:
+    outputs:
+      verdict:
+        description: Aggregate clean, findings or unverified before advisory policy. Empty unless report-verdict completed.
+        value: ${{ jobs.harness-gates.outputs.verdict }}
+      raw-exit:
+        description: Aggregate status (0 clean, 1 findings, 2 unverified) before advisory policy.
+        value: ${{ jobs.harness-gates.outputs.raw-exit }}
+      has-notices:
+        description: Whether gate annotations included notices, independently of the verdict.
+        value: ${{ jobs.harness-gates.outputs.has-notices }}
     inputs:
+      strict-results:
+        description: Require CLI startup and consistent --format json results from standalone od-harness gates. Incompatible pins fail with exit 2. Does not change verify, Oxlint or extra command protocols.
+        type: boolean
+        default: false
+      report-verdict:
+        description: Publish three-state results in both modes. Treat redundant suppressions alone as maintenance, preserve errors on unverified checks and exit 2 for unavailable results. Enable strict-results for standalone JSON validation.
+        type: boolean
+        default: false
       lint-scope:
         description: Run `od-harness lint-scope` to protect the repository's lint scope.
         type: boolean
@@ -116,6 +134,10 @@ jobs:
     name: harness-gates
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      verdict: ${{ steps.gates.outputs.verdict || steps.unavailable.outputs.verdict }}
+      raw-exit: ${{ steps.gates.outputs.raw-exit || steps.unavailable.outputs.raw-exit }}
+      has-notices: ${{ steps.gates.outputs.has-notices || steps.unavailable.outputs.has-notices }}
     defaults:
       run:
         shell: bash
@@ -289,9 +311,12 @@ jobs:
 
       # Keep the original failure and report even if the caller directory is missing.
       - name: Report unavailable gates
-        if: failure() && inputs.advisory
+        id: unavailable
+        if: failure() && (inputs.advisory || inputs.report-verdict)
         working-directory: .
         env:
+          HARNESS_REPORT_VERDICT: ${{ inputs.report-verdict }}
+          HARNESS_ADVISORY: ${{ inputs.advisory }}
           FAILED_STEP: >-
             ${{ steps.checkout.outcome == 'failure' && 'Checkout' ||
                 steps.pm.outcome == 'failure' && 'Detect package manager' ||
@@ -303,11 +328,19 @@ jobs:
                 'Resolve base ref' }}
         run: |
           echo "::error title=harness-gates::Unverified. $FAILED_STEP failed before gates could run."
-          echo "### harness-gates (advisory) — Unverified" >> "$GITHUB_STEP_SUMMARY"
+          title="### harness-gates"
+          if [ "$HARNESS_ADVISORY" = true ]; then title+=" (advisory)"; fi
+          echo "$title — Unverified" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$HARNESS_REPORT_VERDICT" = true ]; then
+            printf 'verdict=unverified\nraw-exit=2\nhas-notices=false\n' >> "$GITHUB_OUTPUT"
+          fi
           echo "$FAILED_STEP failed before gates could run." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run gates
+        id: gates
         env:
+          HARNESS_REPORT_VERDICT: ${{ inputs.report-verdict }}
+          HARNESS_STRICT_RESULTS: ${{ inputs.strict-results }}
           HARNESS_ADVISORY: ${{ inputs.advisory }}
           MANAGER: ${{ steps.pm.outputs.manager }}
           HARNESS_USE_VERIFY: ${{ inputs.use-verify }}
@@ -326,11 +359,22 @@ jobs:
           HARNESS_COMMANDS: ${{ inputs.commands }}
         run: |
           if [ "$MANAGER" = pnpm ]; then run_bin="pnpm exec"; else run_bin="npx --no-install"; fi
+          reporting=${HARNESS_REPORT_VERDICT:-false}
+          title="### harness-gates"
+          if [ "$HARNESS_ADVISORY" = true ]; then title+=" (advisory)"; fi
+          notices=false
+          maintenance=false
+          publish() {
+            if [ "$reporting" = true ]; then
+              printf 'verdict=%s\nraw-exit=%s\nhas-notices=%s\n' "$1" "$2" "$notices" >> "$GITHUB_OUTPUT"
+            fi
+          }
           unavailable() {
-            if [ "$HARNESS_ADVISORY" = true ]; then
+            if [ "$HARNESS_ADVISORY" = true ] || [ "$reporting" = true ] || [ "$strict" = true ]; then
               echo "::error title=harness-gates::Unverified. $1"
-              echo "### harness-gates (advisory) — Unverified" >> "$GITHUB_STEP_SUMMARY"
+              echo "$title — Unverified" >> "$GITHUB_STEP_SUMMARY"
               echo "$1" >> "$GITHUB_STEP_SUMMARY"
+              publish unverified 2
               exit 2
             fi
             echo "::error title=harness-gates::$1"
@@ -339,29 +383,93 @@ jobs:
           advise() {
             LC_ALL=C sed -E 's/^::error( |::)/::warning\1/'
           }
+          # Validate the completed result even after a successful version probe. Keep stderr
+          # separate from JSON and never interpret a validator crash as a finding.
+          render_gate() {
+            node -e '
+              const report = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+              const code = Number(process.argv[1]);
+              const rows = report.diagnostics;
+              if (![0,1].includes(code) || report.ok !== (code === 0) || !Array.isArray(rows) ||
+                  rows.some(d => typeof d.file !== "string" || !Number.isSafeInteger(d.line) || d.line < 1 ||
+                    typeof d.kind !== "string" || !d.kind.trim() || typeof d.message !== "string" || !d.message.trim() ||
+                    ![undefined,"notice","error"].includes(d.severity)) ||
+                  rows.some(d => d.severity !== "notice") !== (code === 1)) process.exit(2);
+              const escape = s => String(s).replaceAll("%","%25").replaceAll("\r","%0D").replaceAll("\n","%0A");
+              for (const d of rows) {
+                const file = escape(d.file).replaceAll(":","%3A").replaceAll(",","%2C");
+                const where = file ? " file="+file+",line="+d.line : "";
+                const message = [d.message, d.fix && "Fix: "+d.fix, d.exemption && "Exemption: "+d.exemption,
+                  d.docs && "Docs: "+d.docs].filter(Boolean).join(" ");
+                console.log("::"+(d.severity ?? "error")+where+"::"+escape(message));
+              }
+              if (report.summary) console.log("Summary: "+escape(report.summary));
+              for (const note of report.notes ?? []) console.log("Note: "+escape(note));
+            ' "$1"
+          }
           run_command() {
-            if [ "$HARNESS_ADVISORY" != true ]; then
-              bash -eo pipefail -c "$1"
-            elif [ "${#results[@]}" -eq "$lint_index" ]; then
-              # Package managers and invalid Oxlint configs can also exit 1. Require
-              # a file diagnostic or the exact fileless stale suppression report.
-              local log code=0
+            local code=0 kind=extra log stale
+            if [ "$index" -eq "$lint_index" ]; then kind=lint
+            elif [ "$index" -lt "$gate_count" ]; then kind=harness
+            fi
+            if [ "$strict" = true ] && [ "$kind" = harness ]; then
+              log=$(mktemp) || return 2
+              local json
+              json=$(mktemp) || { rm -f "$log"; return 2; }
+              bash -eo pipefail -c "$1 --format json" > "$json" || code=$?
+              if ! render_gate "$code" < "$json" > "$log"; then
+                echo "::error title=harness-gates::No consistent JSON gate result (exit $code). Check the pinned CLI and its installation."
+                code=2
+              fi
+              rm -f "$json"
+            elif [ "$reporting" = true ] || { [ "$HARNESS_ADVISORY" = true ] && [ "$kind" = lint ]; }; then
               log=$(mktemp) || return 2
               bash -eo pipefail -c "$1" > "$log" 2>&1 || code=$?
-              if [ "$code" -eq 1 ] && ! LC_ALL=C grep -Eq '^::(error|warning) (file=.+,line=[0-9]+(,|::)|title=oxlint::There are suppressions that do not occur anymore[.]$)' "$log"; then
-                cat "$log"
-                echo "Oxlint exited 1 without file diagnostics. Check its installation and configuration."
-                code=2
-              else
-                advise < "$log" || code=2
-              fi
-              rm -f "$log"
-              return "$code"
-            else
-              # Harness annotates on stderr. Preserve the command exit code.
+            elif [ "$HARNESS_ADVISORY" = true ]; then
               set -o pipefail
               bash -eo pipefail -c "$1" 2>&1 | advise
+              return
+            else
+              bash -eo pipefail -c "$1"
+              return
             fi
+            # Accept one CR only at end of line. Keep the original log bytes for display.
+            stale=$'^::(error|warning) title=oxlint::There are suppressions that do not occur anymore[.]\r?$'
+            if [ "$kind" = lint ] && [ "$code" -eq 1 ] && ! LC_ALL=C grep -Eq '^::(error|warning) file=.+,line=[0-9]+(,|::)' "$log"; then
+              if ! LC_ALL=C grep -Eq "$stale" "$log"; then
+                echo "Oxlint exited 1 without file diagnostics. Check its installation and configuration."
+                code=2
+              elif [ "$reporting" = true ]; then
+                # Only waive the exact housekeeping diagnostic with optional Oxlint totals.
+                if LC_ALL=C awk -v stale="$stale" '
+                  $0 ~ stale || /^\r?$/ || /^Found 0 warnings and 1 error[.]\r?$/ || /^Finished in .* threads?[.]\r?$/ {next}
+                  {exit 1}
+                ' "$log"; then
+                  code=0
+                else
+                  code=2
+                fi
+              fi
+            fi
+            if [ "$reporting" = true ] && [ "$kind" != extra ]; then
+              if LC_ALL=C grep -Eq "$stale" "$log"; then
+                local annotated
+                annotated=$(mktemp) || { rm -f "$log"; return 2; }
+                LC_ALL=C sed -E "s/$stale/::notice title=oxlint::There are suppressions that do not occur anymore./" "$log" > "$annotated" || code=2
+                rm -f "$log"
+                log="$annotated"
+                maintenance=true
+              fi
+              if grep -q '^::notice title=oxlint::Unused suppressions[.]' "$log"; then maintenance=true; fi
+              if grep -Eq '^::notice( |::)' "$log"; then notices=true; fi
+            fi
+            if [ "$HARNESS_ADVISORY" = true ] && { [ "$code" -eq 1 ] || { [ "$reporting" != true ] && [ "$code" -eq 0 ]; }; }; then
+              advise < "$log" || code=2
+            else
+              cat "$log" || code=2
+            fi
+            rm -f "$log"
+            return "$code"
           }
           prefix_lint_annotations() {
             local line
@@ -373,6 +481,7 @@ jobs:
               fi
             done
           }
+          strict=false
           commands=()
           lint_index=-1
           if [ "$HARNESS_USE_VERIFY" = true ]; then
@@ -433,6 +542,13 @@ jobs:
             fi
           fi
           gate_count=${#commands[@]}
+          if [ "$HARNESS_USE_VERIFY" != true ] && [ "$HARNESS_STRICT_RESULTS" = true ] &&
+             { [ "$gate_count" -gt 1 ] || { [ "$gate_count" -eq 1 ] && [ "$lint_index" -lt 0 ]; }; }; then
+            strict=true
+            if ! version=$(bash -eo pipefail -c "$run_bin od-harness --version") || ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
+              unavailable "Cannot start od-harness. Check the pinned package and its dependencies."
+            fi
+          fi
           while IFS= read -r command || [ -n "$command" ]; do
             trimmed="${command#"${command%%[![:space:]]*}"}"
             if [ -n "$trimmed" ] && [ "${trimmed:0:1}" != "#" ]; then
@@ -449,6 +565,7 @@ jobs:
           if [ "$HARNESS_TIMINGS" = true ]; then
             export OD_HARNESS_PERF_PROFILE="gates/$GITHUB_EVENT_NAME/$HARNESS_RUNNER"
           fi
+          index=0
           for command in "${commands[@]}"; do
             echo "::group::$command"
             if [ "$HARNESS_TIMINGS" = true ]; then started=${EPOCHREALTIME:-$SECONDS}; fi
@@ -457,9 +574,10 @@ jobs:
             echo "::endgroup::"
             if [ "$status" -ne 0 ]; then
               failed+=("$command")
-              if [ "$HARNESS_ADVISORY" = true ]; then
+              if [ "$HARNESS_ADVISORY" = true ] || [ "$reporting" = true ] || [ "$strict" = true ]; then
                 if [ "$status" -eq 1 ]; then
-                  severity=warning
+                  severity=error
+                  if [ "$HARNESS_ADVISORY" = true ]; then severity=warning; fi
                   reason=Findings
                   if [ "$verdict" = Clean ]; then verdict=Findings; fi
                 else
@@ -472,7 +590,8 @@ jobs:
                 echo "::error title=harness-gates::'$command' failed (exit $status). Its output is in the group above."
               fi
             fi
-            if [ "$HARNESS_ADVISORY" = true ]; then
+            index=$((index+1))
+            if [ "$HARNESS_ADVISORY" = true ] || [ "$reporting" = true ]; then
               # Keep arbitrary caller shell text out of the advisory Markdown.
               label="$command"
               if [ "${#results[@]}" -ge "$gate_count" ]; then
@@ -484,9 +603,18 @@ jobs:
               timings+=("$started" "${EPOCHREALTIME:-$SECONDS}")
             fi
           done
-          if [ "$HARNESS_ADVISORY" = true ]; then
+          raw=0
+          if [ "$verdict" = Findings ]; then raw=1; fi
+          if [ "$verdict" = Unverified ]; then raw=2; fi
+          if [ "$HARNESS_ADVISORY" = true ] || [ "$reporting" = true ]; then
             {
-              echo "### harness-gates (advisory) — $verdict"
+              echo "$title — $verdict"
+              if [ "$reporting" = true ]; then
+                if [ "$raw" = 2 ]; then echo "Execution completed: no"; else echo "Execution completed: yes"; fi
+                if [ "$notices" = true ]; then echo "Notices are listed in the gate logs."; fi
+                if [ "$maintenance" = true ]; then echo 'Unused suppressions. Review od-harness baseline refresh separately.'; fi
+                if [ "$HARNESS_TIMINGS" = true ]; then echo "Timing success requires all commands to pass."; fi
+              fi
               echo "Exit codes: 0 clean, 1 findings, 2 unavailable. Other nonzero exits are unverified."
               echo
               printf '%s\n' "${results[@]}"
@@ -519,16 +647,26 @@ jobs:
             fi
           fi
           masking_cli=node_modules/.bin/od-harness
-          if [ "${HARNESS_KNOWN_ISSUES:-}" = true ] && [ -x "$masking_cli" ]; then
-            if hints=$("$masking_cli" history --known-only 2>/dev/null) && [ -n "$hints" ]; then
-              printf '~~~text\n%s\n~~~\n\n' "$hints" >> "$GITHUB_STEP_SUMMARY" || :
+          show_hints() {
+            local label="$1" state=unavailable hints
+            shift
+            if [ -x "$masking_cli" ] && hints=$("$masking_cli" "$@" 2>/dev/null); then
+              state=none
+              if [ -n "$hints" ]; then
+                state=reported
+                printf '~~~text\n%s\n~~~\n\n' "$hints" >> "$GITHUB_STEP_SUMMARY" || :
+              fi
             fi
-          fi
-          if [ "${HARNESS_MASKING:-}" = true ] && [ -x "$masking_cli" ]; then
-            if hints=$("$masking_cli" masking --base "$HARNESS_BASE_REF" 2>/dev/null) && [ -n "$hints" ]; then
-              printf '~~~text\n%s\n~~~\n\n' "$hints" >> "$GITHUB_STEP_SUMMARY" || :
-            fi
-          fi
+            if [ "$reporting" = true ]; then echo "$label: $state" >> "$GITHUB_STEP_SUMMARY" || :; fi
+          }
+          if [ "${HARNESS_KNOWN_ISSUES:-}" = true ]; then show_hints "Known issues" history --known-only; fi
+          if [ "${HARNESS_MASKING:-}" = true ]; then show_hints Masking masking --base "$HARNESS_BASE_REF"; fi
+          case "$raw" in
+            0) publish clean 0 ;;
+            1) publish findings 1 ;;
+            2) publish unverified 2 ;;
+          esac
+          if [ "$HARNESS_ADVISORY" != true ] && [ "$reporting" = true ]; then exit "$raw"; fi
           if [ "$HARNESS_ADVISORY" = true ]; then
             if [ "$verdict" = Unverified ]; then exit 2; fi
             exit 0
@@ -542,4 +680,5 @@ jobs:
               for command in "${failed[@]}"; do echo "- \`$command\`"; done
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$strict" = true ] && [ "$raw" = 2 ]; then exit 2; fi
           [ ${#failed[@]} -eq 0 ]
