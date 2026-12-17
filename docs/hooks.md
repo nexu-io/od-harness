@@ -555,6 +555,10 @@ the remote workspace's `push.followTags` setting. For example,
 the usual branch rules. Read-only commands such as `git status` still work. A missing, null or false
 flag keeps local behavior. Host snapshots, scripts and Stop checks cannot verify remote changes.
 
+When an explicit tag write uses a dynamic name, the hook denies it if the name could start with `v`. This covers `git tag -d/-f`, `gh release create`, `git push origin tag "$TAG"` and tag destinations such as `HEAD:refs/tags/v"$VERSION"`. A literal prefix such as `build-` excludes release tags. An unresolved branch like `git push origin "$BRANCH"` keeps row 7 once automatic tag following is ruled out. A fully dynamic word can still expand into a tag at execution time.
+
+Give the directory, remote and source explicitly when automatic tag following cannot be checked. A dynamic directory hides the Git configuration. With following enabled and local candidates, an unknown remote or an unknown source with outstanding tags blocks the push. `--no-follow-tags` disables only this implicit check.
+
 Git interprets `push.followTags`, including numeric values such as `1k`. When enabled, the hook checks each push URL independently for missing protected annotated tags. Git can follow a tag reachable from the new sources or a locally available remote tip, even during a deletion or a push of unrelated history. A replaced tip no longer counts. A missing reachable tag blocks the push. The hook does not fetch objects. It skips absent remote tips in complete clones and blocks unverifiable checks with outstanding candidates in shallow or partial clones. Failed Git reads, malformed records and timed-out lookups also block the push. Use `git push --no-follow-tags` to push the branch alone.
 
 `git prune` can immediately delete unreachable objects and falls under row 15. Its `--dry-run` and `-n` previews are allowed. For `git clean`, `-e` consumes its exclude pattern even inside a short option cluster.

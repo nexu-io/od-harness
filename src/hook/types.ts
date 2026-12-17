@@ -85,7 +85,8 @@ export interface HookEvalContext {
   readonly resolvePath?: (target: string, cwd: string) => string;
   readonly resolveFollowedTags?: (
     cwd: string,
-    remote: string | null,
+    /** null selects Git's default, undefined means the remote is dynamic. */
+    remote: string | null | undefined,
     sources: readonly (string | null)[] | null,
   ) => readonly PushTargetInfo[] | null;
   readonly resolvePushTargets?: (

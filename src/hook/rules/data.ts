@@ -409,6 +409,13 @@ export function isProtectedTag(ref: string, knownTag = false): boolean {
   return /^v\d/.test(ref);
 }
 
+/** A known tag operand can exclude release tags only with a literal non-v prefix. */
+export function mayBeReleaseTag(value: string | null, literalPrefix?: string | null): boolean {
+  if (value !== null) return isProtectedTag(value, true);
+  const prefix = (literalPrefix ?? "").replace(/^(?:refs\/)?tags\//, "");
+  return !prefix || prefix.startsWith("v");
+}
+
 function isGitKeyAllowed(key: string, allowlist: readonly string[]): boolean {
   const lower = key.toLowerCase();
   return allowlist.some((pattern) => {
