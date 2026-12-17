@@ -48,6 +48,8 @@ export interface HookConfig {
 }
 
 export interface HookEvalContext {
+  /** Codex reports the host cwd even when the tool runs remotely. */
+  readonly toolTargetIsRemote?: boolean;
   readonly externalKubeDiff?: boolean;
   readonly externalKubeEditor?: boolean;
   readonly kubeConfigOverride?: boolean;
@@ -128,6 +130,8 @@ export interface EditTarget {
 }
 
 export interface NormalizedHookInput {
+  /** Codex reports the host cwd even when the tool runs remotely. */
+  readonly toolTargetIsRemote?: boolean;
   readonly agent: AgentKind;
   readonly event: HookEventKind;
   readonly rawEventName: string;

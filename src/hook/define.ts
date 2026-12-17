@@ -265,6 +265,7 @@ export function evaluatePreToolCall(
   const evalCtx: HookEvalContext = {
     ...ctx,
     cwd: input.cwd,
+    toolTargetIsRemote: input.toolTargetIsRemote === true,
   };
   if (input.command !== null) {
     return verdictToOutcome(evaluateShellCommand(input.command, evalCtx).verdict);

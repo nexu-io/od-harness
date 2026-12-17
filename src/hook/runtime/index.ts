@@ -78,6 +78,9 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
           );
         }
         if (event === "stop") return stop(io, normalized, project, repos, platform);
+        if (event === "post-tool" && input.toolTargetIsRemote) {
+          return advisory("NOT VERIFIED: host checks cannot verify changes in a remote workspace.");
+        }
         if (event === "post-tool")
           return afterTool(io, normalized, repos, active, platform, notice);
 
@@ -128,7 +131,8 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
             warning = warning ? `${warning}\n${outcome.notice}` : outcome.notice;
           }
         }
-        if (normalized.command !== null) await beforeShell(io, normalized, repos, platform);
+        if (normalized.command !== null && !input.toolTargetIsRemote)
+          await beforeShell(io, normalized, repos, platform);
         io.remaining();
         if (ask?.decision === "ask" && warning)
           return { ...ask, reason: `${ask.reason}\n${warning}` };
