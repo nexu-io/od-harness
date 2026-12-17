@@ -14,7 +14,7 @@ Machine-checked rules for OpenDesign repositories (od-platform, openmotion, open
 
 Existing lint debt is recorded in `oxlint-suppressions.json` under the [ratchet policy](docs/ratchet.md). Size, clones and unused code compare the change with its base commit. An oversized file can retain its base line count, and a reduction takes effect when it lands. Error messages are written for coding agents: what was violated, the correct way, and the legitimate exemption, plus a link to the rule's page.
 
-Status: alpha (0.8.0-alpha.2). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). 0.1.0-alpha.0 was published by hand; later versions are published by CI through npm trusted publishing (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
+Status: alpha (0.8.0-alpha.3). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). 0.1.0-alpha.0 was published by hand; later versions are published by CI through npm trusted publishing (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
 
 ## Rules
 
@@ -199,9 +199,45 @@ This repository's own workflows are linted by `.github/workflows/workflow-lint.y
 - In every release PR, review and normally update `ADVISORY_GATES_REF` in [src/cli/adopt.ts](src/cli/adopt.ts) to the full 40-character SHA of the reviewed `main` commit used for the release preparation. Review `gates.yml`, `scripts/check-harness-source.ts` and `scripts/check-harness-bin.ts` at that commit. A patch release may retain the current pin when all three files are byte-identical between the two commits. Record the comparison in the PR. When changing the pin, update the commit and workflow blob IDs in `test/cli/adopt.test.ts`. Run `pnpm check` with full Git history so the adoption test can execute the pinned workflow's gate script, including the advisory stale suppression case.
 - Callers reference `gates.yml` by the git tag `v1`, which never publishes. Move `v1` to a release commit only after that release has been published successfully, and only if it keeps `gates.yml` compatible for callers: a gate added in `v1` is off by default (as `clones` and `unused` are) and stays off until a caller turns it on, so moving the tag fails no caller. A gate on by default needs a new tag, `v2`. Moving `v1` also takes a repository admin.
 
+### 0.8.0-alpha.3
+
+**Fixes for consumers ([#131](https://github.com/nexu-io/od-harness/pull/131)).** This fixes the alpha.2 regression that interrupted od-platform's release and `check:serial` jobs. On a release tag already on main or a manual checkout of its tip, `od-harness verify --ci --base origin/main` accepts an explicit integration ref whose merge base is `HEAD`. A clean checkout has no changes to report. Verify still runs the configured checks and project commands. To check the release commit itself, use `--base HEAD^`.
+
+**Hook safety.** [Agent hooks](docs/hooks.md) check release tag reachability at every push URL, dynamic tag targets, tool inputs and remote pushes. They also handle failed responses and reconcile missing tool events at Stop. See [Consumer impact](#consumer-impact) for commands that can now be blocked.
+
+- **Evidence (H16, [#126](https://github.com/nexu-io/od-harness/pull/126)).** If Stop cannot determine which paths require runtime evidence, it warns `NOT VERIFIED` and retries matching at the next Stop without spending a block. Run `od-harness verify --quick --evidence` to check manually.
+- **Skipped checks (H17, H18, [#124](https://github.com/nexu-io/od-harness/pull/124)).** Hooks warn about unreadable or malformed pnpm catalogs, missing Stop session IDs and malformed Antigravity endings. Doctor explains how hooks can be inactive in Antigravity 1.5.31+ scratch sessions. Attach the project workspace, install locked dependencies and rerun doctor there. These notices do not block actions.
+
+**Fewer false blocks.** Hooks allow static `git push -n` and `git push --dry-run` previews even with followed release tags. A later `--no-dry-run` restores push checks, and `--no-verify` remains blocked ([#132](https://github.com/nexu-io/od-harness/pull/132)). Stop recognizes a verified suppression reduction after a standalone refresh or prune without a tool call ID. It still checks subsequent writes. PostToolUse can compare shell snapshots saved before an upgrade, but a legacy match alone cannot authorize maintenance ([#134](https://github.com/nexu-io/od-harness/pull/134)).
+
+**Opt-in.** Both settings default to `false`.
+
+- **Deep scripts (H06, [#121](https://github.com/nexu-io/od-harness/pull/121)).** Set `hooks.denyDeepPackageScripts` to `true` in `.harness/config.json` to block commands when the nesting limit cuts off analysis inside a resolved package script. This can also block harmless builds. Shorten the chain or invoke a nested script directly.
+- **Launcher environment (R2, [#123](https://github.com/nexu-io/od-harness/pull/123)).** Set both `allowLauncherEnv` and [`requireLauncherEnvParameter`](docs/rules/no-process-env.md#require-a-launcher-parameter) on `od/no-process-env` to require that the receiver in `options.env ?? process.env` be a parameter of the nearest function.
+
+**Diagnostics (O1, [#120](https://github.com/nexu-io/od-harness/pull/120)).** OpenAPI YAML findings point to the effective parameter or the nearest surviving parent. If no location survives, the diagnostic says `[file only]`. Compatibility decisions are unchanged.
+
+**Test/CI only.** Windows hook fixtures gained timing probes ([#125](https://github.com/nexu-io/od-harness/pull/125), [#130](https://github.com/nexu-io/od-harness/pull/130)), bounded concurrency and isolated delivery deadlines ([#133](https://github.com/nexu-io/od-harness/pull/133)). Installed hook deadlines are unchanged.
+
+#### Consumer impact
+
+**CI ([#131](https://github.com/nexu-io/od-harness/pull/131)).** No new CI gate is enabled. [CI comparisons](docs/verify.md#choosing-a-base-in-ci) against literal `HEAD`, `@` or `HEAD~0` still exit 2, including with `--merge-base`. Use a real integration ref. Branch pushes still require the verified previous tip, and `--base-sha` requires a distinct full SHA. The reusable workflow and its adoption pin are unchanged.
+
+**Installed hooks.** The following PreToolUse protections apply by default in both modes.
+
+- **Followed tags (H02, [#128](https://github.com/nexu-io/od-harness/pull/128)).** A push can be blocked if any push URL lacks a protected annotated tag reachable from the new sources or retained remote history, even on deletion or a push of unrelated history. Failed Git reads or incomplete history can also block verification. For a branch-only push, use `--no-follow-tags`.
+- **Dynamic writes (H04, [#129](https://github.com/nexu-io/od-harness/pull/129)).** Hooks deny explicit tag writes that could target a `v` release, including dynamic `git tag -d/-f`, push destinations and `gh release create`. They also deny pushes when the directory, remote or source prevents checking automatic tag following. Supply a literal non-release tag and explicit Git arguments. `--no-follow-tags` disables only automatic following.
+- **Tool inputs (H10, [#122](https://github.com/nexu-io/od-harness/pull/122)).** Blank tool names, missing commands or paths, malformed write content and incomplete edit pairs can block a call. Supply the expected strings, including the full Codex patch in `tool_input.command`. Empty file contents and valid deletions still work.
+- **Remote Codex pushes (H11, [#122](https://github.com/nexu-io/od-harness/pull/122)).** Hooks deny pushes that depend on unknown remote workspace state. Give an explicit destination and disable automatic following, for example `git push --no-follow-tags origin HEAD:refs/heads/topic`. Host branch policy still applies.
+- **Lost responses (H12, [#124](https://github.com/nexu-io/od-harness/pull/124)).** Failure to write a nonempty PreToolUse response now exits 2 and can block Claude Code or Codex. Antigravity's supervisor can deny the call if its own output pipe works. Restore the output pipe before retrying. Empty allows are unaffected.
+
+**Stop (H14, [#127](https://github.com/nexu-io/od-harness/pull/127)).** When PostToolUse is missing, incomplete or oversized, Stop reconciles pending shell and edit snapshots for the same session and worktree. Unexpected protected changes can block completion even without a Stop command. Recovered edits can trigger configured checks. Review the changed files and restore event delivery. Enforcement keeps the two-block limit. Advisory mode warns immediately.
+
+**Generated files.** After upgrading, if checked-in files are out of sync, run `od-harness agents sync` for managed `AGENTS.md` markers and `CLAUDE.md` stubs. Run `od-harness init --check` to check generated files. For other stale outputs, follow the [upgrade guide](docs/upgrading.md), run `od-harness init` and review the diff before committing.
+
 ### 0.8.0-alpha.2
 
-**Security fixes.** Upgrade promptly if you use [agent hooks](docs/hooks.md). PreToolUse now denies actions that could bypass protected paths through incomplete Git data, package scripts, GitHub CLI arguments, Codex patches or missing policy. Hooks also check `adopt` before it can write a baseline or configuration. See [Consumer impact](#consumer-impact) for the affected commands and recovery steps.
+**Security fixes.** Upgrade promptly if you use [agent hooks](docs/hooks.md). PreToolUse now denies actions that could bypass protected paths through incomplete Git data, package scripts, GitHub CLI arguments, Codex patches or missing policy. Hooks also check `adopt` before it can write a baseline or configuration. See [Consumer impact](#consumer-impact-1) for the affected commands and recovery steps.
 
 **CI correctness.** GitHub Actions branch pushes once again compare against the previous tip, including rewinds ([#108](https://github.com/nexu-io/od-harness/pull/108)). Opt into [strict verification](docs/verify.md#strict-ci-checks) with `verify --ci --strict-checks` to distinguish findings from incomplete checks. Use `--require-checks` to specify required check IDs ([#101](https://github.com/nexu-io/od-harness/pull/101)). Both `--result-file` and `verify --ci --advisory` enable strict checks and report one of [three verdicts](docs/verify.md#ci-verdicts-and-advisory-mode) — `clean`, `findings` or `unverified`. Advisory mode returns 0 for clean runs and confirmed findings. Unverified runs still exit 2 ([#104](https://github.com/nexu-io/od-harness/pull/104)).
 
