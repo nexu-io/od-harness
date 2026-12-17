@@ -43,11 +43,25 @@ export function evaluatePowerShellIdioms(
   return matched;
 }
 
+// Check the entire input because a pipeline can pass a display command's output to a shell.
+// Only accept literal arguments. Separators, redirections, substitutions, cmd variable
+// expansion and escape operators all keep the conservative keyword fallback.
+function isStaticWindowsDisplay(source: string): boolean {
+  if (/[^\w \t"'@.:,/\\=+-]/.test(source)) return false;
+  const command = source.trimStart();
+  return (
+    /^(?:pwsh|powershell)(?:\.exe)?\s+(?:-(?:noprofile|nologo|noninteractive)\s+)*-(?:command|c)\s+(?:["']\s*)?(?:write-output|write-host|echo|select-string)\s/i.test(
+      command,
+    ) || /^cmd(?:\.exe)?\s+(?:\/[ds]\s+)*\/c\s+(?:["']\s*)?(?:echo|findstr)\s/i.test(command)
+  );
+}
+
 export function evaluateOpaqueKeywordFallback(
   rawText: string,
   reason: string,
   ctx: HookEvalContext,
   verdicts: RuleVerdict[],
+  source = "",
 ): string | null {
   if (evaluatePowerShellIdioms(rawText, ctx, verdicts)) return null;
 
@@ -57,9 +71,10 @@ export function evaluateOpaqueKeywordFallback(
     /(?:^|[^\w@.-])(?:od-harness(?:\.(?:cmd|exe|ps1))?|@opendesignai\/harness(?:@\S+)?)\s+adopt(?:$|[^\w.-])/.test(
       lower.replace(/\\?["'`^]/g, ""),
     );
-  const keyword = adoption
-    ? "od-harness adopt"
-    : DENY_KEYWORDS.find((kw) => lower.includes(kw.toLowerCase()));
+  const keyword =
+    adoption && !isStaticWindowsDisplay(source)
+      ? "od-harness adopt"
+      : DENY_KEYWORDS.find((kw) => lower.includes(kw.toLowerCase()));
   if (keyword) {
     verdicts.push(
       makeVerdict(

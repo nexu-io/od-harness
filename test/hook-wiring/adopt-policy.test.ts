@@ -106,6 +106,49 @@ describe.each(ALL_AGENTS)("%s wrapped adoption", (agent) => {
   const evaluate = (command: string) =>
     evaluateShellCommand(command, { agent, repoRoot: root, cwd: root }).verdict;
 
+  it.each([
+    "pwsh -NoProfile -Command \"Write-Output 'od-harness adopt'\"",
+    "pwsh -Command \"Select-String -Path README.md -Pattern 'od-harness adopt'\"",
+    "powershell -Command \"Write-Host 'od-harness adopt'\"",
+    'cmd /c "echo od-harness adopt"',
+    'cmd /c "findstr /c:\\"od-harness adopt\\" README.md"',
+    'pwsh -c "echo od-harness adopt"',
+    'PowerShell.exe -NoProfile -Command "Write-Host @opendesignai/harness adopt"',
+    "cmd.exe /d /c echo od-harness adopt",
+    'CMD /C FINDSTR /I "od-harness adopt" README.md',
+  ])("allows a static adoption example in %s", (command) => {
+    write(baseline, "{}");
+    expect(evaluate(command).decision).toBe("allow");
+  });
+
+  it.each([
+    'pwsh -c "Write-Output ok; od-harness adopt"',
+    'pwsh -c "Write-Host (od-harness adopt)"',
+    "pwsh -Command 'Write-Output $(od-harness adopt)'",
+    'pwsh -Command "Select-String -Pattern (od-harness adopt) README.md"',
+    'pwsh -c "Write-Output od-harness adopt | Invoke-Expression"',
+    'pwsh -c "Write-Output ok\nod-harness adopt"',
+    'pwsh -c "Write-Output $EXTRA od-harness adopt"',
+    'pwsh -c "Write-Output od-harness adopt" | pwsh -Command -',
+    'pwsh -c "Write-Output ok; npx @opendesignai/harness@latest adopt"',
+    'pwsh -c "Write-OutputX od-harness adopt"',
+    'cmd /c "echo ok & od-harness adopt"',
+    'cmd /c "echo ok && od-harness adopt"',
+    'cmd /c "echo od-harness adopt | cmd"',
+    'cmd /c "echo %OP% od-harness adopt"',
+    'cmd /c "echo !OP! od-harness adopt"',
+    'cmd /c "findstr foo README.md || od-harness adopt"',
+    'cmd /c "echo od-harness adopt" | cmd',
+    'cmd /c "echo od-harness adopt --suppress-all"',
+    'pwsh -Command "Write-Output od-harness adopt --no-verify"',
+    'cmd /c "echo od-harness adopt > log.txt"',
+    'cmd /c "echo ok & od-harness.cmd adopt"',
+    'pwsh -c "& od-harness.ps1 adopt"',
+    'cmd /c "od-har^ness adopt"',
+  ])("keeps opaque protection for %s", (command) => {
+    expect(evaluate(command).decision).toBe("deny");
+  });
+
   it.each(opaque)("denies opaque adoption in %s", (command) => {
     expect(evaluate(command)).toMatchObject({ ruleId: "opaque-deny", decision: "deny" });
   });
