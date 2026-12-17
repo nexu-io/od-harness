@@ -230,6 +230,8 @@ When a receipt is missing, expired or invalid, run the following from the affect
 pnpm exec od-harness verify --quick --evidence
 ```
 
+If Stop cannot determine which changed paths match, it reports the unknown evidence scope with a `NOT VERIFIED` warning. This does not consume a block. The next Stop retries path matching even when it reuses a passing check. Run `od-harness verify --quick --evidence` manually to check the final change.
+
 The hook never launches the producers itself. Claude Code and Codex receive `block`. A fully idle Antigravity session receives `continue`. All outstanding files share one request per Stop and the existing two-block budget with other checks. An unavailable producer or exhausted budget allows completion with a visible `NOT VERIFIED` warning. Report what could not be checked. Fix the setup and rerun collection to clear an unavailable result. [Decision and receipt format](decisions/0009-runtime-evidence.md)
 
 ### Watched files
