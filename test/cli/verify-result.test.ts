@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { childEnv } from "../../src/cli/child-env.ts";
 import { repo } from "./repo-fixture.ts";
 import { cli, config, run } from "./verify-fixture.ts";
@@ -9,6 +9,8 @@ import { cli, config, run } from "./verify-fixture.ts";
 beforeEach(() => {
   repo.commit("CI base");
 });
+
+afterEach(() => vi.unstubAllEnvs());
 
 const ci = ["--ci", "--base", "HEAD^"];
 const advisory = [...ci, "--advisory"];
@@ -60,6 +62,13 @@ it.each([
   if (code === 1) expect(stderr).not.toContain("::error");
 });
 
+it("reports a clean explicit comparison at the main tip", () => {
+  config({ lint: false });
+  const head = repo.commit();
+  const { report } = result(["--ci", "--base", "main", file], 0);
+  expect(report).toMatchObject({ verdict: "clean", base: head, changedFiles: [], rawExit: 0 });
+});
+
 it("keeps blocking results on exit 1 and leaves legacy JSON untouched", () => {
   config({ ...off, extra: [{ id: "app", run: "exit 1", findingExitCodes: [1] }] });
   repo.commit();
@@ -78,10 +87,12 @@ it.each([
   ["unknown flag", [...ci, "--typo"], "arguments"],
   ["invalid mode", ["--quick"], "arguments"],
   ["self comparison", ["--ci", "--base", "HEAD"], "base"],
+  ["workflow placeholder", ["--ci", "--base", "HEAD"], "base"],
   ["unknown ref", ["--ci", "--base", "absent"], "base"],
   ["configuration", ci, "config"],
   ["required gate", [...ci, "--require-checks=clones"], "checks"],
 ] as const)("reports %s failures even before checks run", (name, args, phase) => {
+  if (name === "workflow placeholder") vi.stubEnv("HARNESS_BASE_REF", "HEAD");
   config(name === "configuration" ? { lint: "bad" } : off);
   repo.commit();
   const { report, stderr, summaryText } = result([...args, "--advisory", file], 2);

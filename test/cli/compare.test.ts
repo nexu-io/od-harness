@@ -15,6 +15,7 @@ beforeEach(() => {
 afterEach(() => {
   repo.cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 function hit(filename = "a.ts", line = 1, code = "od(no-raw-fetch)") {
@@ -42,6 +43,23 @@ function compare(before: unknown[], after: unknown[], ...args: string[]) {
 function report() {
   return JSON.parse(vi.mocked(console.log).mock.lastCall?.[0] as string);
 }
+
+it("accepts identical reports when the CI branch tip equals HEAD", () => {
+  vi.stubEnv("CI", "true");
+  vi.stubEnv("GITHUB_EVENT_NAME", "workflow_dispatch");
+  expect(compare([hit()], [hit()])).toBe(0);
+  expect(report()).toMatchObject({ base, head: base, incremental: { blocked: false, growth: [] } });
+});
+
+it.each(["HEAD", "HEAD~0", "@"])(
+  "rejects the CI placeholder %s even for identical reports",
+  (ref) => {
+    vi.stubEnv("CI", "true");
+    vi.stubEnv("HARNESS_BASE_REF", ref === "HEAD" ? undefined : "HEAD");
+    expect(compare([hit()], [hit()], "--base", ref)).toBe(2);
+    expect(console.log).not.toHaveBeenCalled();
+  },
+);
 
 it("passes a same-rule replacement and inherited debt in a touched file", () => {
   repo.git("checkout", "-qb", "topic");

@@ -177,6 +177,11 @@ it("rejects unsupported slack policies and cannot silently skip a requested CI c
   expect(run([...args, "invalid"]).status).toBe(2);
   expect(run([...args, "warn"]).status).toBe(0);
   expect(run(["verify", "--ci", "--base", "HEAD", "--baseline-slack", "warn"]).status).toBe(2);
+  const unchanged = verify(["--ci", "--base", "feature", "--baseline-slack", "warn", "--json"], 0);
+  expect(unchanged.changedFiles).toEqual([]);
+  expect(unchanged.checks.find((check) => check.id === "lint")?.notes).toEqual([
+    `Warning: 1 unused suppression. ${hint}`,
+  ]);
   repo.write(".harness/config.json", '{"verify":{"lint":false}}');
   expect(run([...args, "error"]).status).toBe(2);
 });

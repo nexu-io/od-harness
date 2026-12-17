@@ -242,7 +242,7 @@ function eventTarget(cwd: string, sha: string): string {
 /** A branch push replaces the previous tree, even when it rewinds or changes history. */
 function isPushBase(cwd: string, sha: string): boolean {
   const env = childEnv({});
-  // A release tag is checked against its explicitly selected parent.
+  // Tag workflows select their own comparison ref.
   if (
     env.GITHUB_ACTIONS !== "true" ||
     env.GITHUB_EVENT_NAME !== "push" ||
@@ -279,17 +279,18 @@ function distinctBase(cwd: string, commit: string): string {
   return commit;
 }
 
-/** CI needs a real comparison even when size is disabled or the ref is an alias of HEAD. */
+/** An explicit integration ref can contain HEAD. An implicit event base must be distinct. */
 export function comparisonBase(
   cwd: string,
   ref: string,
   {
     exact,
     ci = inCI(),
+    implicit,
     direct,
-  }: { exact?: boolean | undefined; ci?: boolean; direct?: boolean } = {},
+  }: { exact?: boolean | undefined; ci?: boolean; implicit?: boolean; direct?: boolean } = {},
 ): string {
-  if (!ref.trim() || (ref === "HEAD" && childEnv({}).HARNESS_BASE_REF === "HEAD")) {
+  if (!ref.trim()) {
     throw new EnvironmentError(
       "No event base commit was supplied. Fetch the intended base and pass its SHA with --base.",
     );
@@ -297,9 +298,18 @@ export function comparisonBase(
   const sha = resolveRef(cwd, ref);
   if (exact && sha !== ref.toLowerCase())
     throw new UsageError("--base-sha requires a full commit SHA");
-  const commit =
-    isPushBase(cwd, sha) || exact || direct ? sha : sharedAncestor(cwd, eventTarget(cwd, sha), ref);
-  return ci || exact ? distinctBase(cwd, commit) : commit;
+  if (isPushBase(cwd, sha) || exact) return distinctBase(cwd, sha);
+  const commit = direct ? sha : sharedAncestor(cwd, eventTarget(cwd, sha), ref);
+  // Let Git interpret revision operators. HEAD^ selects a parent, but HEAD~0, @^0 and
+  // HEAD^{commit} still select the checkout and cannot prove that CI supplied a base.
+  const fromHead = /^(?:HEAD|@)(?:$|[~^])|^(?:HEAD)?@\{(?:0+|now)\}/.test(ref);
+  const env = childEnv({});
+  if (fromHead && (ci || env.HARNESS_BASE_REF === "HEAD")) return distinctBase(cwd, commit);
+  // Bare size may inherit verify's explicit comparison only as the same full SHA.
+  if (implicit && (ref !== commit || env.OD_HARNESS_VERIFY_BASE_SHA !== commit)) {
+    return distinctBase(cwd, commit);
+  }
+  return commit;
 }
 
 /** The local --merge-base flag must still validate CI input when used in a workflow. */

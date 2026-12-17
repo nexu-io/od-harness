@@ -24,7 +24,9 @@ A new or previously in-budget file must fit its ordinary budget. A file already 
 
 Size uses the previous tip on GitHub Actions branch pushes and the merge base with `--base` or `HARNESS_BASE_REF` on PRs. It reports the comparison SHA as `base` in JSON. For a manual run, `od-harness size --base-sha "$sha"` selects that exact commit. An explicit flag takes precedence. Without a supplied base, local runs use the merge base with `OD_HARNESS_BASE`, `verify.base` in `.harness/config.json`, or `origin/main`, in that order.
 
-CI requires a distinct comparison commit. A missing ref, insufficient history for a merge base, the workflow’s `HEAD` placeholder or a comparison with the current commit exits 2. [Choosing a base in CI](verify.md#choosing-a-base-in-ci)
+On a release tag already on main or a manual check at its tip, `--base origin/main` and `--merge-base origin/main` can have `HEAD` as their merge base. CI rejects self-references such as `HEAD`, `HEAD~0` or `@` with either flag. A missing CI ref or insufficient history exits 2.
+
+Size requires a distinct commit when it takes the base from `HARNESS_BASE_REF` alone or from `--base-sha`. A project command running bare `od-harness size` under `verify --ci` inherits the explicit comparison when `HARNESS_BASE_REF` still contains the full SHA selected by verify. [Choosing a base in CI](verify.md#choosing-a-base-in-ci)
 
 ## Moves and splits
 
