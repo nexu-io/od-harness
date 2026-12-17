@@ -9,7 +9,8 @@ import {
 } from "../openapi/config.ts";
 import {
   diffOpenApi,
-  findOpenApiLine,
+  findJsonLine,
+  yamlLineFinder,
   parseOpenApiDocument,
   scanOpenEnumFields,
   type OpenApiFinding,
@@ -97,7 +98,7 @@ function readBaseOpenApiConfig(cwd: string, commit: string): OpenApiCompatConfig
 function toDiagnostic(
   spec: OpenApiSpecConfig,
   finding: OpenApiFinding,
-  headSource: string,
+  line: number | undefined,
   effectiveMode: OpenApiCompatMode,
   fileOverride?: string,
 ): Diagnostic {
@@ -106,11 +107,11 @@ function toDiagnostic(
   const file = fileOverride ?? spec.path;
   return {
     file,
-    line: headSource ? findOpenApiLine(headSource, finding.searchKey) : 1,
+    ...(line === undefined ? {} : { line }),
     kind: "openapi-compat",
     rule: `openapi-compat/${finding.rule}`,
     severity: blocking ? "error" : "notice",
-    message: `${prefix}[${spec.id}] ${finding.message}`,
+    message: `${prefix}${line === undefined ? "[file only] " : ""}[${spec.id}] ${finding.message}`,
     fix: finding.fix,
     exemption:
       'Set "mode": "shadow" for this spec in .harness/config.json during observation, or version the route.',
@@ -125,7 +126,8 @@ function pushFinding(
   notes: string[],
 ): void {
   diagnostics.push(diagnostic);
-  const entry = `${diagnostic.file}:${diagnostic.line ?? 1}: ${diagnostic.message}`;
+  const position = diagnostic.line === undefined ? "" : `:${diagnostic.line}`;
+  const entry = `${diagnostic.file}${position}: ${diagnostic.message}`;
   if (diagnostic.severity === "error") errors.push(`${entry} Fix: ${diagnostic.fix}`);
   else notes.push(entry);
 }
@@ -183,7 +185,13 @@ export function runOpenApiCompat(options: OpenApiCompatOptions): OpenApiCompatRe
         };
         const effectiveMode = options.mode ?? baseSpec.mode;
         pushFinding(
-          toDiagnostic(baseSpec, finding, headConfigSource, effectiveMode, HARNESS_CONFIG),
+          toDiagnostic(
+            baseSpec,
+            finding,
+            findJsonLine(headConfigSource, finding.searchKey),
+            effectiveMode,
+            HARNESS_CONFIG,
+          ),
           diagnostics,
           errors,
           notes,
@@ -209,7 +217,8 @@ export function runOpenApiCompat(options: OpenApiCompatOptions): OpenApiCompatRe
       );
     }
 
-    if (baseSource !== null && headSource === null) {
+    const json = spec.path.toLowerCase().endsWith(".json");
+    if (headSource === null) {
       changedSpecs++;
       const finding: OpenApiFinding = {
         direction: "backward",
@@ -219,45 +228,46 @@ export function runOpenApiCompat(options: OpenApiCompatOptions): OpenApiCompatRe
         message: `Removed OpenAPI specification ${JSON.stringify(spec.path)}.`,
         fix: "Restore the OpenAPI contract file or update openapiCompat.specs in .harness/config.json.",
       };
-      pushFinding(toDiagnostic(spec, finding, "", spec.mode), diagnostics, errors, notes);
-      continue;
-    }
-
-    if (baseSource === null && headSource !== null) {
-      changedSpecs++;
-      const headDoc = parseOpenApiDocument(headSource, spec.path);
-      notes.push(
-        `New OpenAPI spec ${JSON.stringify(spec.path)} (no baseline at ${commit.slice(0, 12)}).`,
+      pushFinding(
+        toDiagnostic(spec, finding, json ? 1 : undefined, spec.mode),
+        diagnostics,
+        errors,
+        notes,
       );
-      for (const finding of scanOpenEnumFields(headDoc, spec.openEnumFields)) {
-        pushFinding(toDiagnostic(spec, finding, headSource, spec.mode), diagnostics, errors, notes);
-      }
       continue;
     }
 
-    if (baseSource === null || headSource === null) continue;
-
-    if (baseSource === headSource) {
-      if (spec.openEnumFields.length > 0) {
-        const headDoc = parseOpenApiDocument(headSource, spec.path);
-        for (const finding of scanOpenEnumFields(headDoc, spec.openEnumFields)) {
-          pushFinding(
-            toDiagnostic(spec, finding, headSource, spec.mode),
-            diagnostics,
-            errors,
-            notes,
-          );
-        }
+    if (baseSource === headSource && !spec.openEnumFields.length) continue;
+    let findings: OpenApiFinding[];
+    if (baseSource === null || baseSource === headSource) {
+      if (baseSource === null) {
+        changedSpecs++;
+        notes.push(
+          `New OpenAPI spec ${JSON.stringify(spec.path)} (no baseline at ${commit.slice(0, 12)}).`,
+        );
       }
-      continue;
+      findings = scanOpenEnumFields(
+        parseOpenApiDocument(headSource, spec.path),
+        spec.openEnumFields,
+      );
+    } else {
+      changedSpecs++;
+      const baseDoc = parseOpenApiDocument(baseSource, `${commit.slice(0, 12)}:${previousPath}`);
+      const headDoc = parseOpenApiDocument(headSource, spec.path);
+      findings = diffOpenApi(baseDoc, headDoc, spec.openEnumFields);
     }
 
-    changedSpecs++;
-    const baseDoc = parseOpenApiDocument(baseSource, `${commit.slice(0, 12)}:${previousPath}`);
-    const headDoc = parseOpenApiDocument(headSource, spec.path);
-    const findings = diffOpenApi(baseDoc, headDoc, spec.openEnumFields);
+    if (findings.length === 0) continue;
+    const findLine = json
+      ? (finding: OpenApiFinding) => findJsonLine(headSource, finding.searchKey)
+      : yamlLineFinder(headSource);
     for (const finding of findings) {
-      pushFinding(toDiagnostic(spec, finding, headSource, spec.mode), diagnostics, errors, notes);
+      pushFinding(
+        toDiagnostic(spec, finding, findLine(finding), spec.mode),
+        diagnostics,
+        errors,
+        notes,
+      );
     }
   }
 
