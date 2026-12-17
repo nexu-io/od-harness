@@ -269,3 +269,33 @@ it("diagnoses replaced launcher options and preserves strict cleanup and registr
   lint(files, ["node-runtime"], [], {});
   expect(check().status).toBe(0);
 });
+
+it("restricts launcher fallback receivers only with a later opt-in override", () => {
+  const files = {
+    "electron/port.ts":
+      "const cfg = {}; const env = cfg.env ?? process.env; export const port = env.PORT;",
+    "electron/call.ts": "const env = getConfig().env ?? process.env; export const port = env.PORT;",
+    "electron/param.ts":
+      "export function run(options = {}) { const env = options.env ?? process.env; return env.PORT; }",
+  };
+  expect(lint(files, ["node-runtime"]).hits).toEqual([]);
+  const strict = lint(
+    files,
+    ["node-runtime"],
+    [
+      {
+        files: ["**/electron/**"],
+        rules: {
+          "od/no-process-env": [
+            "error",
+            { allowLauncherEnv: true, requireLauncherEnvParameter: true },
+          ],
+        },
+      },
+    ],
+  );
+  expect(strict.hits).toEqual([
+    "electron/call.ts:1 od/no-process-env",
+    "electron/port.ts:1 od/no-process-env",
+  ]);
+});

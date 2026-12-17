@@ -24,6 +24,7 @@ export interface RuleOptions {
   };
   "no-process-env": {
     allowLauncherEnv?: boolean;
+    requireLauncherEnvParameter?: boolean;
     registry?: string;
   };
   "no-product-literal": {
