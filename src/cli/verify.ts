@@ -26,6 +26,7 @@ import {
   listFiles,
   repositoryPrefix,
   comparisonBase,
+  resolveRef,
 } from "./git.ts";
 import { escapeAnnotationData } from "./github-annotation.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
@@ -177,14 +178,14 @@ function checkCommand(id: string, run: string, output: ProcessOutput, codes?: nu
 
 async function harnessGate(
   runProcess: VerifyInvoke,
-  cli: string,
+  { cwd, cli, mode }: Options,
   gate: string,
   ref: string,
-  ci: boolean,
 ): Promise<Result> {
-  // A second merge-base calculation would undo a rewind or an exact manual comparison.
+  const ci = mode === "ci";
+  // Pin rewinds and exact manual comparisons. Only --base accepts a merge base at HEAD.
   const incremental = gate === "size" || gate === "ratchet";
-  const flag = ci && incremental ? "--base-sha" : "--base";
+  const flag = ci && incremental && ref !== resolveRef(cwd, "HEAD") ? "--base-sha" : "--base";
   const output = await runProcess(
     process.execPath,
     [cli, gate, flag, ref, "--format", "json"],
@@ -342,7 +343,7 @@ function checkRegistry(
   annotate: boolean,
   runProcess: VerifyInvoke,
 ): Task[] {
-  const { cwd, cli, mode } = options;
+  const { cwd, mode } = options;
   const ci = mode === "ci";
   const strict = options.strictChecks;
   const quick = mode === "quick";
@@ -368,13 +369,13 @@ function checkRegistry(
   }
   for (const gate of ["size", "ratchet", "clones", "unused"] as const) {
     if (config[gate] && (!quick || (gate !== "clones" && gate !== "unused"))) {
-      tasks.push({ id: gate, run: () => harnessGate(runProcess, cli, gate, base, ci) });
+      tasks.push({ id: gate, run: () => harnessGate(runProcess, options, gate, base) });
     }
   }
   if (config.openapiCompat) {
     tasks.push({
       id: "openapi-compat",
-      run: () => harnessGate(runProcess, cli, "openapi-compat", base, ci),
+      run: () => harnessGate(runProcess, options, "openapi-compat", base),
     });
   }
 
@@ -491,7 +492,7 @@ export async function runVerify(options: Options): Promise<number> {
   if (options.result) options.result.phase = "base";
   const base =
     options.mode === "ci"
-      ? comparisonBase(cwd, options.base, { exact: options.exact, ci: true })
+      ? comparisonBase(cwd, options.base, { exact: options.exact })
       : verifyBase(cwd, options.base, config.base);
   if (options.result) {
     options.result.base = base;

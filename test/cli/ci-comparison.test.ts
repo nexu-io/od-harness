@@ -8,7 +8,7 @@ import { config, run } from "./verify-fixture.ts";
 
 beforeEach(() => {
   vi.stubEnv("GITHUB_EVENT_NAME", "workflow_dispatch");
-  vi.stubEnv("HARNESS_BASE_REF", "HEAD");
+  vi.stubEnv("HARNESS_BASE_REF", undefined);
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -39,10 +39,9 @@ function writeState(tight: boolean): string {
   return repo.commit();
 }
 
-function push(before: string): string {
+function push(before: string, ref = "refs/heads/main"): string {
   const event = path.join(repo.dir, ".git", "event.json");
   const after = repo.git("rev-parse", "HEAD");
-  const ref = "refs/heads/main";
   vi.stubEnv("GITHUB_EVENT_PATH", event);
   vi.stubEnv("GITHUB_EVENT_NAME", "push");
   vi.stubEnv("GITHUB_REF", ref);
@@ -105,13 +104,15 @@ it("rejects unverifiable push metadata, missing commits and mismatched checkouts
   expect(run(["size"], true).status).toBe(2);
   push("f".repeat(40));
   expect(run(["size"], true).status).toBe(2);
+  push(after);
+  expect(run(["verify", "--ci", "--base", after], true).status).toBe(2);
   push(before);
   vi.stubEnv("GITHUB_SHA", other);
   expect(run(["verify", "--ci", "--base", before], true).status).toBe(2);
 });
 
 it.each([["size"], ["ratchet"], ["verify", "--ci"]].map((args) => ({ args })))(
-  "refuses placeholders, aliases and self merge bases for $args even with size disabled",
+  "distinguishes explicit refs from placeholders and exact SHAs for $args with size disabled",
   ({ args }) => {
     config({ lint: false, size: false });
     const base = repo.commit();
@@ -119,8 +120,10 @@ it.each([["size"], ["ratchet"], ["verify", "--ci"]].map((args) => ({ args })))(
     const newer = repo.commit();
     repo.git("switch", "-q", "--detach", head);
     for (const ref of ["HEAD", head, newer]) {
-      expect(run([...args, "--base", ref], true).status).toBe(2);
+      expect(report([...args, "--base", ref], 0).base).toBe(head);
     }
+    vi.stubEnv("HARNESS_BASE_REF", "HEAD");
+    expect(run([...args, "--base", "HEAD"], true).status).toBe(2);
     expect(report([...args, "--base", base], 0).base).toBe(base);
     expect(report([...args, "--base-sha", newer], 0).base).toBe(newer);
     for (const ref of ["HEAD", head, "0".repeat(40), base.slice(0, 8)]) {
@@ -129,6 +132,62 @@ it.each([["size"], ["ratchet"], ["verify", "--ci"]].map((args) => ({ args })))(
     expect(run([...args, "--base", base, "--base-sha", newer], true).status).toBe(2);
   },
 );
+
+it.each(["main", "tag at tip", "older tag"])(
+  "runs CI checks with no changes against explicit origin/main on %s",
+  (checkout) => {
+    const head = writeState(false);
+    const tip = checkout === "older tag" ? writeState(true) : head;
+    repo.git("update-ref", "refs/remotes/origin/main", tip);
+    if (checkout !== "main") {
+      repo.git("switch", "-q", "--detach", head);
+      push("0".repeat(40), "refs/tags/v1");
+      vi.stubEnv("HARNESS_BASE_REF", undefined);
+    }
+    expect(report(["verify", "--ci", "--base", "origin/main"], 0)).toMatchObject({
+      base: head,
+      changedFiles: [],
+      diagnostics: [],
+      checks: ["lint-scope", "size", "ratchet", "openapi-compat"].map((id) => ({
+        id,
+        status: "passed",
+      })),
+    });
+  },
+);
+
+it("still fails a project check on an empty comparison", () => {
+  config({ lint: false, extra: [{ id: "build", run: "exit 1" }] });
+  repo.commit();
+  expect(report(["verify", "--ci", "--base", "HEAD"], 1).checks).toContainEqual(
+    expect.objectContaining({ id: "extra/build", status: "failed" }),
+  );
+});
+
+it("compares a divergent release with its fork point and keeps topic changes", () => {
+  const fork = writeState(true);
+  repo.git("update-ref", "refs/remotes/origin/main", repo.commit("advance main"));
+  repo.git("switch", "-q", "--detach", fork);
+  writeState(false);
+  expect(report(["verify", "--ci", "--base", "origin/main"], 1)).toMatchObject({
+    base: fork,
+    diagnostics: [
+      { kind: "size-limit" },
+      { kind: "suppression-growth" },
+      { rule: "openapi-compat/removed-path" },
+    ],
+  });
+});
+
+it("refuses an absent or implicit self comparison in CI", () => {
+  const head = repo.commit();
+  repo.git("update-ref", "refs/remotes/origin/main", head);
+  expect(run(["verify", "--ci"], true).status).toBe(2);
+  for (const ref of [undefined, "", "HEAD", head, "origin/main"]) {
+    vi.stubEnv("HARNESS_BASE_REF", ref);
+    expect(run(["size"], true).status).toBe(2);
+  }
+});
 
 it("keeps an exact manual SHA in verify children on a rewind", () => {
   const head = writeState(false);

@@ -40,9 +40,11 @@ The local base ref comes from `--base <ref>`, then a nonblank `OD_HARNESS_BASE`,
 
 Fetch full history with `fetch-depth: 0`. Verify, size and ratchet report the actual comparison SHA in text and in the JSON field `base`. Verify passes this SHA to its checks and exports it as `HARNESS_BASE_REF` for project commands. Lint scope always inspects the whole checkout.
 
-For a GitHub Actions **branch push**, pass the event’s `before` SHA as `--base`. The CLI verifies the event ref, the checked-out `HEAD` against `after` and `GITHUB_SHA`, and the supplied commit against `before`. A force push can undo a reduction or remove an API, so all verify checks use that exact previous tip even when the histories diverge. A missing or unverifiable event base exits 2. Fetch the previous commit explicitly if a force push left it outside the fetched history. Tag builds can still select a release parent with `--base HEAD^`.
+For a GitHub Actions **branch push**, pass the event’s `before` SHA as `--base`. The CLI verifies the event ref, the checked-out `HEAD` against `after` and `GITHUB_SHA`, and the supplied commit against `before`. A force push can undo a reduction or remove an API, so all verify checks use that exact previous tip even when the histories diverge. A missing or unverifiable event base exits 2. Fetch the previous commit explicitly if a force push left it outside the fetched history.
 
-For a **manual run**, fetch the intended commit and pass its full SHA to compare directly, including across separate histories.
+For a **release tag** or a manual check on main, `od-harness verify --ci --base origin/main` uses the merge base. When the checkout is at the tip of main or already in its history, that commit is `HEAD`. A clean checkout has no changes to report. Verify still runs the configured CI checks, including full lint and project commands. To check what the release commit introduced, use `--base HEAD^`.
+
+For a **manual run** with an exact base, fetch a distinct commit and pass its full SHA to compare directly, including across separate histories.
 
 ```sh
 od-harness size --base-sha "$sha"
@@ -50,7 +52,7 @@ od-harness ratchet --base-sha "$sha"
 od-harness verify --ci --base-sha "$sha"
 ```
 
-These options are alternatives to `--base`. A branch push still requires the event’s previous tip. For a first push with no previous tip, start a manual run with a chosen commit. CI exits 2 for a `HEAD` placeholder or any comparison that resolves to `HEAD`, even if size is disabled. Local checks can still compare uncommitted edits with `HEAD`.
+These options are alternatives to `--base`. A branch push still requires the event’s previous tip. For a first push with no previous tip, start a manual run with a chosen commit. A missing or empty base and the workflow fallback `--base HEAD` with `HARNESS_BASE_REF=HEAD` still exit 2, even if size is disabled. Local checks can still compare uncommitted edits with `HEAD`.
 
 For a custom `pull_request` job using the default Actions checkout, compare the synthetic merge with its first parent, the target actually used for that merge. After installing dependencies, run the verification step shown here.
 
