@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parse } from "yaml";
+import { parseSuppressions, SUPPRESSIONS } from "../../cli/suppressions.ts";
 import { childEnv } from "../../cli/child-env.ts";
 import { hintsFor } from "../../history/known.ts";
 import { consumeNotice } from "../../perf/notice.ts";
@@ -55,13 +57,20 @@ export async function beforeShell(
 ): Promise<void> {
   if (!input.sessionId) return;
   try {
+    const managed = input.command?.includes("refresh") ? managedBaselineCommand(input) : undefined;
     await updateState(io, input.agent, input.sessionId, (state) => {
       state.pending[pendingKey(input)] = repos.map((repo) => {
         const status = worktreeStatus(io, repo.root);
+        const files = protectedSnapshot(io, repo, platform, untrackedFiles(status));
+        const refresh =
+          managed?.refreshRoot === repo.root
+            ? refreshSnapshot(repo.root, files[SUPPRESSIONS]?.hash)
+            : undefined;
         return {
           root: repo.root,
           ...worktreeSnapshot(io, repo.root, repo.config.independentReview, status),
-          files: protectedSnapshot(io, repo, platform, untrackedFiles(status)),
+          files,
+          ...(refresh ? { refresh } : {}),
         };
       });
     });
@@ -70,15 +79,15 @@ export async function beforeShell(
   }
 }
 
-function managedBaselineChanges(input: NormalizedHookInput): ReadonlySet<string> {
-  if (!input.command) return new Set();
+function managedBaselineCommand(input: NormalizedHookInput): { refreshRoot?: string } | undefined {
+  if (!input.command) return undefined;
   const analysis = analyzeShellCommand(input.command, input.cwd);
   if (
     analysis.opaqueSegments.length ||
     analysis.writeTargets.length ||
     analysis.pipesToInterpreter.length
   ) {
-    return new Set();
+    return undefined;
   }
   const commands = analysis.commands.filter(
     (command) => command.name !== "npm" && command.name !== "pnpm" && command.name !== "yarn",
@@ -91,15 +100,71 @@ function managedBaselineChanges(input: NormalizedHookInput): ReadonlySet<string>
     analysis.envAssignments.length > 0 ||
     command.cwdUnknown
   )
-    return new Set();
+    return undefined;
   const args = command.args.map((arg) => arg.value);
   if (command.name === "oxlint" && args.includes("--prune-suppressions")) {
-    return new Set(["oxlint-suppressions.json"]);
+    return {};
   }
   if (command.name === "od-harness" && args[0] === "baseline" && args[1] === "move") {
-    return new Set(["oxlint-suppressions.json"]);
+    return {};
   }
-  return new Set();
+  if (
+    command.name === "od-harness" &&
+    args.length === 2 &&
+    args[0] === "baseline" &&
+    args[1] === "refresh"
+  )
+    return { refreshRoot: command.cwd };
+  return undefined;
+}
+
+// Only retain the baseline for a standalone refresh. Bind the comparison to the
+// same regular file contents and mode that protectedSnapshot fingerprinted.
+function refreshSnapshot(root: string, hash: string | undefined) {
+  if (!hash) return undefined;
+  try {
+    const file = path.join(root, SUPPRESSIONS);
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1) return undefined;
+    const contents = readOptional(file);
+    if (
+      contents === undefined ||
+      createHash("sha256").update(String(stat.mode)).update("\0").update(contents).digest("hex") !==
+        hash
+    )
+      return undefined;
+    return { mode: stat.mode, contents };
+  } catch {
+    // fail-open: An unreadable baseline keeps its normal protection.
+    return undefined;
+  }
+}
+
+function shrank(
+  before: ReturnType<typeof refreshSnapshot>,
+  after: ReturnType<typeof refreshSnapshot>,
+): boolean {
+  if (!before || !after || before.mode !== after.mode) return false;
+  try {
+    const previous = parseSuppressions(before.contents, SUPPRESSIONS);
+    const current = parseSuppressions(after.contents, SUPPRESSIONS);
+    if (!isDeepStrictEqual(JSON.parse(after.contents), current)) return false;
+    let removed = Object.keys(current).length < Object.keys(previous).length;
+    for (const [file, rules] of Object.entries(current)) {
+      const prior = previous[file];
+      if (!prior || !Object.hasOwn(previous, file)) return false;
+      removed ||= Object.keys(rules).length < Object.keys(prior).length;
+      for (const [rule, { count }] of Object.entries(rules)) {
+        const old = prior[rule];
+        if (!old || !Object.hasOwn(prior, rule) || count > old.count) return false;
+        removed ||= count < old.count;
+      }
+    }
+    return removed;
+  } catch {
+    // fail-open: A malformed baseline is never a managed shrink.
+    return false;
+  }
 }
 
 function protectedNotice(files: readonly string[]): string {
@@ -135,7 +200,7 @@ export async function afterTool(
     const pending = Object.hasOwn(state.pending, key) ? state.pending[key] : undefined;
     delete state.pending[key];
     if (input.command !== null && pending) {
-      const managed = managedBaselineChanges(input);
+      const command = managedBaselineCommand(input);
       const touched: string[] = [];
       for (const before of pending) {
         const project = repos.find(({ root }) => root === active.projectRoot);
@@ -147,8 +212,14 @@ export async function afterTool(
         const status = worktreeStatus(io, repo.root);
         const after = protectedSnapshot(io, repo, platform, untrackedFiles(status));
         const changed = changedProtected(before.files, after);
-        for (const file of changed) {
-          if (managed.has(file)) continue;
+        const managed =
+          command &&
+          (command.refreshRoot === undefined ||
+            (command.refreshRoot === repo.root &&
+              !isPostToolError(input) &&
+              shrank(before.refresh, refreshSnapshot(repo.root, after[SUPPRESSIONS]?.hash))));
+        const unexpected = changed.filter((file) => !managed || file !== SUPPRESSIONS);
+        for (const file of unexpected) {
           if (!Object.hasOwn(entry.protectedChanges, file)) {
             Object.defineProperty(entry.protectedChanges, file, {
               enumerable: true,
@@ -170,7 +241,7 @@ export async function afterTool(
             entry,
             shellReviewPaths(io, repo.root, before.reviewSnapshot, current.reviewSnapshot),
           );
-        if (dirty || changed.some((file) => !managed.has(file))) {
+        if (dirty || unexpected.length) {
           entry.revision = (entry.revision ?? 0) + 1;
         }
       }
@@ -417,13 +488,20 @@ export async function stop(
     let result = await updateState(io, input.agent, session, (state): StopResult => {
       const entry = state.repositories[repo.root];
       const progress = state.stopProgress[project.root];
-      if (
-        !entry?.dirty ||
-        entry.revision !== original.revision ||
-        progress?.round !== snapshot.round
-      ) {
-        return ALLOW;
+      if (!entry?.dirty || progress?.round !== snapshot.round) return ALLOW;
+      if (checked?.status === 0 && !stillCurrent) {
+        // Retry on the next Stop with a fresh base, fingerprint and evidence.
+        // A check can edit paths that were absent from the tool snapshots.
+        delete entry.checked;
+        delete entry.reviewPaths;
+        entry.stopChecks = (entry.stopChecks ?? 0) + 1;
+        const reason =
+          "The worktree changed during the od-harness Stop check. Recheck the final change.";
+        if (takeStopBlock(progress, repo)) return { decision: "block", reason };
+        setStopUnverified(repo.root, true);
+        return advisory(`NOT VERIFIED: ${reason}`);
       }
+      if (entry.revision !== original.revision) return ALLOW;
       if (fingerprint === null && !checked) {
         setStopUnverified(repo.root, false);
         entry.dirty = false;
@@ -464,10 +542,7 @@ export async function stop(
         if (checked.status !== 2 && repo.config.mode !== "advisory")
           setStopUnverified(repo.root, false);
       }
-      if (checked.status === 0) {
-        if (!stillCurrent) return ALLOW;
-        return verified();
-      }
+      if (checked.status === 0) return verified();
       if (takeStopBlock(progress, repo)) {
         return { decision: "block", reason: checked.notice };
       }

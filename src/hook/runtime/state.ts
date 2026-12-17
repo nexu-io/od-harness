@@ -27,6 +27,7 @@ interface Snapshot {
   readonly worktree: string;
   readonly reviewSnapshot?: ShellReviewSnapshot;
   readonly files: Record<string, FileStamp>;
+  readonly refresh?: { mode: number; contents: string };
 }
 
 export interface RepositoryState {
