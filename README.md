@@ -14,7 +14,7 @@ Machine-checked rules for OpenDesign repositories (od-platform, openmotion, open
 
 Existing lint debt is recorded in `oxlint-suppressions.json` under the [ratchet policy](docs/ratchet.md). Size, clones and unused code compare the change with its base commit. An oversized file can retain its base line count, and a reduction takes effect when it lands. Error messages are written for coding agents: what was violated, the correct way, and the legitimate exemption, plus a link to the rule's page.
 
-Status: alpha (0.8.0-alpha.1). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). 0.1.0-alpha.0 was published by hand; later versions are published by CI through npm trusted publishing (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
+Status: alpha (0.8.0-alpha.2). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). 0.1.0-alpha.0 was published by hand; later versions are published by CI through npm trusted publishing (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
 
 ## Rules
 
@@ -199,6 +199,41 @@ This repository's own workflows are linted by `.github/workflows/workflow-lint.y
 - In every release PR, review and normally update `ADVISORY_GATES_REF` in [src/cli/adopt.ts](src/cli/adopt.ts) to the full 40-character SHA of the reviewed `main` commit used for the release preparation. Review `gates.yml`, `scripts/check-harness-source.ts` and `scripts/check-harness-bin.ts` at that commit. A patch release may retain the current pin when all three files are byte-identical between the two commits. Record the comparison in the PR. When changing the pin, update the commit and workflow blob IDs in `test/cli/adopt.test.ts`. Run `pnpm check` with full Git history so the adoption test can execute the pinned workflow's gate script, including the advisory stale suppression case.
 - Callers reference `gates.yml` by the git tag `v1`, which never publishes. Move `v1` to a release commit only after that release has been published successfully, and only if it keeps `gates.yml` compatible for callers: a gate added in `v1` is off by default (as `clones` and `unused` are) and stays off until a caller turns it on, so moving the tag fails no caller. A gate on by default needs a new tag, `v2`. Moving `v1` also takes a repository admin.
 
+### 0.8.0-alpha.2
+
+**Security fixes.** Upgrade promptly if you use [agent hooks](docs/hooks.md). PreToolUse now denies actions that could bypass protected paths through incomplete Git data, package scripts, GitHub CLI arguments, Codex patches or missing policy. Hooks also check `adopt` before it can write a baseline or configuration. See [Consumer impact](#consumer-impact) for the affected commands and recovery steps.
+
+**CI correctness.** GitHub Actions branch pushes once again compare against the previous tip, including rewinds ([#108](https://github.com/nexu-io/od-harness/pull/108)). Opt into [strict verification](docs/verify.md#strict-ci-checks) with `verify --ci --strict-checks` to distinguish findings from incomplete checks. Use `--require-checks` to specify required check IDs ([#101](https://github.com/nexu-io/od-harness/pull/101)). Both `--result-file` and `verify --ci --advisory` enable strict checks and report one of [three verdicts](docs/verify.md#ci-verdicts-and-advisory-mode) — `clean`, `findings` or `unverified`. Advisory mode returns 0 for clean runs and confirmed findings. Unverified runs still exit 2 ([#104](https://github.com/nexu-io/od-harness/pull/104)).
+
+**Reusable workflow.** New `adopt` callers pin `nexu-io/od-harness/.github/workflows/gates.yml@57d7153bd83089e8af67b622f34f5c24494f4c09`. Review and update existing callers separately. All three new inputs default to `false`. Set `strict-results` to check standalone harness startup and JSON results, and `report-verdict` for a three-state summary and outputs ([#105](https://github.com/nexu-io/od-harness/pull/105)). Set `resolve-comparison-base` to use the same comparison commit as verify for standalone clones, unused and OpenAPI checks ([#112](https://github.com/nexu-io/od-harness/pull/112)).
+
+**Baseline.** Verify warns about unused suppressions by default. Opt into failure with `verify --ci --base <ref> --baseline-slack error`. [Baseline refresh](docs/ratchet.md#refresh-the-lint-baseline) prunes a temporary copy and replaces the original only after validating a reduction. Use `baseline refresh --check` for a read-only check ([#111](https://github.com/nexu-io/od-harness/pull/111)). Hooks recognize standalone refreshes that only reduce debt ([#102](https://github.com/nexu-io/od-harness/pull/102)).
+
+**Upgrade.** Follow the [upgrade guide](docs/upgrading.md) and run `od-harness doctor --upgrade` to check tool pins and generated files without writing ([#113](https://github.com/nexu-io/od-harness/pull/113)). Run `od-harness config-check` to detect [node-runtime overrides that drop root options](docs/rules/no-swallowed-catch.md#combining-launcher-options) ([#103](https://github.com/nexu-io/od-harness/pull/103)). [Adopt](docs/adopting.md#start-with-advice) validates presets and baseline eligibility before setup ([#114](https://github.com/nexu-io/od-harness/pull/114)).
+
+**New opt-in command.** [`od-harness compare`](docs/compare.md) checks for growth by file and rule using unsuppressed Oxlint reports from the PR comparison commit and HEAD. Use `--side-by-side verify.json` to preview the effect without enforcing growth. Existing verify and ratchet checks stay in place ([#117](https://github.com/nexu-io/od-harness/pull/117)).
+
+#### Consumer impact
+
+**CI and setup**
+
+- **Pushes and invalid comparisons ([#108](https://github.com/nexu-io/od-harness/pull/108)).** A rewind that restores debt or removes an API can fail again with exit 1, restoring the 0.7.0-alpha.4 behavior. Check out the event head and fetch the `before` commit. A mismatched or unverifiable branch push, a CI comparison against HEAD itself, or an unreadable Git tree or blob in ratchet or OpenAPI now exits 2. There is no bypass. For a first push without a previous tip, run a [manual comparison](docs/verify.md#choosing-a-base-in-ci) with a distinct full `--base-sha` on size, ratchet or `verify --ci`.
+- **Adoption ([#114](https://github.com/nexu-io/od-harness/pull/114)).** Scripts that run `adopt` can now exit 2 for missing presets, a missing or incompatible type-aware backend, or an unverifiable base when the baseline is absent. Install the selected tools and fetch the target branch or specify `--base`. Restore a deleted baseline. If the base already uses the harness without one, fix lint errors before retrying. There is no override. Existing callers with a different workflow pin require manual review.
+- **Baseline refresh ([#111](https://github.com/nexu-io/od-harness/pull/111)).** Automated refreshes stop if the temporary copy cannot be pruned safely, counts grow or the worktree changes during a reduction. Retry in a clean, stable checkout with writable temporary storage. There is no override.
+
+**Installed hooks**
+
+These PreToolUse protections apply in both hook modes. There is no per-rule opt-out.
+
+- **Package scripts ([#100](https://github.com/nexu-io/od-harness/pull/100), H06).** Hooks inspect scripts in UTF-8 BOM manifests and deny commands on package or workspace manifest read errors. Restore read access. Script expansion limits are unchanged.
+- **Git input ([#106](https://github.com/nexu-io/od-harness/pull/106), H13).** Malformed reused commits or truncated Git path lists block commit message reuse or staging. Check the Git objects and path output.
+- **Worktrees and policy ([#107](https://github.com/nexu-io/od-harness/pull/107), H08, H09).** Claude Code denies calls in unresolved linked worktrees. All three agents deny calls when a tracked `.harness/config.json` is missing. Repair Git metadata or restore the file. Stop warns when it cannot verify the checkout.
+- **Pushes ([#110](https://github.com/nexu-io/od-harness/pull/110), H01, H03).** Hooks deny pushes when required Git reads fail or return malformed data, and block matching branch batches including `:`, `+:` and effective `push.default=matching`. Repair Git access and specify a single feature branch.
+- **GitHub writes ([#115](https://github.com/nexu-io/od-harness/pull/115), H07).** Hooks recognize attached dynamic options and sensitive GraphQL mutations after quoted `#` characters. They deny unresolved admin overrides and protected writes. Use explicit arguments for reads and follow the repository approval process for protected changes.
+- **Codex patches ([#116](https://github.com/nexu-io/od-harness/pull/116), H05).** An incomplete or malformed native patch or a denied target anywhere in it blocks the whole call. Check all files and both ends of moves before retrying.
+- **Adoption ([#109](https://github.com/nexu-io/od-harness/pull/109), [#118](https://github.com/nexu-io/od-harness/pull/118)).** Hooks deny opaque invocations and possible baseline creation. Run first adoption manually. With a confirmed regular baseline, Claude Code asks permission and Codex and Antigravity give notice. Package-name invocations also follow the rules for `init` and `agents sync`. For `npx` and `npm exec`, prefix flags alone do not redirect checks away from the caller’s checkout. Simple static PowerShell and cmd examples remain allowed.
+- **Stop retries ([#102](https://github.com/nexu-io/od-harness/pull/102), H15).** If a successful check changes the worktree, enforcing hooks can block completion up to twice to recheck it, then warn that it remains unverified. Make checks read-only or set [`hooks.mode` to `"advisory"`](docs/hooks.md#advisory-mode) for an immediate warning without retries.
+
 ### 0.8.0-alpha.1
 
 **Security fix (E06).** If you installed agent hooks with versions 0.3.0-alpha.0 through 0.8.0-alpha.0, upgrade to 0.8.0-alpha.1 as soon as possible. Only installations with agent hooks are affected. The reusable `gates.yml` workflow is unaffected and its pin stays unchanged for this patch.
@@ -211,7 +246,7 @@ When checking whether `git push` would include an unpublished release tag, the h
 
 **Breaking change for `clones` and `unused`.** The harness no longer installs these tools. Add exactly `jscpd@5.4.3` for `clones` and `knip@6.50.0` for `unused` as devDependencies and commit the lockfile. Both gates default to off. The optional peer ranges are `*` so disabled gates can coexist with other versions. An enabled gate exits 2 if its tool is missing or has a different version. See [installation](docs/adopting.md#3a-configure-the-incremental-checks) and [keeping another knip version](docs/unused.md#using-another-knip-version).
 
-**Workflow compatibility.** This release leaves `v1` unchanged. To use new workflow inputs, pin `nexu-io/od-harness/.github/workflows/gates.yml@8774169dca2aef8ce63a902f3510afcee5a930da` or wait until `v1` moves to a compatible commit.
+**Workflow compatibility.** This release leaves `v1` unchanged. For a compatible workflow pin, see [0.8.0-alpha.2](#080-alpha2).
 
 - Set [`advisory: true`](docs/adopting.md#advisory-adoption) in the workflow to report findings as warnings. Setup failures and unverified checks still fail the job.
 - [`od-harness adopt`](docs/adopting.md#start-with-advice) creates the lint and harness configs, a baseline and a pinned advisory workflow without installing agent hooks. For agent feedback, set [`hooks.mode`](docs/hooks.md#advisory-mode) to `"advisory"` and run `od-harness init`.

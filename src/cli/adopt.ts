@@ -29,7 +29,7 @@ const LINT_CONFIG = ".oxlintrc.json";
 const WORKFLOW = ".github/workflows/harness-advice.yml";
 // Review every release. A patch may keep the pin if gates.yml, check-harness-source.ts
 // and check-harness-bin.ts are byte-identical at the reviewed main commit (see README).
-const ADVISORY_GATES_REF = "8774169dca2aef8ce63a902f3510afcee5a930da";
+const ADVISORY_GATES_REF = "57d7153bd83089e8af67b622f34f5c24494f4c09";
 const advice = `name: Harness advice
 
 on:
