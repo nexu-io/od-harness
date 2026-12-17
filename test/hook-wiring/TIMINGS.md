@@ -12,7 +12,7 @@ Remove-Item Env:OD_HARNESS_TEST_TIMINGS
 
 The variable names an existing directory. Each measured CC or Codex Pre writes
 one JSON file, including on a decision mismatch. Keep the original failures.
-Repeat with `--maxConcurrency=1` to isolate concurrent cases. Vary `--maxWorkers`
+Repeat with `--maxConcurrency=1 --hookTimeout=30000` to match the Windows job. Vary `--maxWorkers`
 with at least two active files to isolate file concurrency.
 
 - Parent times are milliseconds since launch. An empty allow has no stdout byte.

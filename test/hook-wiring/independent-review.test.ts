@@ -368,7 +368,7 @@ it("reviews only session-touched paths on a branch with an existing risky diff",
   const review = vi.spyOn(reviewer, "runReviewer").mockResolvedValue([]);
   repo.write(file, modified);
   repo.commit("earlier risky change");
-  const io = new HookIO(8000);
+  // Each delivery gets its own budget. The tool and earlier Stop calls run between deliveries.
   const project = { root: repo.dir, projectRoot: repo.dir, config: readHarnessHooks(repo.dir) };
   const payload = {
     cwd: repo.dir,
@@ -377,10 +377,15 @@ it("reviews only session-touched paths on a branch with an existing risky diff",
     tool_input: { command: "update documentation" },
   };
   const shellUpdate = async (edit: () => void) => {
-    await beforeTool(io, normalizeHookPayload("cc", "pre-bash", payload), [project], "linux");
+    await beforeTool(
+      new HookIO(8000),
+      normalizeHookPayload("cc", "pre-bash", payload),
+      [project],
+      "linux",
+    );
     edit();
     await afterTool(
-      io,
+      new HookIO(8000),
       normalizeHookPayload("cc", "post-tool", payload),
       [project],
       project,
@@ -401,7 +406,7 @@ it("reviews only session-touched paths on a branch with an existing risky diff",
   };
   repo.write("guide.md", "catch");
   await afterTool(
-    io,
+    new HookIO(8000),
     normalizeHookPayload("cc", "post-tool", edit),
     [project],
     project,
