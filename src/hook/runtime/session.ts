@@ -244,12 +244,7 @@ export async function afterTool(
 
     if (input.editTargets.length > 0 && !isPostToolError(input)) {
       const matches = pendingCalls(state, input, project.root);
-      if (
-        matches.length === 1 &&
-        input.toolUseId &&
-        matches[0]?.[1].every((s) => repos.some((repo) => repo.root === s.root))
-      )
-        delete state.pending[matches[0][0]];
+      const covered = new Map<string, Set<string>>();
       for (const repo of repos) {
         const files = new Set(
           input.editTargets.flatMap(({ path: file }) => {
@@ -257,6 +252,7 @@ export async function afterTool(
             return rel === null ? [] : [rel];
           }),
         );
+        covered.set(repo.root, files);
         if (files.size === 0) continue;
         const entry = repoState(state, repo.root, repo.projectRoot);
         if (repo.config.history) messages.push(...hintsFor(repo.root, files, entry));
@@ -283,6 +279,16 @@ export async function afterTool(
           lintTargets.push({ root: repo.root, file });
         }
       }
+      // An edit Post already schedules its targets for Stop. Only retire
+      // an unambiguous Pre when every original target is accounted for.
+      if (
+        matches.length === 1 &&
+        matches[0]?.[1].every(({ root, targets }) => {
+          const files = covered.get(root);
+          return files && targets && Object.keys(targets).every((file) => files.has(file));
+        })
+      )
+        delete state.pending[matches[0][0]];
     }
     if (input.command !== null && !pending?.matched) {
       messages.push(

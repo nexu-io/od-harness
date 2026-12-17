@@ -182,10 +182,13 @@ worktree. It checks protected files even without a Stop command. A missing Post
 cannot authorize a baseline refresh. Unchanged files do not trigger a check.
 Without a tool call ID, a successful standalone refresh or prune can authorize
 only the exact suppression file contents and mode verified as a shrink at Post.
+Earlier shell snapshots in that worktree adopt the verified stamp only if all
+calls completed and their stamps match the baseline before maintenance.
 Stop still checks later writes. Consecutive ID-less reads with identical snapshots
-share a single check. Overlapping calls without an unambiguous ID remain pending
-until Stop. A Post after an upgrade can still compare a legacy shell snapshot by
-ID or command, but that match alone cannot authorize maintenance. The hook
+share a single check. A successful edit Post schedules its targets for Stop and retires a unique matching snapshot if it
+covers all original paths. Ambiguous calls remain pending until Stop. A Post
+after an upgrade can still compare a legacy shell snapshot by ID or command,
+but that match alone cannot authorize maintenance. The hook
 keeps up to 64 pending calls per session for an hour. If a snapshot expires or
 is evicted, Stop reports the verification gap and runs any configured check.
 A failed read leaves the snapshot available for a retry.
