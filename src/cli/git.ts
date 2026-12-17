@@ -285,11 +285,12 @@ export function comparisonBase(
   ref: string,
   {
     exact,
-    requireDistinct,
+    ci = inCI(),
+    implicit,
     direct,
-  }: { exact?: boolean | undefined; requireDistinct?: boolean; direct?: boolean } = {},
+  }: { exact?: boolean | undefined; ci?: boolean; implicit?: boolean; direct?: boolean } = {},
 ): string {
-  if (!ref.trim() || (ref === "HEAD" && childEnv({}).HARNESS_BASE_REF === "HEAD")) {
+  if (!ref.trim()) {
     throw new EnvironmentError(
       "No event base commit was supplied. Fetch the intended base and pass its SHA with --base.",
     );
@@ -299,12 +300,21 @@ export function comparisonBase(
     throw new UsageError("--base-sha requires a full commit SHA");
   if (isPushBase(cwd, sha) || exact) return distinctBase(cwd, sha);
   const commit = direct ? sha : sharedAncestor(cwd, eventTarget(cwd, sha), ref);
-  return requireDistinct ? distinctBase(cwd, commit) : commit;
+  // Let Git interpret revision operators. HEAD^ selects a parent, but HEAD~0, @^0 and
+  // HEAD^{commit} still select the checkout and cannot prove that CI supplied a base.
+  const fromHead = /^(?:HEAD|@)(?:$|[~^])|^(?:HEAD)?@\{(?:0+|now)\}/.test(ref);
+  const env = childEnv({});
+  if (fromHead && (ci || env.HARNESS_BASE_REF === "HEAD")) return distinctBase(cwd, commit);
+  // Bare size may inherit verify's explicit comparison only as the same full SHA.
+  if (implicit && (ref !== commit || env.OD_HARNESS_VERIFY_BASE_SHA !== commit)) {
+    return distinctBase(cwd, commit);
+  }
+  return commit;
 }
 
 /** The local --merge-base flag must still validate CI input when used in a workflow. */
 export function gateMergeBase(cwd: string, ref: string): string {
-  return inCI() ? comparisonBase(cwd, ref, { requireDistinct: true }) : mergeBase(cwd, ref);
+  return inCI() ? comparisonBase(cwd, ref) : mergeBase(cwd, ref);
 }
 
 /** `<commit>:<path>` with the path read relative to the working directory, like the working tree. */

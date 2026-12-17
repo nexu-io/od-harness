@@ -176,6 +176,7 @@ it("rejects unsupported slack policies and cannot silently skip a requested CI c
   const args = ["verify", "--ci", "--base", "HEAD^", "--baseline-slack"];
   expect(run([...args, "invalid"]).status).toBe(2);
   expect(run([...args, "warn"]).status).toBe(0);
+  expect(run(["verify", "--ci", "--base", "HEAD", "--baseline-slack", "warn"]).status).toBe(2);
   const unchanged = verify(["--ci", "--base", "feature", "--baseline-slack", "warn", "--json"], 0);
   expect(unchanged.changedFiles).toEqual([]);
   expect(unchanged.checks.find((check) => check.id === "lint")?.notes).toEqual([

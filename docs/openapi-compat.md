@@ -9,7 +9,7 @@ od-harness openapi-compat --base origin/main --spec services/api/openapi.json
 od-harness openapi-compat --base origin/main --mode shadow --format json
 ```
 
-A Git error reading the base configuration or a spec exits 2, including in shadow mode. Only a path absent from the base tree qualifies as a new spec. Standalone `--base` compares directly with the selected commit. Verify passes its resolved comparison commit, which can be `HEAD` on a release tag. On GitHub Actions branch pushes, use the [event’s previous tip](verify.md#choosing-a-base-in-ci).
+A Git error reading the base configuration or a spec exits 2, including in shadow mode. Only a path absent from the base tree qualifies as a new spec. Standalone `--base` compares directly with the selected commit. Verify and `--merge-base origin/main` use the merge base, which can be `HEAD` on a release tag already on main or a manual check at its tip. CI rejects self-references such as `HEAD` or `@` with either flag. On GitHub Actions branch pushes, use the [event’s previous tip](verify.md#choosing-a-base-in-ci).
 
 ## What it checks
 

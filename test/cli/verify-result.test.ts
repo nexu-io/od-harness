@@ -86,6 +86,7 @@ it.each([
   ["missing base", ["--ci"], "arguments"],
   ["unknown flag", [...ci, "--typo"], "arguments"],
   ["invalid mode", ["--quick"], "arguments"],
+  ["self comparison", ["--ci", "--base", "HEAD"], "base"],
   ["workflow placeholder", ["--ci", "--base", "HEAD"], "base"],
   ["unknown ref", ["--ci", "--base", "absent"], "base"],
   ["configuration", ci, "config"],

@@ -60,6 +60,7 @@ type Options = VerifyOptions & {
   cwd: string;
   cli: string;
   result?: VerifyRun;
+  atHead?: boolean;
   throttle?: () => Record<string, string>;
 };
 
@@ -178,14 +179,14 @@ function checkCommand(id: string, run: string, output: ProcessOutput, codes?: nu
 
 async function harnessGate(
   runProcess: VerifyInvoke,
-  { cwd, cli, mode }: Options,
+  { cli, mode, atHead }: Options,
   gate: string,
   ref: string,
 ): Promise<Result> {
   const ci = mode === "ci";
   // Pin rewinds and exact manual comparisons. Only --base accepts a merge base at HEAD.
   const incremental = gate === "size" || gate === "ratchet";
-  const flag = ci && incremental && ref !== resolveRef(cwd, "HEAD") ? "--base-sha" : "--base";
+  const flag = ci && incremental && !atHead ? "--base-sha" : "--base";
   const output = await runProcess(
     process.execPath,
     [cli, gate, flag, ref, "--format", "json"],
@@ -492,8 +493,9 @@ export async function runVerify(options: Options): Promise<number> {
   if (options.result) options.result.phase = "base";
   const base =
     options.mode === "ci"
-      ? comparisonBase(cwd, options.base, { exact: options.exact })
+      ? comparisonBase(cwd, options.base, { exact: options.exact, ci: true })
       : verifyBase(cwd, options.base, config.base);
+  const atHead = options.mode === "ci" && base === resolveRef(cwd, "HEAD");
   if (options.result) {
     options.result.base = base;
     options.result.phase = "checks";
@@ -517,10 +519,17 @@ export async function runVerify(options: Options): Promise<number> {
         {
           ...extraEnv,
           ...throttle(),
+          OD_HARNESS_VERIFY_BASE_SHA: atHead ? base : "",
         },
         timeout,
       );
-    exitCode = await verifyChecks({ ...options, throttle }, config, base, start, runProcess);
+    exitCode = await verifyChecks(
+      { ...options, throttle, atHead },
+      config,
+      base,
+      start,
+      runProcess,
+    );
     return exitCode;
   } finally {
     slot?.release();

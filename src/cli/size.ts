@@ -74,7 +74,7 @@ function comparisonCommit({ cwd, base, exact, mergeBase: localBase }: SizeOption
       );
     return verifyBase(cwd, undefined, readVerifyConfig(cwd).base);
   }
-  return comparisonBase(cwd, ref, { exact, requireDistinct: base === undefined });
+  return comparisonBase(cwd, ref, { exact, implicit: base === undefined });
 }
 
 export function runSize(options: SizeOptions): SizeResult {
