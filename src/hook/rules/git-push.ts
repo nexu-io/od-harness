@@ -22,6 +22,8 @@ const PUSH_LONG_OPTIONS: readonly string[] = [
   "--force-with-lease",
   "--force-if-includes",
   "--delete",
+  "--dry-run",
+  "--no-dry-run",
   "--all",
   "--branches",
   "--mirror",
@@ -274,6 +276,7 @@ export function evaluateGitPush(
   verdicts: RuleVerdict[],
   cwd: string | null,
 ): void {
+  let dryRun = false;
   let hasForceFlag = false;
   let hasDeleteFlag = false;
   let hasAllOrMirrorOrTags = false;
@@ -287,7 +290,7 @@ export function evaluateGitPush(
     const a = subArgs[i];
     const v = a?.value;
     if (!a) continue;
-    if (!afterDashDash && v === "--") {
+    if (!afterDashDash && (v === "--" || v === "--end-of-options")) {
       afterDashDash = true;
       continue;
     }
@@ -315,6 +318,9 @@ export function evaluateGitPush(
         hasForceFlag = true;
       } else if (option === "--delete") {
         hasDeleteFlag = true;
+      } else if (option === "--dry-run" || option === "--no-dry-run") {
+        // Git takes no value here. Only a real flag can establish a preview.
+        dryRun = option === "--dry-run" && !v.includes("=");
       } else if (option === "--no-follow-tags") {
         skipFollowTags = true;
       } else if (option === "--prune") {
@@ -336,6 +342,7 @@ export function evaluateGitPush(
       // Everything after -o is its value, including any dynamic suffix.
       const option = short.indexOf("o");
       const flags = short.slice(1, option < 0 ? undefined : option);
+      if (flags.includes("n")) dryRun = true;
       if (flags.includes("f")) hasForceFlag = true;
       if (flags.includes("d")) hasDeleteFlag = true;
       if (v && option === v.length - 1) i++;
@@ -343,6 +350,10 @@ export function evaluateGitPush(
     }
     positionals.push(a);
   }
+
+  // An expansion could supply --no-dry-run or consume -n as an option value.
+  // Keep independent denials such as --no-verify even for a confirmed preview.
+  if (dryRun && subArgs.every((arg) => arg.isStatic)) return;
 
   if (hasAllOrMirrorOrTags) {
     verdicts.push(

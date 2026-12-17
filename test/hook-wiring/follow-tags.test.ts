@@ -108,3 +108,37 @@ it("H02 rejects an invalid boolean before attempting any remote reads", () => {
   expect(decision(result)).toBe("deny");
   expect(JSON.stringify(result.output)).toContain("Git config failed");
 });
+
+it.each(["-n origin other", "--dry-run origin other", "-vnu origin feature"])(
+  "R3-02 permits previews of followed tags with %s",
+  (args) => {
+    const preview = execFileSync("git", ["push", "--porcelain", ...args.split(" ")], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    expect(preview).toContain("refs/tags/v1:refs/tags/v1");
+    expect(
+      execFileSync("git", ["-C", remote, "for-each-ref", "--format=%(refname)"], {
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("refs/heads/feature");
+    for (const agent of ["cc", "codex", "agy"] as const) {
+      const result = invoke(agent, "pre-bash", bash(agent, "git push " + args));
+      expect(result.status).toBe(0);
+      expect.soft(decision(result), JSON.stringify(result.output)).toBe("allow");
+    }
+  },
+);
+
+it.each(["--porcelain origin other", "-n --no-dr origin other", "origin --end-of-options -n"])(
+  "R3-02 still blocks a tag write with %s",
+  (args) => {
+    git("update-ref", "refs/heads/-n", "HEAD");
+    const result = invoke("cc", "pre-bash", bash("cc", "git push " + args));
+    expect(decision(result)).toBe("deny");
+    expect(JSON.stringify(result.output)).toContain("refs/tags/v1");
+    // Confirm the write independently against the disposable bare remote.
+    git("push", ...args.split(" "));
+    git("-C", remote, "show-ref", "--verify", "refs/tags/v1");
+  },
+);
