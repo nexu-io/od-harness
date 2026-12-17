@@ -206,6 +206,7 @@ export function readHarnessHooks(cwd: string, isTracked?: () => boolean): Harnes
     gateFiles?: string[];
     denyFiles?: string[];
     independentReview?: boolean;
+    denyDeepPackageScripts?: boolean;
     attributionMarkers?: string[];
     sandbox?: SandboxAgent[];
     stopCommand?: [string, ...string[]];
@@ -237,13 +238,12 @@ export function readHarnessHooks(cwd: string, isTracked?: () => boolean): Harnes
     ] as const) {
       if (fields[key] !== undefined) result[key] = strings(fields[key], key);
     }
-    if (fields.independentReview !== undefined) {
-      if (typeof fields.independentReview !== "boolean") {
-        throw new HarnessConfigError(
-          `${HARNESS_CONFIG}: hooks.independentReview must be a boolean`,
-        );
+    for (const key of ["independentReview", "denyDeepPackageScripts"] as const) {
+      if (fields[key] === undefined) continue;
+      if (typeof fields[key] !== "boolean") {
+        throw new HarnessConfigError(`${HARNESS_CONFIG}: hooks.${key} must be a boolean`);
       }
-      result.independentReview = fields.independentReview;
+      result[key] = fields[key];
     }
     if (fields.attributionMarkers !== undefined)
       result.attributionMarkers = strings(fields.attributionMarkers, "attributionMarkers");

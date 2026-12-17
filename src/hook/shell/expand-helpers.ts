@@ -3,14 +3,26 @@
 import { wordHasUnquotedGlob } from "./globs.ts";
 import { parseShell } from "./parser.ts";
 import { SHELL_INTERPRETERS, extractShellCScript } from "./shell-c.ts";
+import { MAX_SHELL_DEPTH } from "./types.ts";
 import type {
   CommandListNode,
+  OpaqueSegment,
   ResolvedArg,
   ShellRedirect,
   ShellWord,
   SimpleCommandNode,
 } from "./types.ts";
 import { unwrapCommand } from "./wrappers.ts";
+
+export function depthOverflow(raw: string, deny: boolean): OpaqueSegment {
+  const reason = `shell nesting depth exceeded limit (${MAX_SHELL_DEPTH})`;
+  if (!deny) return { raw, reason };
+  return {
+    raw,
+    reason: `${reason} in a package script. Shorten the chain or run the nested script directly`,
+    deny: true,
+  };
+}
 
 export interface ShellState {
   cwd: string;
