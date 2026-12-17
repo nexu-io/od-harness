@@ -56,3 +56,65 @@ it("reads the repository again for a new decision", () => {
   expect(followedTags(pushReads(io), root, null, null)).toEqual([]);
   expect(calls.filter((call) => call.startsWith("config "))).toHaveLength(3);
 });
+
+const oid = "a".repeat(40);
+const tag = "refs/tags/v1";
+const annotated = `tag\t${tag}\n`;
+const advertised = `${oid}\t${tag}\n`;
+
+function tagReads(overrides: Record<string, string | null>) {
+  const io = new HookIO(30_000);
+  const output: Record<string, string | null> = {
+    "--is-inside-work-tree": "true\n",
+    "symbolic-ref": "refs/heads/feature\n",
+    config: "push.followtags\ntrue\0core.fsmonitor\nfalse\0",
+    "for-each-ref": annotated,
+    "--verify": oid + "\n",
+    "--merged": annotated,
+    remote: "origin.git\n",
+    "ls-remote": advertised,
+    ...overrides,
+  };
+  io.git = (_cwd, args) => {
+    const key = args.findLast((arg) => Object.hasOwn(output, arg));
+    if (!key) throw new Error("Unexpected Git call");
+    return output[key] ?? null;
+  };
+  return followedTags(pushReads(io), root, null, ["HEAD"]);
+}
+
+it.each([
+  ["--is-inside-work-tree", "garbage\n"],
+  ["symbolic-ref", "garbage\n"],
+  ["symbolic-ref", "refs/heads/main\nrefs/heads/topic\n"],
+  ["symbolic-ref", "refs/heads/bad..name\n"],
+  ["config", ""],
+  ["config", "garbage\n"],
+  ["config", "core.fsmonitor\nfalse\0push.followtags\ntru"],
+  ["config", "core.fsmonitor\nfalse\0garbage\0"],
+  ["for-each-ref", "garbage\n"],
+  ["for-each-ref", annotated + "commit\trefs/tags/v2"],
+  ["for-each-ref", "tag\trefs/tags/v.lock\n"],
+  ["--verify", ""],
+  ["--verify", "HEAD\n"],
+  ["--verify", oid + "\n\n"],
+  ["--verify", "0".repeat(40) + "\n"],
+  ["--merged", "garbage\n"],
+  ["--merged", annotated + "\n"],
+  ["--merged", "tag\trefs/tags/v1\textra\n"],
+  ["remote", "origin.git\n\n"],
+  ["ls-remote", `garbage\t${tag}\n`],
+  ["ls-remote", advertised + `${oid}\trefs/tags/v2`],
+  ["ls-remote", advertised + `${oid}\trefs/heads/v2\n`],
+  ["ls-remote", advertised + `${oid}\trefs/tags/v2/../bad\n`],
+])("H01 rejects malformed %s output %j", (key, value) => {
+  expect(() => tagReads({ [key]: value })).toThrow(/invalid Git/i);
+});
+
+it("H01 accepts detached HEAD, empty tag lists and SHA-256, and treats an empty remote as missing the tag", () => {
+  expect(tagReads({ "symbolic-ref": null, "for-each-ref": "" })).toEqual([]);
+  expect(tagReads({ "--merged": "" })).toEqual([]);
+  const sha256 = "b".repeat(64);
+  expect(tagReads({ "--verify": sha256 + "\n", "ls-remote": `${sha256}\t${tag}\n` })).toEqual([]);
+  expect(tagReads({ "ls-remote": "" })).toMatchObject([{ dstBranch: tag }]);
+});

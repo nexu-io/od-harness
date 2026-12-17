@@ -137,15 +137,66 @@ describe("wiring review regressions", () => {
   });
 
   it.each(["cc", "codex", "agy"] as const)(
-    "E05 treats matching pushes as unresolved for %s",
+    "H03 denies matching branches as a batch for %s even from a feature branch",
     (agent) => {
+      const remote = path.join(sandbox, "origin.git");
+      git("clone", "-q", "--bare", ".", remote);
+      git("remote", "add", "origin", remote);
+      git("commit", "--allow-empty", "-qm", "ahead on main");
       git("switch", "-qc", "feat/wiring");
       git("config", "push.default", "matching");
-      const result = invoke(agent, "pre-bash", bash(agent, "git push"));
-      expect(decision(result)).toBe(agent === "cc" ? "ask" : "allow");
-      expect(JSON.stringify(result.output)).toContain("could not be resolved statically");
+      for (const command of ["git push", "git push origin :", "git push origin +:"]) {
+        const result = invoke(agent, "pre-bash", bash(agent, command));
+        expect.soft(decision(result), command).toBe("deny");
+        expect.soft(JSON.stringify(result.output)).toContain("matching branches");
+      }
+      for (const spec of ["HEAD", ":feat/wiring"]) {
+        expect(decision(invoke(agent, "pre-bash", bash(agent, `git push origin ${spec}`)))).toBe(
+          "allow",
+        );
+      }
+      git("config", "remote.origin.push", "HEAD:refs/heads/feature");
+      expect(decision(invoke(agent, "pre-bash", bash(agent, "git push origin")))).toBe("allow");
+      git("config", "remote.origin.push", "+:");
+      const configured = invoke(agent, "pre-bash", bash(agent, "git push origin"));
+      expect(decision(configured)).toBe("deny");
+      expect(JSON.stringify(configured.output)).toContain("matching branches");
     },
   );
+
+  it.each([
+    ["--is-inside-work-tree", "git push --no-follow-tags"],
+    ["--is-inside-work-tree", "git push --no-follow-tags origin HEAD"],
+    ["--is-inside-work-tree", "git push origin HEAD:refs/heads/topic"],
+    ["HEAD^{commit}", "git push origin HEAD:refs/heads/topic"],
+  ])("H01 denies exit 128 reading %s for %s", (match, command) => {
+    git("config", "push.default", "current");
+    if (!command.includes("--no-follow-tags")) {
+      git("switch", "-qc", "feature");
+      git("config", "push.followTags", "true");
+      git("tag", "-am", "New release tag", "v1");
+    }
+    const { executable, args, options } = invocation("cc", "pre-bash");
+    write(
+      "fault.cjs",
+      `
+        const cp = require("node:child_process");
+        const run = cp.spawnSync;
+        cp.spawnSync = (bin, argv, opts) => bin === "git" && argv.includes(${JSON.stringify(match)})
+          ? { status: 128, stdout: "", stderr: "" }
+          : run(bin, argv, opts);
+        require("node:module").syncBuiltinESMExports();
+      `,
+    );
+    const result = spawnSync(executable, ["--require", "./fault.cjs", ...args], {
+      ...options,
+      input: JSON.stringify(bash("cc", command)),
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('"permissionDecision":"deny"');
+    expect(result.stdout).toContain("Git rev-parse failed (exit 128)");
+  });
 
   it("E06 checks only missing reachable annotated release tags for all refspec forms", () => {
     const remote = path.join(sandbox, "origin.git");

@@ -29,30 +29,86 @@ function once<T>(reads: PushReads, key: readonly string[], read: () => T): T {
   return value;
 }
 
-function insideWorkTree(reads: PushReads, cwd: string): boolean {
-  return once(
-    reads,
-    ["inside", cwd],
-    () => reads.io.git(cwd, ["rev-parse", "--is-inside-work-tree"], 128) !== null,
+function invalid(read: string): never {
+  throw new Error(`Invalid Git ${read} output while checking push targets`);
+}
+
+function lines(output: string | null, read: string): string[] {
+  if (output === "") return [];
+  if (!output?.endsWith("\n") || /[\r\0]/.test(output)) invalid(read);
+  const records = output.slice(0, -1).split("\n");
+  if (records.includes("")) invalid(read);
+  return records;
+}
+
+function single(output: string | null, read: string): string {
+  const records = lines(output, read);
+  if (records.length !== 1 || !records[0]) invalid(read);
+  return records[0];
+}
+
+// Apply git check-ref-format's full-ref rules without a Git process per advertised tag.
+function validRef(ref: string, prefix: string): boolean {
+  return (
+    ref.startsWith(prefix) &&
+    !ref.endsWith(".") &&
+    !ref.includes("..") &&
+    !ref.includes("@{") &&
+    !/[~^:?*[\\]/.test(ref) &&
+    !/[\p{Cc} \uFFFD]/u.test(ref) &&
+    ref.split("/").every((part) => part && !part.startsWith(".") && !part.endsWith(".lock"))
   );
+}
+
+function validOid(value: string): boolean {
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value) && !/^0+$/.test(value);
+}
+
+function tagRefs(output: string | null, remote = false): Set<string> {
+  const read = remote ? "ls-remote" : "for-each-ref";
+  const refs = new Set<string>();
+  for (const record of lines(output, read)) {
+    const [field, ref, extra] = record.split("\t");
+    if (!field || !ref || extra !== undefined || !validRef(ref, TAGS + "v")) invalid(read);
+    if (remote ? !validOid(field) : !["tag", "commit", "tree", "blob"].includes(field))
+      invalid(read);
+    if ((remote || field === "tag") && isProtectedTag(ref)) refs.add(ref);
+  }
+  return refs;
+}
+
+function checkRepository(reads: PushReads, cwd: string): void {
+  once(reads, ["inside", cwd], () => {
+    // Both answers indicate a repository. A bare repository can also push.
+    const output = reads.io.git(cwd, ["rev-parse", "--is-inside-work-tree"]);
+    if (output !== "true\n" && output !== "false\n") invalid("rev-parse");
+  });
 }
 
 function currentBranch(reads: PushReads, cwd: string): string | undefined {
   return once(reads, ["branch", cwd], () => {
-    const ref = reads.io.git(cwd, ["symbolic-ref", "--quiet", "HEAD"], 1)?.trimEnd();
-    return ref?.startsWith(HEADS) ? ref.slice(HEADS.length) : undefined;
+    const output = reads.io.git(cwd, ["symbolic-ref", "--quiet", "HEAD"], 1);
+    if (output === null) return undefined; // Detached HEAD.
+    const ref = single(output, "symbolic-ref");
+    if (!validRef(ref, HEADS)) invalid("symbolic-ref");
+    return ref.slice(HEADS.length);
   });
 }
 
 function gitConfig(reads: PushReads, cwd: string): ReadonlyMap<string, readonly string[]> {
   return once(reads, ["config", cwd], () => {
     const settings = new Map<string, string[]>();
-    const output = reads.io.git(cwd, ["config", "--includes", "--null", "--list"]) ?? "";
+    const output = reads.io.git(cwd, ["config", "--includes", "--null", "--list"]);
+    // HookIO always supplies -c core.fsmonitor=false, even with no on-disk settings.
+    if (!output?.endsWith("\0") || output.startsWith("\0") || output.includes("\0\0"))
+      invalid("config");
     for (const [key, value] of configEntries(output)) {
+      if (!/^[a-zA-Z0-9-]+\.(?:.*\.)?[a-zA-Z][a-zA-Z0-9-]*$/.test(key)) invalid("config");
       const values = settings.get(key) ?? [];
       values.push(value ?? "true");
       settings.set(key, values);
     }
+    if (!settings.has("core.fsmonitor")) invalid("config");
     return settings;
   });
 }
@@ -78,6 +134,7 @@ function configuredTargets(
     const colon = body.indexOf(":");
     const source = colon === -1 ? body : body.slice(0, colon);
     const dest = colon === -1 ? "" : body.slice(colon + 1);
+    if (body === ":") return target(":", force);
     if (body.includes("*") || (!source && !dest)) {
       throw new Error(
         "A configured Git push refspec can update multiple refs. Use an explicit branch refspec",
@@ -87,13 +144,17 @@ function configuredTargets(
     const fullSource =
       source === "HEAD" || source === "@"
         ? branch && `${HEADS}${branch}`
-        : (
-            reads.io.git(
-              cwd,
-              ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", source],
-              128,
-            ) ?? ""
-          ).trimEnd();
+        : single(
+            reads.io.git(cwd, [
+              "rev-parse",
+              "--symbolic-full-name",
+              "--verify",
+              "--end-of-options",
+              source,
+            ]),
+            "rev-parse",
+          );
+    if (fullSource && !validRef(fullSource, "refs/")) invalid("rev-parse");
     if (dest && fullSource?.startsWith(TAGS)) return target(`${TAGS}${dest}`, force);
     if (dest && fullSource?.startsWith(HEADS)) return target(dest, force);
     if (!dest && fullSource?.startsWith("refs/")) return target(fullSource, force);
@@ -134,7 +195,7 @@ export function pushTargets(
   explicitRemote: string | null,
   implicit: boolean,
 ): readonly PushTargetInfo[] {
-  if (!insideWorkTree(reads, cwd)) return [];
+  checkRepository(reads, cwd);
   if (!implicit) {
     const branch = currentBranch(reads, cwd);
     return branch ? [target(branch)] : [];
@@ -147,7 +208,8 @@ export function pushTargets(
   if (mirror)
     throw new Error("Git push configuration enables mirroring. Review the remote configuration");
   if (specs) return configuredTargets(reads, cwd, branch, specs);
-  if (!branch || mode === "matching" || mode === "nothing") return [];
+  if (mode === "matching") return [target(":")];
+  if (!branch || mode === "nothing") return [];
   if (
     (mode === "upstream" || mode === "tracking" || mode === "simple") &&
     remote === upstream &&
@@ -167,24 +229,24 @@ export function followedTags(
   explicitRemote: string | null,
   explicitSources: readonly (string | null)[] | null,
 ): readonly PushTargetInfo[] | null {
-  if (!insideWorkTree(reads, cwd)) return [];
+  checkRepository(reads, cwd);
   const { branch, remote, upstream, specs, merges, mode, followTags } = pushConfig(
     reads,
     cwd,
     explicitRemote,
   );
   if (!followTags) return [];
-  const tags =
-    reads.io.git(cwd, ["for-each-ref", "--format=%(objecttype)%09%(refname)", "refs/tags/v*"]) ??
-    "";
-  if (!tags.startsWith("tag\t") && !tags.includes("\ntag\t")) return [];
+  const tags = tagRefs(
+    reads.io.git(cwd, ["for-each-ref", "--format=%(objecttype)%09%(refname)", "refs/tags/v*"]),
+  );
+  if (!tags.size) return [];
 
   let sources = explicitSources;
   if (sources === null) {
     if (specs) {
       sources = specs.map((spec) => spec.replace(/^\+/, "").split(":")[0] ?? "");
     } else {
-      if (mode === "matching") return null;
+      if (mode === "matching") return []; // pushTargets denies the batch.
       if (!branch || mode === "nothing") return [];
       if (
         (mode === "upstream" || mode === "tracking") &&
@@ -200,28 +262,24 @@ export function followedTags(
   const reachable = new Set<string>();
   for (const source of new Set(sources)) {
     if (!source) continue;
-    const commit = reads.io
-      .git(cwd, ["rev-parse", "--verify", "--end-of-options", `${source}^{commit}`], 128)
-      ?.trim();
-    if (!commit) continue;
-    const merged =
-      reads.io.git(cwd, [
-        "for-each-ref",
-        "--merged",
-        commit,
-        "--format=%(objecttype)%09%(refname)",
-        "refs/tags/v*",
-      ]) ?? "";
-    for (const item of merged.trimEnd().split("\n")) {
-      const ref = item.slice(4);
-      if (item.startsWith("tag\t") && isProtectedTag(ref)) reachable.add(ref);
-    }
+    const commit = single(
+      reads.io.git(cwd, ["rev-parse", "--verify", "--end-of-options", `${source}^{commit}`]),
+      "rev-parse",
+    );
+    if (!validOid(commit)) invalid("rev-parse");
+    const merged = reads.io.git(cwd, [
+      "for-each-ref",
+      "--merged",
+      commit,
+      "--format=%(objecttype)%09%(refname)",
+      "refs/tags/v*",
+    ]);
+    for (const ref of tagRefs(merged)) reachable.add(ref);
   }
   if (reachable.size === 0) return sources.includes(null) ? null : [];
-  const urls = reads.io
-    .git(cwd, ["remote", "get-url", "--push", "--all", "--", remote], 2)
-    ?.trimEnd()
-    .split("\n") ?? [remote];
+  const output = reads.io.git(cwd, ["remote", "get-url", "--push", "--all", "--", remote], 2);
+  const urls = output === null ? [remote] : lines(output, "remote get-url");
+  if (!urls.length) invalid("remote get-url");
   const missing = new Set<string>();
   for (const url of urls) {
     const advertisement = reads.io.git(
@@ -250,12 +308,7 @@ export function followedTags(
       throw new Error(
         "Could not verify remote release tags. Check the remote or push the branch with --no-follow-tags",
       );
-    const advertised = new Set(
-      advertisement
-        .trimEnd()
-        .split("\n")
-        .map((line) => line.split("\t")[1]),
-    );
+    const advertised = tagRefs(advertisement, true);
     for (const tag of reachable) {
       if (!advertised.has(tag)) missing.add(tag);
     }

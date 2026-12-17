@@ -52,6 +52,8 @@ function parseRefspec(raw: string): ParsedRefspec {
     force = true;
     s = s.slice(1);
   }
+  // The standalone colon is Git's matching refspec, including the forced form +:.
+  if (s === ":") return { raw, force, isDelete: false, src: "", dst: s, isTag: false };
   const colonIdx = s.indexOf(":");
   if (colonIdx !== -1) {
     const src = s.slice(0, colonIdx);
@@ -71,6 +73,17 @@ function evaluatePushTarget(
 ): void {
   const dst = target.dstBranch;
   const isTag = Boolean(target.isTag) || tagNameOf(dst) !== null;
+
+  if (dst === ":") {
+    verdicts.push(
+      makeVerdict(
+        "git-push-all",
+        ctx,
+        "Pushing all matching branches can update protected branches and is denied.",
+      ),
+    );
+    return;
+  }
 
   if (isTag && isProtectedTag(dst, isTag)) {
     verdicts.push(
