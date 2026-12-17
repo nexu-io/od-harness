@@ -32,6 +32,8 @@ export interface PushTargetInfo {
 
 export interface HookConfig {
   readonly mode?: "enforce" | "advisory";
+  /** Deny when the nesting limit cuts off analysis inside a resolved package script. */
+  readonly denyDeepPackageScripts?: boolean;
   readonly kubeWriteContexts?: readonly string[];
   /**
    * Additional integration branches where any push is denied.

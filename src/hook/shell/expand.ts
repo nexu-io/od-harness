@@ -3,6 +3,7 @@ import {
   bindPositional,
   cloneState,
   createRootState,
+  depthOverflow,
   extractStaticEchoOrPrintf,
   firstStdinShell,
   isStdinPath,
@@ -75,6 +76,7 @@ export function analyzeShellCommand(
   command: string,
   initialCwd: string,
   repoRoot?: string,
+  denyDeepPackageScripts = false,
 ): ShellAnalysis {
   const commands: AnalyzedCommand[] = [];
   const envAssignments: AnalyzedEnvAssignment[] = [];
@@ -83,12 +85,14 @@ export function analyzeShellCommand(
   const opaqueSegments: OpaqueSegment[] = [];
   const activePackageScripts = new Set<string>();
 
+  function recordDepthOverflow(raw: string): void {
+    const deny = denyDeepPackageScripts && activePackageScripts.size > 0;
+    opaqueSegments.push(depthOverflow(raw, deny));
+  }
+
   function parseAndWalkScript(script: string, state: ShellState, rawContext: string): void {
     if (state.depth > MAX_SHELL_DEPTH) {
-      opaqueSegments.push({
-        raw: script.length > 0 ? script : rawContext,
-        reason: `shell nesting depth exceeded limit (${MAX_SHELL_DEPTH})`,
-      });
+      recordDepthOverflow(script || rawContext);
       return;
     }
     const parsed = parseShell(script);
@@ -720,10 +724,7 @@ export function analyzeShellCommand(
         const sub = cloneState(state);
         sub.depth = state.depth + 1;
         if (sub.depth > MAX_SHELL_DEPTH) {
-          opaqueSegments.push({
-            raw: "(...)",
-            reason: `shell nesting depth exceeded limit (${MAX_SHELL_DEPTH})`,
-          });
+          recordDepthOverflow("(...)");
         } else {
           walkCommandList(node.body, sub);
         }

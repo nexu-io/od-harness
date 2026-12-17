@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readHarnessHooks } from "../../src/cli/config.ts";
+import { worktreePolicy } from "../../src/hook/runtime/repository.ts";
 import { evaluateShellCommand } from "../../src/hook/index.ts";
 import * as io from "../../src/hook/runtime/io.ts";
 
@@ -480,5 +482,90 @@ describe("package script policy", () => {
       verdict: { decision: "allow" },
       opaque: true,
     });
+  });
+});
+
+function chain(length: number, last: string): Record<string, string> {
+  return Object.fromEntries(
+    Array.from({ length }, (_, i) => [
+      `step${i}`,
+      i === length - 1 ? last : `npm run step${i + 1}`,
+    ]),
+  );
+}
+
+describe("resolved package script depth", () => {
+  const strict = { denyDeepPackageScripts: true };
+  const run = (command: string, config = strict) =>
+    evaluateShellCommand(command, { agent: "cc", repoRoot: root, cwd: root, config }).verdict;
+  it.each(["cc", "codex", "agy"] as const)(
+    "denies a truncated script only on opt-in for %s",
+    (agent) => {
+      manifest(".", chain(12, "git push origin main"));
+      const ctx = { agent, repoRoot: root, cwd: root };
+      const command = "npm run step0";
+      const original = evaluateShellCommand(command, ctx);
+      expect(original.verdict.decision).toBe("allow");
+      expect(
+        evaluateShellCommand(command, { ...ctx, config: { denyDeepPackageScripts: false } }),
+      ).toEqual(original);
+      write(".harness/config.json", JSON.stringify({ hooks: strict }));
+      expect(
+        evaluateShellCommand(command, { ...ctx, config: readHarnessHooks(root) }).verdict,
+      ).toMatchObject({
+        ruleId: "opaque-deny",
+        decision: "deny",
+        reason: expect.stringContaining("package script"),
+      });
+    },
+  );
+
+  it("inspects eight levels and denies the ninth even for harmless bodies", () => {
+    manifest(".", chain(8, "echo ok"));
+    expect(run("npm run step0").decision).toBe("allow");
+    manifest(".", chain(8, "git push origin main"));
+    expect(run("npm run step0").ruleId).toBe("git-push-integration");
+    manifest(".", chain(9, "echo ok"));
+    expect(run("npm run step0").decision).toBe("deny");
+  });
+
+  it.each(["pre", "post"])("counts %s scripts in a workspace", (phase) => {
+    write("package.json", JSON.stringify({ workspaces: ["packages/*"] }));
+    manifest(
+      "packages/ui",
+      { ...chain(8, "echo ok"), build: "echo build", [`${phase}build`]: "npm run step0" },
+      "@fixture/ui",
+    );
+    expect(run("npm -w @fixture/ui run build").ruleId).toBe("opaque-deny");
+  });
+
+  it.each(["sh -c 'echo ok'", "(echo ok)"])("counts nested shells in scripts (%s)", (last) => {
+    manifest(".", chain(8, last));
+    expect(run("npm run step0").decision).toBe("deny");
+  });
+
+  it("leaves unrelated shell depth, recursion and unresolved scripts on the keyword path", () => {
+    manifest(".", { test: "echo ok", loop: "npm run loop" });
+    write("bad/package.json", "{");
+    for (const command of [
+      `npm test && ${"( ".repeat(9)}echo ok${" )".repeat(9)}`,
+      "npm run loop",
+      "npm run missing",
+      "cd bad && npm run build",
+    ]) {
+      expect(run(command)).toEqual(evaluate(command).verdict);
+      expect(run(command).decision).toBe("allow");
+    }
+  });
+
+  it("preserves either checkout's stricter policy", () => {
+    const off = { denyDeepPackageScripts: false };
+    expect(worktreePolicy(strict, off).denyDeepPackageScripts).toBe(true);
+    expect(worktreePolicy(off, strict).denyDeepPackageScripts).toBe(true);
+  });
+
+  it("rejects a non-boolean setting", () => {
+    write(".harness/config.json", '{"hooks":{"denyDeepPackageScripts":"false"}}');
+    expect(() => readHarnessHooks(root)).toThrow("hooks.denyDeepPackageScripts");
   });
 });

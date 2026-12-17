@@ -83,7 +83,12 @@ export interface ShellEvaluationResult {
 }
 
 export function evaluateShellCommand(command: string, ctx: HookEvalContext): ShellEvaluationResult {
-  const analysis = analyzeShellCommand(command, ctx.cwd, ctx.repoRoot);
+  const analysis = analyzeShellCommand(
+    command,
+    ctx.cwd,
+    ctx.repoRoot,
+    ctx.config?.denyDeepPackageScripts,
+  );
   const verdicts: RuleVerdict[] = [];
 
   evaluateEnvAssignments(analysis.envAssignments, ctx, verdicts);
