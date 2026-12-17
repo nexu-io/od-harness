@@ -357,6 +357,9 @@ message files, local PR templates, explicit trailers, and commit text reused by 
 amendment or an amend/reword fixup. It reads local Git objects without fetching. Supply literal text, a
 quoted here-document on standard input (`-F -`), or a readable local file up to
 1 MiB prepared in a separate call. Unresolved message inputs are denied.
+For reused commits, Git must return a valid tree, parent references if present,
+author and committer headers, and a blank line before the message. The message
+itself can be empty.
 
 Human credits and ordinary references to tools are allowed. To add team-specific
 credit lines, set `hooks.attributionMarkers` to an array of case-insensitive literal
@@ -403,7 +406,8 @@ exceptions in both configurations. Other file protections still apply.
 
 Stage files in a separate call after writing them. Use explicit paths, directories
 or `-A`. Git supplies untracked and already staged new paths, respecting ignores
-unless forced. Unresolved arguments, unreadable inputs and scans over 16 MiB fail
+unless forced. Each Git path list can be empty. Every returned filename must
+end in a NUL byte. Unresolved arguments, unreadable inputs and scans over 16 MiB fail
 closed. This check does not inspect arbitrary shell output, changes to previously
 committed files during staging or text assembled across multiple edits.
 
