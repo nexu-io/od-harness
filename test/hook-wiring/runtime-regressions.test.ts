@@ -267,8 +267,19 @@ describe("wiring review regressions", () => {
     expect(invoke("cc", "session-start", session).output["systemMessage"]).toContain(
       "version differs",
     );
-    write("pnpm-workspace.yaml", "catalogs: [");
+    write("pnpm-workspace.yaml", "catalogs: { preview: {} }");
     expect(invoke("cc", "session-start", session).output).toEqual({});
+    for (const yaml of ["catalogs: [", `catalogs: { preview: { '${pkgName}': 42 } }`]) {
+      write("pnpm-workspace.yaml", yaml);
+      expect(invoke("cc", "session-start", session).output["systemMessage"]).toContain(
+        "could not verify",
+      );
+    }
+    rmSync(path.join(root, "pnpm-workspace.yaml"));
+    mkdirSync(path.join(root, "pnpm-workspace.yaml"));
+    expect(invoke("cc", "session-start", session).output["systemMessage"]).toContain(
+      "could not verify",
+    );
   });
 
   it("reports a missing Oxlint install with one actionable line", () => {

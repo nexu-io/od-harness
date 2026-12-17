@@ -6,6 +6,16 @@ CI (`harness-gates`) remains the sole merge gate. Agent-side hooks provide immed
 
 > **Prerequisite for Claude Code:** Always start Claude Code from the **repository root**. Claude Code reads committed `.claude/settings.json` only from the session's primary startup directory; when started inside a subdirectory, committed hooks and `permissions.deny` do not load at all (verified on Claude Code 2.1.332 in live probe G2). `od-harness` does not generate `.claude/settings.local.json` (`--local` is not implemented).
 
+**Antigravity workspace.** In agy 1.5.31 and later, conversations without an attached
+workspace run shell commands and hooks in an isolated `scratch/` directory. Project hooks
+may never load there. If a launcher runs there and cannot resolve the package, the same
+exception that allows installation in a fresh clone applies. The tool call is allowed
+with `od-harness is not installed. Hooks are inactive.` Treat the session as unprotected.
+Attach the intended workspace, install locked dependencies at the project root with
+`npm ci` or `pnpm install --frozen-lockfile`, then run `od-harness doctor` there.
+Avoid installing a temporary copy in `scratch/`. Doctor checks the current project
+and cannot confirm that a particular conversation ran its hooks.
+
 ## Runtime and configuration
 
 Import `hookCommand(agent, event)` from `@opendesignai/harness/hook` to build a command
@@ -46,6 +56,10 @@ The runtime reads `.harness/config.json` at the resolved repository root.
   }
 }
 ```
+
+At SessionStart, a pnpm catalog declaration triggers a version check. An unreadable
+workspace file, invalid YAML or a non-string version produces a warning. Missing
+workspace files and absent catalog entries still skip the comparison quietly.
 
 ### Advisory mode
 
@@ -119,6 +133,13 @@ Stop quotes each batch argument and rejects batch paths or arguments containing 
 quotes, `%`, `!`, or control characters. If you need those arguments, invoke a native
 executable such as `node` with the script path.
 Use exit 0 for success, exit 1 for findings, and exit 2 for an environment error.
+
+If Stop lacks a session ID, it warns that it could not verify the change and skips the
+check. Antigravity can request another turn only when `fullyIdle` is true and
+`terminationReason` is `NO_TOOL_CALL`. Busy events and known alternative endings such as
+user cancellation skip the check quietly. Missing or malformed fields and unknown idle
+endings produce a stderr warning once per identified session without using a Stop block.
+
 Stop runs the command after a session changes tracked or untracked files,
 including changes the session committed. It compares with the merge base of
 `OD_HARNESS_BASE`, `verify.base`, or `origin/main`, in that order. Hook continuation
@@ -607,6 +628,7 @@ Possible fixes, not implemented: treat snapshot paths (`__snapshots__/`, `.snap`
 All handlers are registered through `defineHook()` in `src/hook/define.ts`:
 
 - **PreToolUse (`pre-bash`, `pre-edit`) fails closed:** any error — synchronous throw, async rejection, empty/invalid/non-object/oversize (> 1 MiB) stdin, unreadable config, missing dependency (e.g. `git` not in PATH), or internal deadline expiration (`4s` for cc, `8s` for codex/agy) — emits an explicit `deny` response (`permissionDecision: "deny"` for cc/codex; `{"decision":"deny","reason":"…"}` for agy). Unknown agent/event routes also fail closed.
+- **Output failures.** If the runtime cannot write a nonempty PreToolUse response to stdout, it sets exit code 2 and attempts a short stderr diagnostic without the payload. A failed stderr write preserves exit 2. On Antigravity the supervisor converts the worker failure to a deny, subject to its own output pipe working. An ordinary empty allow on Claude Code or Codex still exits 0. Non-pre-tool output failures do not block.
 - **Non-PreToolUse (`stop`, `post-tool`, `session-start`, `pre-invocation`) fails open with notice:** hook infrastructure errors emit an allow response plus a visible warning (`systemMessage` on cc/codex, `injectSteps` or stderr warning on agy). A configured Stop check that cannot verify changes shares the two-block limit with findings, then allows completion and records the `NOT VERIFIED:` status.
 - **Single emission & EPIPE safety:** fallback failure outputs are pre-built at registration time; `emit()` runs at most once even if both deadline and rejection occur, and catches stdout `EPIPE` errors cleanly.
 - **Routing by tool:** `pre-bash` and `pre-edit` both evaluate a call by its tool, not by the event it arrived on: a shell tool (`Bash`, `run_command`) is checked as a command and an edit tool (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`, `write_file`, `edit_file`) by its targets, so an agent configuration that routes `Write` to `pre-bash` still denies a D-class target. A missing command or target on a known tool fails closed on either event; other tools are allowed (explicitly on Antigravity).
