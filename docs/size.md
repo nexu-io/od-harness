@@ -22,7 +22,9 @@ od-harness size --base "$HARNESS_BASE_REF"  # integration ref in CI
 
 A new or previously in-budget file must fit its ordinary budget. A file already over budget may stay the same size or shrink. For example, if the base has a 910-line source file, 910 passes and 911 fails. Once the branch incorporates a reduction to 850 from the target, the ceiling is 850. Move code into smaller modules to fix a failure.
 
-Size compares from the merge base of `HEAD` and `--base` or the workflow’s `HARNESS_BASE_REF`. It reports the comparison SHA as `base` in JSON. [Choosing a base in CI](verify.md#choosing-a-base-in-ci) Otherwise a local run uses the merge base with `OD_HARNESS_BASE`, `verify.base` in `.harness/config.json`, or `origin/main`, in that order. An explicit flag takes precedence. CI needs a comparison commit. A missing ref, insufficient shared history, or the workflow's literal `HEAD` placeholder for a missing event base exits 2. Fetch the integration branch and enough history (in Actions use `fetch-depth: 0`). For a manual or first-push run, select and fetch the intended comparison commit and pass its SHA.
+Size uses the previous tip on GitHub Actions branch pushes and the merge base with `--base` or `HARNESS_BASE_REF` on PRs. It reports the comparison SHA as `base` in JSON. For a manual run, `od-harness size --base-sha "$sha"` selects that exact commit. An explicit flag takes precedence. Without a supplied base, local runs use the merge base with `OD_HARNESS_BASE`, `verify.base` in `.harness/config.json`, or `origin/main`, in that order.
+
+CI requires a distinct comparison commit. A missing ref, insufficient history for a merge base, the workflow’s `HEAD` placeholder or a comparison with the current commit exits 2. [Choosing a base in CI](verify.md#choosing-a-base-in-ci)
 
 ## Moves and splits
 

@@ -1,8 +1,8 @@
 // od-harness ratchet --base <ref> compares oxlint-suppressions.json with the base version. A
 // baseline that the base does not have may only appear in the adoption change, which adds the
 // harness to package.json. Entries may follow a moved file (`od-harness baseline move`) only when
-// git sees the rename at 30% similarity or more (`git diff -M30% -l0 <base>`). Both flags use
-// `git merge-base HEAD <ref>` and require a usable base.
+// git sees the rename at 30% similarity or more (`git diff -M30% -l0 <base>`). A branch push compares
+// with the previous tip, even after a force push.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import semver from "semver";
@@ -15,7 +15,7 @@ import {
   MOVE_SIMILARITY,
   UsageError,
   listFilesAt,
-  mergeBase,
+  gateMergeBase,
   movesSince,
   comparisonBase,
   showFile,
@@ -38,6 +38,7 @@ export interface RatchetOptions {
   cwd: string;
   /** The integration ref (`--base`). */
   base?: string;
+  exact?: boolean;
   /** Use the local branch point (`--merge-base`, local runs). */
   mergeBase?: string;
   suppressions?: string;
@@ -49,11 +50,11 @@ function baseCommit(options: RatchetOptions): { commit: string; ref: string; lab
   const { cwd, base, mergeBase: other } = options;
   if (base && other) throw new UsageError("use --base or --merge-base, not both");
   if (base) {
-    const commit = comparisonBase(cwd, base);
+    const commit = comparisonBase(cwd, base, { exact: options.exact });
     return { commit, ref: commit, label: commit };
   }
   if (other) {
-    const commit = mergeBase(cwd, other);
+    const commit = gateMergeBase(cwd, other);
     const ref = commit.slice(0, 12);
     return {
       commit,

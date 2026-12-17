@@ -91,6 +91,7 @@ describe("openapi-compat config and target selection", () => {
       JSON.stringify({ verify: { lint: false, size: false, ratchet: false, openapiCompat: true } }),
     );
     const base = repo.commit("base");
+    repo.commit("CI head");
 
     const direct = runCli(["--base", base], repo.dir);
     expect(direct.code).toBe(2);
@@ -556,6 +557,7 @@ describe("YAML specs, forward notices, renames and verify integration", () => {
     );
     repo.write("specs/orders.json", JSON.stringify(simpleSpec({ type: "string" })));
     const base = repo.commit("base");
+    repo.commit("CI head");
 
     const broken = simpleSpec({ type: "string" });
     delete (broken.paths as Record<string, unknown>)["/v1/items"];

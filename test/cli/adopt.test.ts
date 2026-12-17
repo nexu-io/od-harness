@@ -96,7 +96,8 @@ it("defaults to base and runs verify without agent configuration or CODEOWNERS",
   ]);
   expect(JSON.parse(read(baseline))).toEqual({});
   repo.commit();
-  const args = ["--ci", "--base", "HEAD", "--format", "json"];
+  repo.commit("CI head");
+  const args = ["--ci", "--base", "HEAD^", "--format", "json"];
   expect(verify(args, 0).ok).toBe(true);
   repo.write("app.ts", "export const x = process.env.X;\n");
   expect(verify(args, 1).diagnostics).toMatchObject([

@@ -53,12 +53,16 @@ ${script}`,
 }
 
 function runVerify(cwd: string, ...args: string[]) {
-  return spawnSync(process.execPath, [cli, "verify", "--base", "HEAD", "--json", ...args], {
-    cwd,
-    env: childEnv({}),
-    encoding: "utf8",
-    timeout: 10_000,
-  });
+  return spawnSync(
+    process.execPath,
+    [cli, "verify", "--base", args.includes("--ci") ? "HEAD^" : "HEAD", "--json", ...args],
+    {
+      cwd,
+      env: childEnv({}),
+      encoding: "utf8",
+      timeout: 10_000,
+    },
+  );
 }
 
 it("uses a minimum of two slots and one per four CPUs above it", () => {
@@ -219,6 +223,7 @@ it.each([
   try {
     repo.write(".harness/config.json", '{"verify":{"lint":false,"size":false,"ratchet":false}}');
     repo.commit();
+    repo.commit("CI head");
     writeFileSync(slots, "Slot directory must not be opened");
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
     const result = runVerify(repo.dir, ...args);
@@ -295,6 +300,7 @@ it("passes the current thread budget to real verify children and releases after 
       }),
     );
     repo.commit();
+    repo.commit("CI head");
     vi.stubEnv("GOMAXPROCS", "99");
     const overlap = runVerify(repo.dir, "--ci");
     expect(overlap.status, overlap.stderr).toBe(1);

@@ -423,6 +423,7 @@ it("runs configured full test and extra commands in CI regardless of changed pat
   });
   repo.write("tests/Smoke.test.mjs", 'import { test } from "node:test"; test("smoke", () => {});');
   const base = repo.commit();
+  repo.commit("CI head");
   const local = verify(["--base", base, "--json"], 0);
   expect(local.checks).toMatchObject([{ id: "lint-scope", status: "passed" }]);
   const ci = verify(["--ci", "--base", base, "--json"], 0);

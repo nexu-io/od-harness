@@ -39,11 +39,11 @@ Commands:
   config-check               Check for root options lost in node-runtime overrides.
   lint-scope                 Reject alternate lint configs, .eslintignore and ignored tracked files.
   size [--base <ref>]        File size budget: 800 lines for source, 1,500 for tests and CSS.
-                             Over-budget files may only shrink relative to the merge base.
+                             Over-budget files may only shrink relative to the comparison commit.
                              --merge-base <ref>     compare from the branch point (local default)
                              --update, --init       deprecated aliases for a read-only check
   ratchet --base <ref>       Fail if oxlint-suppressions.json grew
-                             since the merge base, lists files absent there (unless they
+                             since the comparison commit, lists files absent there (unless they
                              moved there), still lists deleted files, or appears outside the
                              adoption change.
                              --merge-base <ref>     instead of --base, for local runs: compare
@@ -66,7 +66,7 @@ Commands:
   compare --base <ref> --base-report <file> --head-report <file>
                              Block net lint growth per file and rule (Oxlint JSON).
                              --side-by-side <verify.json>  shadow both policies without gating
-  verify [--quick | --ci]    Run checks from the merge base. CI requires --base <ref>.
+  verify [--quick | --ci]    Run checks. CI requires --base <ref> or --base-sha <sha>.
     --strict-checks          Validate CI check selection, command exits and tool reports.
     --advisory               Emit strict CI results and allow verified findings.
     --result-file <path>     Write strict CI results to a new JSON file.
@@ -93,6 +93,8 @@ Commands:
   hooks report [--days N]    Summarize local hook decisions (--format text|json).
 
 Options:
+  --base-sha <sha>            For size, ratchet and verify --ci, compare with this exact commit
+                             on manual runs. Branch pushes require the event before SHA.
   --format text|json|github   Diagnostic output for lint-scope, size, ratchet, clones, unused, comments,
                              openapi-compat, agents docs, agents size and verify (default: text).
   --json                     Print the legacy findings array for agents docs or agents size.
@@ -104,12 +106,21 @@ Run from the repository root.`;
 }
 
 const VERIFY_USAGE =
-  "Usage: od-harness verify [--quick | --ci [--strict-checks] [--require-checks <ids>] [--advisory] [--result-file <path>]] [--evidence] [--base <ref>] [--skip lint-scope] [--no-slot] [--json | --format text|json|github]";
+  "Usage: od-harness verify [--quick | --ci [--strict-checks] [--require-checks <ids>] [--advisory] [--result-file <path>]] [--evidence] [--base <ref> | --base-sha <sha>] [--skip lint-scope] [--no-slot] [--json | --format text|json|github]";
 
 /** An option's value, which must not be empty. */
 function nonEmpty(option: string, value: string): string {
   if (value.trim() === "") throw new UsageError(`${option} needs a value`);
   return value;
+}
+
+function comparisonOptions(values: { base?: string; "base-sha"?: string; "merge-base"?: string }) {
+  const sha = values["base-sha"];
+  if (sha === undefined)
+    return values.base === undefined ? {} : { base: nonEmpty("--base", values.base) };
+  if (values.base !== undefined || values["merge-base"] !== undefined)
+    throw new UsageError("--base-sha cannot be combined with --base or --merge-base");
+  return { base: nonEmpty("--base-sha", sha), exact: true };
 }
 
 /** The commands that read the repository: they run inside a git work tree only. */
@@ -268,6 +279,7 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
       args: rest,
       options: {
         base: { type: "string" },
+        "base-sha": { type: "string" },
         "merge-base": { type: "string" },
         update: { type: "boolean" },
         init: { type: "boolean" },
@@ -279,7 +291,7 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
     const format = outputFormat(values.format);
     const result = runSize({
       cwd,
-      base: values.base === undefined ? undefined : nonEmpty("--base", values.base),
+      ...comparisonOptions(values),
       mergeBase:
         values["merge-base"] === undefined
           ? undefined
@@ -296,6 +308,7 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
       args: rest,
       options: {
         base: { type: "string" },
+        "base-sha": { type: "string" },
         "merge-base": { type: "string" },
         suppressions: { type: "string" },
         "lint-config": { type: "string" },
@@ -303,8 +316,7 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
       },
       strict: true,
     });
-    const options: Parameters<typeof runRatchet>[0] = { cwd };
-    if (values.base !== undefined) options.base = nonEmpty("--base", values.base);
+    const options: Parameters<typeof runRatchet>[0] = { cwd, ...comparisonOptions(values) };
     if (values["merge-base"] !== undefined) {
       options.mergeBase = nonEmpty("--merge-base", values["merge-base"]);
     }

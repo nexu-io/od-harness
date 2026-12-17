@@ -25,6 +25,8 @@ import {
   ruleOf,
 } from "./lib/oxlint-diagnostics.ts";
 
+// Fixture commits belong to a separate repository from the job running this script.
+delete process.env.GITHUB_EVENT_NAME;
 const root = path.resolve(import.meta.dirname, "..");
 const keep = process.argv.includes("--keep");
 const pnpm = process.env.npm_execpath?.includes("pnpm") ? process.env.npm_execpath : "pnpm";
@@ -67,7 +69,7 @@ const GATE_SCRIPT =
 function runGates(
   cwd: string,
   manager: "npm" | "pnpm",
-  base = must("git", ["rev-parse", "HEAD"], cwd).trim(),
+  base = must("git", ["rev-parse", "HEAD^"], cwd).trim(),
   advisory = false,
 ): { status: number; ran: string[]; output: string } {
   const summary = path.join(cwd, "..", `gates-summary-${manager}.md`);
@@ -557,10 +559,11 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
   // Check unused against a base that predates the typed config script.
   must("git", ["add", "-A", "--", ".", `:(exclude)${LINT_CONFIG}`], app);
   must("git", ["commit", "-q", "-m", "adopt"], app);
+  must("git", ["commit", "-q", "--allow-empty", "-m", "CI head"], app);
   must("git", ["add", "--", LINT_CONFIG], app);
-  const size = run(cli, ["size", "--base", "HEAD"], app);
+  const size = run(cli, ["size", "--base", "HEAD^"], app);
   check("od-harness size passes on a small project", size.status === 0, size.stdout.trim());
-  const ratchet = run(cli, ["ratchet", "--base", "HEAD"], app);
+  const ratchet = run(cli, ["ratchet", "--base", "HEAD^"], app);
   check(
     "od-harness ratchet passes against the adoption baseline",
     ratchet.status === 0,
@@ -583,7 +586,7 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
       missing.stderr.trim(),
     );
   }
-  const advice = runGates(app, manager, "HEAD", true);
+  const advice = runGates(app, manager, "HEAD^", true);
   check(
     "advisory gates mark both missing tools unverified",
     advice.status === 2 &&
@@ -636,6 +639,7 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
     path.join(app, "studio/src/motion/Shell.tsx"),
     `${SOURCE}export const more = sessionStorage.length;\n`,
   );
+  must("git", ["commit", "-q", "--allow-empty", "-m", "CI head"], app);
   const annotated = runGates(app, manager);
   check(
     "gates.yml fails and annotates a new Oxlint violation beyond the baseline",
@@ -703,6 +707,7 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
   );
 
   // A baseline that grows fails the ratchet.
+  must("git", ["commit", "-q", "--allow-empty", "-m", "CI head"], app);
   const suppressionsFile = path.join(app, "oxlint-suppressions.json");
   const baseline = JSON.parse(readFileSync(suppressionsFile, "utf8")) as Record<
     string,
@@ -711,7 +716,7 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
   const entry = baseline["studio/src/shell/Shell.tsx"]?.["od/no-raw-storage"];
   if (entry) entry.count++;
   writeFileSync(suppressionsFile, JSON.stringify(baseline, null, 2));
-  const grown = run(cli, ["ratchet", "--base", "HEAD"], app);
+  const grown = run(cli, ["ratchet", "--base", "HEAD^"], app);
   check(
     "od-harness ratchet fails when the baseline grows",
     entry !== undefined && grown.status === 1 && grown.stderr.includes("od/no-raw-storage grew"),
@@ -733,12 +738,12 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
   };
   writeFileSync(suppressionsFile, JSON.stringify(withNewRule, null, 2));
   writeFileSync(configFile, JSON.stringify({ ...lintConfig, ignorePatterns: ["tmp/**"] }));
-  const unrelated = run(cli, ["ratchet", "--base", "HEAD"], app);
+  const unrelated = run(cli, ["ratchet", "--base", "HEAD^"], app);
   writeFileSync(
     configFile,
     JSON.stringify({ ...lintConfig, rules: { ...lintConfig.rules, "no-console": "error" } }),
   );
-  const turnedOn = run(cli, ["ratchet", "--base", "HEAD"], app);
+  const turnedOn = run(cli, ["ratchet", "--base", "HEAD^"], app);
   const effective = "compared the effective configurations (oxlint --print-config)";
   check(
     "a new rule ID enters the baseline only with the .oxlintrc.json change that turns it on",

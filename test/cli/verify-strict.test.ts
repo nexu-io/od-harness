@@ -1,12 +1,16 @@
 import { symlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { repo } from "./repo-fixture.ts";
 import { config, expectVerifyError, run, verify } from "./verify-fixture.ts";
 
+beforeEach(() => {
+  repo.commit("CI base");
+});
+
 const off = { lint: false, size: false, ratchet: false };
-const ci = ["--ci", "--base", "HEAD", "--json"];
+const ci = ["--ci", "--base", "HEAD^", "--json"];
 const strict = [...ci, "--strict-checks"];
 const project = { id: "app", runner: "node-test" };
 
@@ -130,7 +134,7 @@ it("accepts valid Oxlint reports and emits annotations from the first scan", () 
   repo.commit();
   verify(strict, 0);
   repo.write("src.ts", "debugger;");
-  const result = run(["verify", "--ci", "--base", "HEAD", "--strict-checks", "--format=github"]);
+  const result = run(["verify", "--ci", "--base", "HEAD^", "--strict-checks", "--format=github"]);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("::error file=src.ts");
 });

@@ -219,8 +219,9 @@ describe("post-tool feedback and Stop gate", () => {
   });
 
   it("leaves receipts untouched in CI mode and executes a configured CI Stop", () => {
-    verifyForStop(["--ci", "--base", "HEAD"]);
-    expect(standaloneVerify("--ci", "--base", "HEAD", "--no-slot").status).toBe(0);
+    git("commit", "--allow-empty", "-qm", "CI head");
+    verifyForStop(["--ci", "--base", "HEAD^"]);
+    expect(standaloneVerify("--ci", "--base", "HEAD^", "--no-slot").status).toBe(0);
     expect(existsSync(receiptPath())).toBe(false);
     expect(standaloneVerify("--quick").status).toBe(0);
     const original = readFileSync(receiptPath(), "utf8");
