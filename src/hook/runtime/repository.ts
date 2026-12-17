@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { hookEnv } from "../../cli/child-env.ts";
-import { readHarnessHooks, type HarnessHooks } from "../../cli/config.ts";
+import { HARNESS_CONFIG, readHarnessHooks, type HarnessHooks } from "../../cli/config.ts";
 import { DEFAULT_CONFIG_INTEGRATION_BRANCHES } from "../rules/data.ts";
 import type { HookConfig, NormalizedHookInput } from "../types.ts";
 import { canonicalPath, type HookIO } from "./io.ts";
@@ -45,7 +45,39 @@ interface Repositories {
 
 function top(io: HookIO, cwd: string): string | null {
   const root = io.git(cwd, ["rev-parse", "--show-toplevel"], 128);
-  return root === null ? null : realpathSync.native(root.trimEnd());
+  if (root === null) return null;
+  const directory = root.replace(/\r?\n$/, "");
+  if (!path.isAbsolute(directory)) throw new Error("Git returned an invalid repository root");
+  return realpathSync.native(directory);
+}
+
+// Exit 128 also means an ordinary directory outside any checkout. Only fall back
+// to the launch project after ruling out a registered worktree, even if its .git
+// pointer is damaged or missing.
+function checkOutsideWorktrees(io: HookIO, project: string, cwd: string): void {
+  const list = io.git(project, ["worktree", "list", "--porcelain", "-z"]);
+  if (!list?.startsWith("worktree ") || !list.endsWith("\0\0")) {
+    throw new Error("Git worktrees could not be resolved");
+  }
+  for (const entry of list.slice(0, -2).split("\0\0")) {
+    const directory = entry.split("\0", 1)[0]?.slice("worktree ".length);
+    if (!entry.startsWith("worktree ") || !directory || !path.isAbsolute(directory)) {
+      throw new Error("Git returned an invalid worktree path");
+    }
+    if (path.relative(directory, cwd) === "" || inside(directory, cwd) !== null) {
+      throw new Error("NOT VERIFIED: Git could not resolve the worktree root");
+    }
+  }
+}
+
+function hookConfig(io: HookIO, root: string): HarnessHooks {
+  return readHarnessHooks(root, () => {
+    // The index alone misses staged deletions. An unborn branch has only an index.
+    const head = io.git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], 1);
+    const tree = head === null ? [] : [`--with-tree=${head.trim()}`];
+    const files = io.git(root, ["ls-files", "-z", ...tree, "--", HARNESS_CONFIG]);
+    return files !== "";
+  });
 }
 
 function commonGitDir(io: HookIO, cwd: string): string {
@@ -75,6 +107,7 @@ export function repositories(
     // The session usually runs at the project root; that Git process already answered then.
     const rootTop = cwdExists && cwd === root ? cwdRoot : top(io, root);
     if (rootTop !== root) throw new Error("Start Claude Code from the repository root");
+    if (cwdExists && cwdRoot === null) checkOutsideWorktrees(io, root, cwd);
     if (cwdRoot && cwdRoot !== root && commonGitDir(io, cwdRoot) === commonGitDir(io, root)) {
       linked = cwdRoot;
       notice =
@@ -95,10 +128,11 @@ export function repositories(
         "Antigravity's hook directory and session directory refer to different roots. Using the hook directory's repository.";
     }
   }
-  const project = { root, projectRoot: root, config: readHarnessHooks(root) };
-  const active = linked
-    ? { root: linked, projectRoot: root, config: readHarnessHooks(linked) }
-    : project;
+  // PostToolUse must still record edits when the tool itself removed the config.
+  const config = (dir: string) =>
+    input.event === "post-tool" ? readHarnessHooks(dir) : hookConfig(io, dir);
+  const project = { root, projectRoot: root, config: config(root) };
+  const active = linked ? { root: linked, projectRoot: root, config: config(linked) } : project;
   return { cwd, project, active, notice };
 }
 
@@ -107,9 +141,12 @@ export function knownWorktree(
   project: Repository,
   root: string,
 ): Repository | undefined {
-  if (top(io, root) !== root || commonGitDir(io, root) !== commonGitDir(io, project.root))
+  const resolved = top(io, root);
+  if (resolved === null)
+    throw new Error("NOT VERIFIED: Git could not resolve the linked worktree root");
+  if (resolved !== root || commonGitDir(io, root) !== commonGitDir(io, project.root))
     return undefined;
-  const config = readHarnessHooks(root);
+  const config = hookConfig(io, root);
   return {
     root,
     projectRoot: project.root,
