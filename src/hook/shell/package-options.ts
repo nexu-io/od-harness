@@ -116,7 +116,9 @@ export function readPackageOption(
   const value = argument?.value ?? argument?.segments?.[0];
   if (!value?.startsWith("-") || value === "--") return null;
   const equals = value.indexOf("=");
-  const attached = manager === "pnpm" && /^-[CF]./.test(value);
+  // A dynamic suffix in -C"$DIR" or -F"$PKG" belongs to this word, not the next one.
+  const attached =
+    manager === "pnpm" && /^-[CF]/.test(value) && (value.length > 2 || argument?.value === null);
   const spelling = attached ? value.slice(0, 2) : equals < 0 ? value : value.slice(0, equals);
   const flag =
     manager === "npm" && /^--on(?:l|ly)?$/.test(spelling)

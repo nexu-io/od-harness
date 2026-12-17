@@ -489,6 +489,8 @@ The hook consumes required option arguments in the separate and attached forms d
 
 ## Shell parser and opaque fallback
 
+Package runners such as `npx`, `npm exec`, `pnpm dlx`, `yarn dlx` and `bunx` can invoke `od-harness` by its package name, `@opendesignai/harness`, with an optional version. The same hook rules apply to both names. For `adopt`, the hook checks the selected checkout, including implicit calls like `pnpm -C subrepo od-harness adopt`. A dynamic directory, a workspace filter or recursive execution can leave the target unknown, so the hook denies baseline creation under rule 14. Opaque commands containing either spelling of the adoption command are denied under rule 22.
+
 `src/hook/shell/` implements a zero-dependency POSIX sh lexer, recursive-descent parser, and static analyzer that classifies commands without executing or evaluating them:
 
 - **Lexing & quoting:** single quotes, double quotes, ANSI-C `$'...'` escapes (`\xHH`, `\uHHHH`, `\NNN`, etc.), backslash escapes, comments, redirections (`>`, `>>`, `>|`, `<>`, `&>`, `&>>`, `<<`, `<<-`, `<<<`, `n>&m`), command substitutions `$(...)` and backticks, arithmetic expansions `$((...))`, parameter expansions `${...}`, and process substitutions `<(...)` / `>(...)`.
