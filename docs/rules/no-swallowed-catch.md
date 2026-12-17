@@ -116,3 +116,21 @@ The caller can treat a failed check as a negative result. A lone `return false` 
 Calls with side effects such as `writeFile`, `addAsset`, or `postMessage` can have the same syntax as a probe. Check what those calls do during code review.
 
 The rule cannot judge whether a returned fallback is correct (`.catch(() => game)` after a failed write is still a swallowed failure); that stays a review item.
+
+## Combining launcher options
+
+Oxlint replaces the entire rule tuple in matching overrides. Extending `node-runtime` with only a root `cleanupCallees` restores the default list in launcher files. That can hide an empty catch around `stream.close()` or report your own cleanup helper. The same override drops a root `registry` from environment diagnostics.
+
+Add this entry **last** in the root `overrides` array. Copy your own root values into both tuples. Here `[]` keeps every cleanup call subject to the rule. For a custom allowlist such as `["customCleanup"]`, repeat that exact list instead.
+
+```json
+{
+  "files": ["**/desktop/src/**", "**/electron/**", "**/launchers/**"],
+  "rules": {
+    "od/no-process-env": ["error", { "allowLauncherEnv": true, "registry": "shared/env.ts" }],
+    "od/no-swallowed-catch": ["error", { "allowPromisifiedProbes": true, "cleanupCallees": [] }]
+  }
+}
+```
+
+Run `od-harness config-check` from the root to inspect `oxlint --print-config`. It exits 1 for an omitted root option in a matching launcher tuple and 2 if inspection fails. It checks the three exact globs above, respects later overrides per rule and skips uncertain overlaps with other globs. Review custom patterns and explicitly different values manually.

@@ -57,3 +57,16 @@ spawn(binary, args, { env });
 ```
 
 The rule matches the final call name (`spawn`, `exec`, `execFile`, their synchronous variants or `fork`) and looks for an inline options object in argument two or three. A same-named helper can match. The rule checks direct reads only. A business variable like `process.env.PORT` still reports even inside a parameter default or a forwarded object. Review how the injected environment is used downstream.
+
+Keep this exemption scoped to launcher entry points. These downstream reads escape the direct check when `allowLauncherEnv` is enabled.
+
+```ts
+function launch(env = process.env) {
+  return env.PORT; // unchecked parameter
+}
+const env = options.env ?? process.env;
+const port = env.PORT; // unchecked alias
+const direct = process.env.PORT; // reported
+```
+
+If you set `registry` at the root, repeat it in the launcher override. See [Combining launcher options](no-swallowed-catch.md#combining-launcher-options) and run `od-harness config-check`.
