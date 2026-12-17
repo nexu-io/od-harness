@@ -64,15 +64,14 @@ function validOid(value: string): boolean {
   return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value) && !/^0+$/.test(value);
 }
 
-function tagRefs(output: string | null, remote = false): Set<string> {
-  const read = remote ? "ls-remote" : "for-each-ref";
+function tagRefs(output: string | null): Set<string> {
+  const read = "for-each-ref";
   const refs = new Set<string>();
   for (const record of lines(output, read)) {
     const [field, ref, extra] = record.split("\t");
     if (!field || !ref || extra !== undefined || !validRef(ref, TAGS + "v")) invalid(read);
-    if (remote ? !validOid(field) : !["tag", "commit", "tree", "blob"].includes(field))
-      invalid(read);
-    if ((remote || field === "tag") && isProtectedTag(ref)) refs.add(ref);
+    if (!["tag", "commit", "tree", "blob"].includes(field)) invalid(read);
+    if (field === "tag" && isProtectedTag(ref)) refs.add(ref);
   }
   return refs;
 }
@@ -184,7 +183,7 @@ function pushConfig(reads: PushReads, cwd: string, explicitRemote: string | null
     specs: config.get(`remote.${remote}.push`),
     merges: branch ? config.get(`branch.${branch}.merge`) : undefined,
     mirror: enabled(`remote.${remote}.mirror`),
-    followTags: enabled("push.followtags"),
+
     mode: get("push.default")?.toLowerCase() ?? "simple",
   };
 }
@@ -223,28 +222,170 @@ export function pushTargets(
   return [];
 }
 
-export function followedTags(
+const localRead = {
+  env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
+  rejectStderr: true,
+};
+const tagFormat = ["--format=%(objecttype)%09%(refname)", "refs/tags/v*", "refs/tags/v*/**"];
+
+function followsTags(reads: PushReads, cwd: string): boolean {
+  return once(reads, ["followTags", cwd], () => {
+    if (!gitConfig(reads, cwd).has("push.followtags")) return false;
+    const value = reads.io.git(cwd, [
+      "config",
+      "--includes",
+      "--type=bool",
+      "--get",
+      "push.followTags",
+    ]);
+    if (value !== "true\n" && value !== "false\n") invalid("config");
+    return value === "true\n";
+  });
+}
+
+function remoteRefs(reads: PushReads, cwd: string, url: string): Map<string, string> {
+  const advertisement = reads.io.git(
+    cwd,
+    ["-c", "credential.helper=", "-c", "core.gitProxy=none", "ls-remote", "--refs", "--", url],
+    128,
+    {
+      env: {
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_ALLOW_PROTOCOL: "file:git:http:https:ssh",
+        GIT_SSH_COMMAND: "ssh -oBatchMode=yes",
+      },
+    },
+  );
+  if (advertisement === null)
+    throw new Error("Could not verify remote release tags. Check the remote");
+  const refs = new Map<string, string>();
+  for (const record of lines(advertisement, "ls-remote")) {
+    const [oid, ref, extra] = record.split("\t");
+    if (
+      !oid ||
+      !validOid(oid) ||
+      !ref ||
+      !validRef(ref, "refs/") ||
+      extra !== undefined ||
+      refs.has(ref)
+    )
+      invalid("ls-remote");
+    refs.set(ref, oid);
+  }
+  return refs;
+}
+
+// Query both the object and its peeled form. A missing object in a complete clone
+// contributes no tip, but a present tag that cannot be peeled is a read failure.
+function localTips(reads: PushReads, cwd: string, objects: string[]): string[] {
+  if (!objects.length) return [];
+  if (objects.length > 10000) invalid("remote ref count");
+  const input = objects.map((oid) => `${oid}\n${oid}^{}\n`).join("");
+  const records = lines(
+    reads.io.git(cwd, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], [], {
+      ...localRead,
+      input,
+    }),
+    "cat-file",
+  );
+  if (records.length !== objects.length * 2) invalid("cat-file");
+  const tips: string[] = [];
+  for (const [i, oid] of objects.entries()) {
+    const raw = records[2 * i];
+    const peeled = records[2 * i + 1];
+    if (raw === `${oid} missing` && peeled === `${oid}^{} missing`) continue;
+    const [commit, type, extra] = peeled?.split(" ") ?? [];
+    if (
+      !commit ||
+      !validOid(commit) ||
+      !type ||
+      !["commit", "tree", "blob"].includes(type) ||
+      extra !== undefined ||
+      (raw !== `${oid} tag` && (raw !== peeled || commit !== oid))
+    )
+      invalid("cat-file");
+    if (type === "commit") tips.push(commit);
+  }
+  return tips;
+}
+
+function reachableTags(
+  reads: PushReads,
+  cwd: string,
+  refs: Map<string, string>,
+  updates: readonly (string | null)[],
+): Set<string> {
+  const config = gitConfig(reads, cwd);
+  if (
+    reads.io.git(cwd, ["rev-parse", "--is-shallow-repository"]) !== "false\n" ||
+    [...config.keys()].some(
+      (key) =>
+        key === "extensions.partialclone" ||
+        /^remote\..+\.(promisor|partialclonefilter)$/.test(key),
+    )
+  )
+    throw new Error("Cannot verify tag reachability in a shallow or partial clone");
+  const tips = new Set<string>();
+  const retained = new Map(refs);
+  for (const spec of new Set(updates)) {
+    const [source, dest] = spec?.replace(/^\+/, "").split(":") ?? [];
+    if (!source) continue; // Git still considers a deleted ref's old tip.
+    const commit = once(reads, ["source", cwd, source], () =>
+      single(
+        reads.io.git(
+          cwd,
+          ["rev-parse", "--verify", "--end-of-options", `${source}^{commit}`],
+          [],
+          localRead,
+        ),
+        "rev-parse",
+      ),
+    );
+    if (!validOid(commit)) invalid("rev-parse");
+    tips.add(commit);
+    const name = dest || source;
+    if (name.startsWith("refs/")) retained.delete(name);
+    else if (dest) retained.delete(HEADS + dest);
+    else {
+      const ref = reads.io.git(
+        cwd,
+        ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", source],
+        [],
+        localRead,
+      );
+      if (ref) retained.delete(single(ref, "rev-parse"));
+    }
+  }
+  for (const tip of localTips(reads, cwd, [...new Set(retained.values())])) tips.add(tip);
+  if (!tips.size) return new Set();
+  // Keep the single traversal within the Windows command line limit, including SHA-256.
+  if (tips.size > 384) invalid("push tip count");
+  return tagRefs(
+    reads.io.git(
+      cwd,
+      ["for-each-ref", ...[...tips].flatMap((tip) => ["--merged", tip]), ...tagFormat],
+      [],
+      localRead,
+    ),
+  );
+}
+
+function checkTags(
   reads: PushReads,
   cwd: string,
   explicitRemote: string | null,
   explicitSources: readonly (string | null)[] | null,
 ): readonly PushTargetInfo[] | null {
   checkRepository(reads, cwd);
-  const { branch, remote, upstream, specs, merges, mode, followTags } = pushConfig(
-    reads,
-    cwd,
-    explicitRemote,
-  );
-  if (!followTags) return [];
-  const tags = tagRefs(
-    reads.io.git(cwd, ["for-each-ref", "--format=%(objecttype)%09%(refname)", "refs/tags/v*"]),
-  );
+  const { branch, remote, upstream, specs, merges, mode } = pushConfig(reads, cwd, explicitRemote);
+  if (!followsTags(reads, cwd)) return [];
+  const tags = tagRefs(reads.io.git(cwd, ["for-each-ref", ...tagFormat], [], localRead));
   if (!tags.size) return [];
 
   let sources = explicitSources;
   if (sources === null) {
     if (specs) {
-      sources = specs.map((spec) => spec.replace(/^\+/, "").split(":")[0] ?? "");
+      sources = specs;
     } else {
       if (mode === "matching") return []; // pushTargets denies the batch.
       if (!branch || mode === "nothing") return [];
@@ -255,64 +396,38 @@ export function followedTags(
         return [];
       if (mode === "simple" && remote === upstream && merges && merges[0] !== `${HEADS}${branch}`)
         return [];
-      sources = [`${HEADS}${branch}`];
+      const dest = mode === "upstream" || mode === "tracking" ? merges?.[0] : undefined;
+      sources = [`${HEADS}${branch}:${dest ?? HEADS + branch}`];
     }
   }
 
-  const reachable = new Set<string>();
-  for (const source of new Set(sources)) {
-    if (!source) continue;
-    const commit = single(
-      reads.io.git(cwd, ["rev-parse", "--verify", "--end-of-options", `${source}^{commit}`]),
-      "rev-parse",
-    );
-    if (!validOid(commit)) invalid("rev-parse");
-    const merged = reads.io.git(cwd, [
-      "for-each-ref",
-      "--merged",
-      commit,
-      "--format=%(objecttype)%09%(refname)",
-      "refs/tags/v*",
-    ]);
-    for (const ref of tagRefs(merged)) reachable.add(ref);
-  }
-  if (reachable.size === 0) return sources.includes(null) ? null : [];
   const output = reads.io.git(cwd, ["remote", "get-url", "--push", "--all", "--", remote], 2);
   const urls = output === null ? [remote] : lines(output, "remote get-url");
   if (!urls.length) invalid("remote get-url");
   const missing = new Set<string>();
   for (const url of urls) {
-    const advertisement = reads.io.git(
-      cwd,
-      [
-        "-c",
-        "credential.helper=",
-        "-c",
-        "core.gitProxy=none",
-        "ls-remote",
-        "--refs",
-        "--tags",
-        "--",
-        url,
-        "refs/tags/v*",
-      ],
-      128,
-      {
-        env: {
-          GIT_ALLOW_PROTOCOL: "file:git:http:https:ssh",
-          GIT_SSH_COMMAND: "ssh -oBatchMode=yes",
-        },
-      },
-    );
-    if (advertisement === null)
-      throw new Error(
-        "Could not verify remote release tags. Check the remote or push the branch with --no-follow-tags",
-      );
-    const advertised = tagRefs(advertisement, true);
-    for (const tag of reachable) {
-      if (!advertised.has(tag)) missing.add(tag);
+    const refs = remoteRefs(reads, cwd, url);
+    const candidates = [...tags].filter((tag) => !refs.has(tag));
+    if (!candidates.length) continue;
+    const reachable = reachableTags(reads, cwd, refs, sources);
+    for (const tag of candidates) {
+      if (reachable.has(tag)) missing.add(tag);
     }
   }
   if (missing.size > 0) return [...missing].map((tag) => target(tag));
   return sources.includes(null) ? null : [];
+}
+
+export function followedTags(
+  reads: PushReads,
+  cwd: string,
+  explicitRemote: string | null,
+  explicitSources: readonly (string | null)[] | null,
+): readonly PushTargetInfo[] | null {
+  try {
+    return checkTags(reads, cwd, explicitRemote, explicitSources);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Could not verify remote release tags";
+    throw new Error(`${reason}. Push the branch with --no-follow-tags`, { cause: error });
+  }
 }

@@ -68,10 +68,11 @@ export class HookIO {
     cwd: string,
     args: readonly string[],
     expectedFailure: number | readonly number[] = [],
-    options?: { env: Record<string, string> },
+    options?: { env: Record<string, string>; input?: string; rejectStderr?: boolean },
   ): string | null {
     const result = spawnSync("git", ["-C", cwd, "-c", "core.fsmonitor=false", ...args], {
       encoding: "utf8",
+      input: options?.input,
       env: childEnv({ GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", ...options?.env }),
       timeout: this.remaining(),
       killSignal: "SIGKILL",
@@ -86,6 +87,8 @@ export class HookIO {
       typeof expectedFailure === "number" ? [expectedFailure] : expectedFailure;
     if (result.status !== null && expectedExitCodes.includes(result.status)) return null;
     if (result.status !== 0) throw new Error(`Git ${args[0]} failed (exit ${result.status})`);
+    if (options?.rejectStderr && result.stderr)
+      throw new Error(`Git ${args[0]} reported a read error`);
     return result.stdout;
   }
 
