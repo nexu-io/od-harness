@@ -62,6 +62,11 @@ export async function runDoctor(
   const errors = checkInstallation(root);
   const installed = errors.length === 0;
   const notes = installed ? [`${HARNESS_PACKAGE} is installed at the declared version.`] : [];
+  if (existsSync(path.join(root, ".agents/hooks.json"))) {
+    notes.push(
+      'agy 1.5.31+ runs hooks in scratch/ without an attached workspace. If you see "Hooks are inactive", attach the project workspace, install locked dependencies and rerun doctor from the project root. Doctor cannot confirm hooks ran in that session.',
+    );
+  }
   let codexTrusted: boolean | null = null;
   try {
     const trustErrors = await checkCodexTrust(root);

@@ -34,6 +34,7 @@ import {
   UnsafeTempDirectoryError,
   updateState,
   type RepositoryState,
+  type SessionState,
 } from "./state.ts";
 
 const ALLOW: HookOutcome = { decision: "allow" };
@@ -403,6 +404,28 @@ async function checkChangesForStop(
   }
 }
 
+// agy 1.5.32 Stop contract and ExecutorTerminationReason enum. These endings
+// do not request verification, even if the payload omits the idle flag.
+const AGY_OTHER_ENDINGS = new Set([
+  "ERROR",
+  "USER_CANCELED",
+  "MAX_INVOCATIONS",
+  "MAX_FORCED_INVOCATIONS",
+  "EARLY_CONTINUE",
+  "TERMINAL_STEP_TYPE",
+  "TERMINAL_CUSTOM_HOOK",
+  "INJECTED_RESPONSE",
+  "MAX_TOKEN_BUDGET_EXCEEDED",
+  "CHAINED",
+  "HALTED_STEP",
+]);
+
+function firstStopWarning(state: SessionState & { warnedAgyStop?: boolean }): boolean {
+  if (state.warnedAgyStop) return false;
+  state.warnedAgyStop = true;
+  return true;
+}
+
 export async function stop(
   io: HookIO,
   input: NormalizedHookInput,
@@ -416,12 +439,21 @@ export async function stop(
   }
   const initial = failures.size ? advisory([...failures.values()].join("\n")) : ALLOW;
   const session = input.sessionId;
-  if (!session) return initial;
+  if (
+    input.agent === "agy" &&
+    (input.fullyIdle === false || AGY_OTHER_ENDINGS.has(input.terminationReason ?? ""))
+  )
+    return initial;
+  const skipped = (reason: string) =>
+    advisory([`NOT VERIFIED: od-harness skipped Stop. ${reason}`, ...failures.values()].join("\n"));
+  if (!session?.trim()) return skipped("Missing session ID.");
   if (
     input.agent === "agy" &&
     (input.terminationReason !== "NO_TOOL_CALL" || input.fullyIdle !== true)
   ) {
-    return initial;
+    return (await updateState(io, input.agent, session, firstStopWarning))
+      ? skipped("Check agy fullyIdle and terminationReason fields.")
+      : initial;
   }
 
   const round = input.stopRound
@@ -680,11 +712,11 @@ export async function preInvocation(io: HookIO, input: NormalizedHookInput): Pro
   return feedback ? advisory(feedback) : ALLOW;
 }
 
-function catalogVersion(root: string, pkg: string, name: string): string | undefined {
+function catalogVersion(root: string, pkg: string, name: string): string | null | undefined {
   try {
     const text = readOptional(path.join(root, "pnpm-workspace.yaml"));
     if (text === undefined) return undefined;
-    const workspace = parse(text, { logLevel: "silent" }) as {
+    const workspace = parse(text, { logLevel: "error" }) as {
       catalog?: Record<string, unknown>;
       catalogs?: Record<string, Record<string, unknown>>;
     } | null;
@@ -693,10 +725,11 @@ function catalogVersion(root: string, pkg: string, name: string): string | undef
         ? (workspace?.catalog ?? workspace?.catalogs?.["default"])
         : workspace?.catalogs?.[name];
     const version = catalog?.[pkg];
-    return typeof version === "string" ? version : undefined;
+    if (version === undefined) return undefined;
+    return typeof version === "string" ? version : null;
   } catch {
-    // fail-open: A catalog we cannot parse provides no version to compare.
-    return undefined;
+    // fail-open: Report unreadable or invalid YAML without echoing file contents.
+    return null;
   }
 }
 
@@ -712,6 +745,10 @@ export function checkInstalled(repo: Repository): HookOutcome {
   const expected = specifier?.startsWith("catalog:")
     ? catalogVersion(repo.root, pkg, specifier.slice("catalog:".length))
     : specifier;
+  if (expected === null)
+    return advisory(
+      "od-harness could not verify its installed version. Check the catalog in pnpm-workspace.yaml.",
+    );
   if (!expected && specifier?.startsWith("catalog:")) return ALLOW;
   const requireFromRepo = createRequire(path.join(repo.root, "package.json"));
   let installed: { version?: string };

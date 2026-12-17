@@ -124,6 +124,16 @@ it.each(["enforce", "advisory"])(
   },
 );
 
+it("H18 explains inactive agy hooks outside the attached workspace without failing doctor", async () => {
+  server();
+  repo.write(".agents/hooks.json", '{"hooks":{}}');
+  const result = await runDoctor(repo.dir);
+  expect(result.ok).toBe(true);
+  expect(result.notes).toContainEqual(
+    expect.stringMatching(/agy 1\.5\.31.*scratch\/.*Hooks are inactive.*workspace.*project root/),
+  );
+});
+
 it("finds disabled project configuration separately from untrusted hooks", async () => {
   server({ projectTrusted: false });
   const result = await runDoctor(repo.dir);

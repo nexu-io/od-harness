@@ -10,6 +10,7 @@ import { renderHookErrorOutput, renderUnknownRouteError } from "../adapters/rend
 import {
   isAgentKind,
   isHookEventKind,
+  isPreToolEvent,
   type HookOutcome,
   type NormalizedHookInput,
   type PlatformKind,
@@ -164,11 +165,22 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function write(stream: NodeJS.WriteStream, text: string): Promise<void> {
-  if (!text) return Promise.resolve();
+function write(stream: NodeJS.WriteStream, text: string): Promise<boolean> {
+  if (!text) return Promise.resolve(true);
   return new Promise((resolve) => {
-    stream.once("error", resolve);
-    stream.write(text, () => resolve());
+    const failed = () => resolve(false);
+    stream.once("error", failed);
+    try {
+      stream.write(text, (error) => {
+        // Node may emit error after reporting it to the callback. Keep the
+        // listener on failure so the late event cannot change the exit code.
+        if (error) return failed();
+        stream.removeListener("error", failed);
+        resolve(true);
+      });
+    } catch {
+      failed();
+    }
   });
 }
 
@@ -230,5 +242,14 @@ export async function runHook(agent: string, event: string): Promise<void> {
     output = renderUnknownRouteError(agent, event);
   }
   process.exitCode = output.exitCode;
-  await Promise.all([write(process.stdout, output.stdout), write(process.stderr, output.stderr)]);
+  const written = await write(process.stdout, output.stdout);
+  if (!written && (!isHookEventKind(event) || isPreToolEvent(event))) {
+    process.exitCode = 2;
+    await write(
+      process.stderr,
+      "od-harness could not write the PreToolUse decision. Tool call blocked.\n",
+    );
+    return;
+  }
+  await write(process.stderr, output.stderr);
 }
