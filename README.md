@@ -94,6 +94,7 @@ od-harness ratchet --base <ref>       check baseline changes since the merge bas
                  --merge-base <ref>   … relative to `git merge-base HEAD <ref>` (local runs)
 od-harness clones --base <ref>        no duplicated code that <ref> does not have (jscpd)
 od-harness unused --base <ref>        no unused files, exports, dependencies that <ref> does not have (knip)
+od-harness compare --base <ref> --base-report <file> --head-report <file> [--side-by-side <verify.json>]
 od-harness comments --base <ref>      report excess added comment lines as a notice
 od-harness openapi-compat --base <ref> check OpenAPI 3.x specs for N <-> N-1 compatibility
 od-harness baseline refresh           prune unused lint suppressions in a clean working tree
@@ -107,7 +108,7 @@ od-harness --version                  print the version
 od-harness --help                     print the full command reference
 ```
 
-See the [lint scope policy](docs/adopting.md#lint-scope) and the command guides for [size](docs/size.md), [ratchet](docs/ratchet.md), [clones](docs/clones.md), [unused](docs/unused.md), [openapi-compat](docs/openapi-compat.md), [baseline move](docs/baseline-move.md) and [verify](docs/verify.md).
+See the [lint scope policy](docs/adopting.md#lint-scope) and the command guides for [size](docs/size.md), [ratchet](docs/ratchet.md), [compare](docs/compare.md), [clones](docs/clones.md), [unused](docs/unused.md), [openapi-compat](docs/openapi-compat.md), [baseline move](docs/baseline-move.md) and [verify](docs/verify.md).
 
 Size follows Git renames automatically. If the suppressions file is absent or has no entries for the old path, `baseline move` exits successfully with a one-line explanation.
 
