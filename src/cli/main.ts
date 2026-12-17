@@ -26,6 +26,7 @@ import { runOpenApiCompat } from "./openapi-compat.ts";
 import { runRatchet } from "./ratchet.ts";
 import { runSize } from "./size.ts";
 import { runUnused } from "./unused.ts";
+import { finishVerify, type VerifyRun } from "./verify-result.ts";
 import { runVerify } from "./verify.ts";
 import { parseVerifyArgs, verifyOptions } from "./verify-options.ts";
 
@@ -60,6 +61,9 @@ Commands:
   agents docs [--json]       Check references in agent instruction files.
   agents size [--json]       Check expanded agent instruction sizes and AGENTS.md chains.
   verify [--quick | --ci]    Run checks from the merge base. CI requires --base <ref>.
+    --strict-checks          Validate CI check selection, command exits and tool reports.
+    --advisory               Emit strict CI results and allow verified findings.
+    --result-file <path>     Write strict CI results to a new JSON file.
     --evidence               Capture runtime evidence for matching local changes.
                              --no-slot  bypass host verification slots
   baseline refresh           Prune unused lint suppressions in a clean working tree.
@@ -91,7 +95,7 @@ Run from the repository root.`;
 }
 
 const VERIFY_USAGE =
-  "Usage: od-harness verify [--quick | --ci [--strict-checks [--require-checks <ids>]]] [--evidence] [--base <ref>] [--skip lint-scope] [--no-slot] [--json | --format text|json|github]";
+  "Usage: od-harness verify [--quick | --ci [--strict-checks] [--require-checks <ids>] [--advisory] [--result-file <path>]] [--evidence] [--base <ref>] [--skip lint-scope] [--no-slot] [--json | --format text|json|github]";
 
 /** An option's value, which must not be empty. */
 function nonEmpty(option: string, value: string): string {
@@ -360,13 +364,46 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
 }
 
 function verify(rest: string[], cwd: string, cli: string): number | Promise<number> {
-  const values = parseVerifyArgs(rest);
-  if (values.help) {
-    console.log(VERIFY_USAGE);
-    return 0;
+  const result: VerifyRun = { phase: "arguments" };
+  let advisory = false;
+  let file: string | undefined;
+  try {
+    const values = parseVerifyArgs(rest);
+    if (values.help) {
+      console.log(VERIFY_USAGE);
+      return 0;
+    }
+    advisory = values.advisory ?? false;
+    file = values["result-file"];
+    const options = verifyOptions(values);
+    result.phase = "worktree";
+    requireWorkTree(cwd);
+    if (!advisory && file === undefined) return runVerify({ cwd, cli, ...options });
+    return runVerify({ cwd, cli, ...options, format: "json", result }).then(
+      (exit) => finishVerify(result, cwd, advisory, file, exit),
+      (error) => finishVerify(result, cwd, advisory, file, 2, error),
+    );
+  } catch (error) {
+    // On parse errors, recover explicit output flags without treating a following option as a path.
+    if (result.phase === "arguments") {
+      const { tokens } = parseArgs({
+        args: rest,
+        strict: false,
+        tokens: true,
+        options: {
+          "result-file": { type: "string" },
+        },
+      });
+      advisory = rest.includes("--advisory");
+      const token = tokens.findLast((t) => t.kind === "option" && t.name === "result-file");
+      if (!advisory && !token) throw error;
+      file =
+        token?.kind === "option" && (token.inlineValue || !token.value?.startsWith("-"))
+          ? token.value
+          : undefined;
+    } else if (!advisory && file === undefined) throw error;
+    return finishVerify(result, cwd, advisory, file?.trim() ? file : undefined, 2, error);
   }
-  requireWorkTree(cwd);
-  return runVerify({ cwd, cli, ...verifyOptions(values) });
 }
 
 export function main(

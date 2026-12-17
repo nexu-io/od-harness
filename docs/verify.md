@@ -163,3 +163,23 @@ Verify uses the [shared CLI diagnostic formats](diagnostics.md). Text is the def
 `--format json` writes one `VerifyReport` on stdout. `--json` is an alias and can be used with `--format json`. The report has the shared `ok`, `diagnostics` and `summary` fields, plus `mode`, `base` (commit SHA), `changedFiles`, `checks`, `exitCode` and `durationMs`. `changedFiles` lists changed files still present on disk. Each check includes the shared diagnostic fields plus `id`, `status` and `durationMs`. The top-level `diagnostics` includes every check's diagnostics in check order. The lint check can include `column` and `isNew` for a known source location and changed-line status. Diagnostics without a file use an empty `file` and line 1.
 
 Exit codes are 0 if all selected checks pass or skip, 1 if a check finds a violation and 2 for invalid usage or a check that cannot run. Exit code 2 writes errors to stderr, including when JSON was requested.
+
+## CI verdicts and advisory mode
+
+Use `--advisory` or `--result-file <path>` with `verify --ci` to opt into strict checks and a versioned result. Either option selects one JSON object on stdout, including on exit 2 and on argument, checkout, configuration or base errors. Plain `--json` keeps the existing output described above.
+
+```sh
+od-harness verify --ci --base "$base" --advisory \
+  --require-checks lint-scope,lint,size,ratchet \
+  --result-file "$RUNNER_TEMP/verify-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+```
+
+| verdict    | ok    | rawExit / exitCode | processExit with --advisory |
+| ---------- | ----- | ------------------ | --------------------------- |
+| clean      | true  | 0                  | 0                           |
+| findings   | false | 1                  | 0                           |
+| unverified | false | 2                  | 2                           |
+
+Without `--advisory`, the process returns the raw exit. The version 1 result includes `verdict`, `rawExit`, `processExit`, `phase`, `notes` and the verification fields above. Early failures have empty checks and a null base until resolved. Both options emit annotations and a verdict on stderr. Advisory mode issues warnings for confirmed findings, keeps errors for execution failures and appends a bounded check summary to `GITHUB_STEP_SUMMARY` when set.
+
+Choose a fresh path in an existing, trusted directory outside the checkout. Existing files and write failures cause exit 2. Treat a missing, stale, unreadable or inconsistent result as unverified, including when the CLI never starts or is killed. Keep results private because diagnostics can contain command output. In Actions, a step with `continue-on-error` can still have a failed `outcome`. Read the result and check the step outcome before deciding what to enforce.
