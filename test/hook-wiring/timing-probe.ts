@@ -51,7 +51,7 @@ for (const [file, names] of Object.entries({
   "runtime/state": ["lockFile", "updateState"],
   "runtime/fingerprints": ["worktreeStatus", "worktreeSnapshot"],
   "runtime/protected": ["protectedSnapshot"],
-  "runtime/session": ["beforeShell"],
+  "runtime/session": ["beforeTool"],
   "runtime/decision-log": ["recordDecision"],
   "shell/package-scripts": ["readPackageScriptBodies"],
   define: ["evaluatePreToolCall"],
