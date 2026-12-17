@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { createRepo } from "./cli/repo.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const readWorkflow = (file: string): string =>
@@ -516,6 +517,204 @@ export -f stub pnpm npx
     expect(result.summary).toContain("All commands passed.");
   });
 
+  describe("opt-in comparison base", () => {
+    const resolve = job?.steps.find((step) => step.name === "Resolve base ref");
+    const workflowSha = "d".repeat(40);
+    function resolveBase(cwd: string, env: Record<string, string>) {
+      const file = path.join(dir, "resolved-" + String(Math.random()).slice(2));
+      writeFileSync(file, "");
+      const result = spawnSync(
+        "bash",
+        [
+          "-eo",
+          "pipefail",
+          "-c",
+          `
+        curl() {
+          local output
+          while [ "$#" -gt 1 ]; do
+            if [ "$1" = --output ]; then output=$2; shift; fi
+            shift
+          done
+          [[ "$1" == "https://raw.githubusercontent.com/nexu-io/od-harness/${workflowSha}/src/cli/"* ]] || return 22
+          cp "$SOURCE/\${1##*/}" "$output"
+        }
+        ${resolve?.run}`,
+        ],
+        {
+          cwd,
+          encoding: "utf8",
+          env: {
+            PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+            TMPDIR: dir,
+            RUNNER_TEMP: dir,
+            GITHUB_ENV: file,
+            SOURCE: path.join(root, "src/cli"),
+            WORKFLOW_REPOSITORY: "nexu-io/od-harness",
+            WORKFLOW_SHA: workflowSha,
+            GITHUB_ACTIONS: "true",
+            HARNESS_RESOLVE_BASE: "true",
+            ...env,
+          },
+        },
+      );
+      return {
+        status: result.status,
+        output: result.stdout + result.stderr,
+        values: Object.fromEntries(
+          readFileSync(file, "utf8")
+            .trim()
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => line.split("=")),
+        ) as Record<string, string>,
+      };
+    }
+    it("preserves event defaults and pins the resolver to the reusable workflow", () => {
+      expect(inputs["resolve-comparison-base"]).toMatchObject({ type: "boolean", default: false });
+      expect(resolve?.env?.HARNESS_RESOLVE_BASE).toBe("${{ inputs.resolve-comparison-base }}");
+      expect(resolve?.env?.WORKFLOW_SHA).toBe("${{ steps.harness-source.outputs.workflow-sha }}");
+      expect(resolve?.env?.WORKFLOW_REPOSITORY).toContain("workflow_repository");
+      for (const env of [
+        { PR_BASE: workflowSha },
+        { MERGE_GROUP_BASE: workflowSha },
+        { PUSH_BEFORE: workflowSha },
+        {},
+      ]) {
+        const raw = resolveBase(root, { ...env, HARNESS_RESOLVE_BASE: "false" });
+        expect(raw.status).toBe(0);
+        expect(raw.values).toEqual({
+          HARNESS_BASE_REF: Object.keys(env).length ? workflowSha : "HEAD",
+        });
+      }
+    });
+
+    function checkGates(
+      cwd: string,
+      env: Record<string, string>,
+      event: string,
+      effective: string,
+    ) {
+      const resolved = resolveBase(cwd, env);
+      expect(resolved.status, resolved.output).toBe(0);
+      expect(resolved.values).toMatchObject({
+        HARNESS_BASE_REF: event,
+        HARNESS_EVENT_BASE_REF: event,
+        HARNESS_COMPARISON_BASE: effective,
+      });
+      for (const mode of ["false", "true"]) {
+        const run = runGates(
+          {
+            ...resolved.values,
+            HARNESS_RESOLVE_BASE: "true",
+            HARNESS_USE_VERIFY: mode,
+            HARNESS_OPENAPI_COMPAT: "true",
+            HARNESS_COMMANDS:
+              'echo "extra $HARNESS_BASE_REF $HARNESS_EVENT_BASE_REF $HARNESS_COMPARISON_BASE"',
+          },
+          cwd,
+        );
+        expect(run.status, run.output).toBe(0);
+        expect(run.output).toContain(`extra ${event} ${event} ${effective}`);
+        if (mode === "false") {
+          for (const gate of ["clones", "unused", "openapi-compat"]) {
+            expect(run.log).toContain(`pnpm exec od-harness ${gate} --base ${effective}`);
+          }
+          expect(run.log).toContain(`pnpm exec od-harness ratchet --base ${event}`);
+        } else {
+          expect(run.log).toContain(`pnpm exec od-harness verify --ci --base ${event}`);
+        }
+      }
+    }
+
+    it("ignores target-only regressions on a rebuilt test merge and checks event identity", () => {
+      const repo = createRepo();
+      try {
+        repo.write("app/package.json", "{}");
+        const base = repo.commit("event");
+        repo.git("switch", "-qc", "topic");
+        repo.write("topic.md", "topic");
+        const topic = repo.commit();
+        repo.git("switch", "-q", "main");
+        repo.write("app/unused.ts", "export const unused = 1;");
+        const target = repo.commit("target advances");
+        repo.git("merge", "--no-edit", "topic");
+        const head = repo.git("rev-parse", "HEAD");
+        const event = path.join(dir, "pull-request.json");
+        const env = {
+          PR_BASE: base,
+          GITHUB_SHA: head,
+          GITHUB_EVENT_NAME: "pull_request",
+          GITHUB_REF: "refs/pull/5/merge",
+          GITHUB_EVENT_PATH: event,
+        };
+        writeFileSync(
+          event,
+          JSON.stringify({ pull_request: { base: { sha: base }, head: { sha: topic } } }),
+        );
+        const cwd = path.join(repo.dir, "app");
+        expect(
+          resolveBase(cwd, { ...env, GITHUB_EVENT_PATH: path.join(dir, "missing-event") }).status,
+        ).toBe(2);
+        checkGates(cwd, env, base, target);
+        checkGates(cwd, { ...env, GITHUB_REF: "refs/heads/topic" }, base, base);
+        writeFileSync(
+          event,
+          JSON.stringify({ pull_request: { base: { sha: base }, head: { sha: target } } }),
+        );
+        checkGates(cwd, env, base, base);
+      } finally {
+        repo.cleanup();
+      }
+    });
+
+    it("finds independent regressions on divergent branches and handles push and merge queue bases", () => {
+      const repo = createRepo();
+      try {
+        const base = repo.commit();
+        repo.write("unused.ts", "export const unused = 1;");
+        const target = repo.commit("target");
+        repo.git("switch", "-qc", "topic", base);
+        repo.write("unused.ts", "export const unused = 1;");
+        const head = repo.commit("same regression");
+        checkGates(repo.dir, { PR_BASE: target, GITHUB_EVENT_NAME: "pull_request" }, target, base);
+        checkGates(
+          repo.dir,
+          { MERGE_GROUP_BASE: base, GITHUB_EVENT_NAME: "merge_group" },
+          base,
+          base,
+        );
+        const event = path.join(dir, "push.json");
+        writeFileSync(
+          event,
+          JSON.stringify({ before: base, after: head, ref: "refs/heads/topic" }),
+        );
+        checkGates(
+          repo.dir,
+          {
+            PUSH_BEFORE: base,
+            GITHUB_EVENT_NAME: "push",
+            GITHUB_SHA: head,
+            GITHUB_REF: "refs/heads/topic",
+            GITHUB_EVENT_PATH: event,
+          },
+          base,
+          base,
+        );
+        for (const value of ["", "0".repeat(40), workflowSha, head, "HEAD"]) {
+          expect(resolveBase(repo.dir, { PR_BASE: value }).status, value).toBe(2);
+        }
+        repo.write(".git/shallow", head + "\n");
+        expect(resolveBase(repo.dir, { PR_BASE: base }).status).toBe(2);
+        repo.remove(".git/shallow");
+        repo.git("switch", "--orphan", "unrelated");
+        repo.commit();
+        expect(resolveBase(repo.dir, { PR_BASE: base }).status).toBe(2);
+      } finally {
+        repo.cleanup();
+      }
+    });
+  });
   it("runs openapi-compat only when opted in", () => {
     const enabled = runGates({
       HARNESS_LINT_SCOPE: "false",
