@@ -100,7 +100,7 @@ export function listFiles(cwd: string, pathspecs: string[] = []): string[] {
     .filter(Boolean);
 }
 
-/** Collapse ignored trees such as node_modules to one directory entry with a trailing slash. */
+/** Ignored paths, including directory entries with a trailing slash and possibly their children. */
 export function ignoredPaths(cwd: string): string[] {
   return git(cwd, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])
     .split("\0")

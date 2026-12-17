@@ -19,6 +19,7 @@ import path from "node:path";
 import type { TextOutcome } from "./diagnostic.ts";
 import {
   EnvironmentError,
+  commonGitDir,
   ignoredPaths,
   isCleanWorkTree,
   listFiles,
@@ -115,14 +116,24 @@ function pruneCopy(
         copyFileSync(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
       else throw new EnvironmentError(`Cannot copy ${name} for baseline refresh.`);
     }
-    // Resolve installed packages and generated modules even for untracked manifests.
-    for (const name of ignoredPaths(top)) {
+    // Oxlint must see the same local exclusions when scanning linked build directories.
+    const exclude = path.join(commonGitDir(top), "info", "exclude");
+    if (lstatSync(exclude, { throwIfNoEntry: false })?.isFile()) {
+      mkdirSync(path.join(root, ".git", "info"), { recursive: true });
+      copyFileSync(exclude, path.join(root, ".git", "info", "exclude"), constants.COPYFILE_EXCL);
+    }
+    // Git may list both a directory and its wildcard-ignored descendants. Sort them together
+    // so no child creates a real directory where a pending link belongs.
+    let linkedTree: string | undefined;
+    for (const name of ignoredPaths(top).toSorted()) {
+      if (linkedTree && name.startsWith(linkedTree)) continue;
       const directory = name.endsWith("/") || path.posix.basename(name) === "node_modules";
       if (!directory && !/\.[cm]?[jt]sx?$/.test(name)) continue;
       const target = path.resolve(root, name);
       if (lstatSync(target, { throwIfNoEntry: false })) continue;
       mkdirSync(path.dirname(target), { recursive: true });
       links.push([path.resolve(top, name), target, directory ? "junction" : "file"]);
+      if (name.endsWith("/")) linkedTree = name;
     }
     // Create links last, preserving relative and dangling destinations without following them.
     for (const [source, target, type] of links) symlinkSync(source, target, type);

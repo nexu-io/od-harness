@@ -418,3 +418,48 @@ it("reports blocking slack as advisory findings and a disabled lint check as a c
   expect(disabled.status).toBe(2);
   expect(JSON.parse(disabled.stdout)).toMatchObject({ phase: "config", verdict: "unverified" });
 });
+
+it.each([
+  ["*.d.ts", "types/index.d.ts"],
+  ["*.js", "build/out.js"],
+  ["generated/*.js", "generated/bad.js"],
+  ["*.js", "generated/lib/nested/out.js"],
+])("links a wildcard-ignored tree only once for %s and %s", (pattern, ignored) => {
+  drift();
+  repo.write(".gitignore", pattern + "\n");
+  repo.commit();
+  const source = ignored.endsWith(".d.ts") ? "export declare const x: number;" : "debugger;";
+  repo.write(ignored, source);
+  const check = run([...refresh, "--check"]);
+  expect(check.status, check.stderr).toBe(1);
+  expect(check.stderr).toContain("1 unused suppression in the working tree");
+  const result = verify(["--ci", "--base", "main", "--json"], 0);
+  expect(result.checks.find((item) => item.id === "lint")?.notes).toEqual([
+    `Warning: 1 unused suppression. ${hint}`,
+  ]);
+  expect(repo.git("status", "--porcelain")).toBe("");
+  const write = run(refresh);
+  expect(write.status, write.stderr).toBe(0);
+  expect(write.stdout).toContain("+0 -1 suppressions");
+  expect(repo.git("diff", "--name-only")).toBe(file);
+  expect(readFileSync(path.join(repo.dir, ignored), "utf8")).toBe(source);
+});
+
+it("respects local Git excludes during pruning while resolving an excluded plugin", () => {
+  drift();
+  repo.write(".git/info/exclude", "scratch-ignored/\ndist/\n");
+  repo.write("scratch-ignored/bad.js", "debugger;");
+  repo.write("dist/local-plugin.mjs", 'export default { meta: { name: "local" }, rules: {} };');
+  repo.write(
+    ".oxlintrc.json",
+    JSON.stringify({ ...JSON.parse(config), jsPlugins: ["./dist/local-plugin.mjs"] }),
+  );
+  repo.commit();
+  const check = run([...refresh, "--check"]);
+  expect(check.stderr).toContain("1 unused suppression in the working tree");
+  expect(check.status).toBe(1);
+  const result = run(refresh);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("+0 -1 suppressions");
+  expect(repo.git("diff", "--name-only")).toBe(file);
+});
