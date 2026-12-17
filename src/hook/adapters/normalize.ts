@@ -216,6 +216,12 @@ const CC_EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const CODEX_EDIT_TOOLS = new Set(["apply_patch", "Edit", "Write", "MultiEdit"]);
 const AGY_EDIT_TOOLS = new Set(["write_file", "edit_file"]);
 
+export function isTrackedTool({ agent, toolName }: NormalizedHookInput): boolean {
+  if (!toolName) return false;
+  if (agent === "agy") return toolName === "run_command" || AGY_EDIT_TOOLS.has(toolName);
+  return toolName === "Bash" || (agent === "cc" ? CC_EDIT_TOOLS : CODEX_EDIT_TOOLS).has(toolName);
+}
+
 function buildCcOrCodexInput(
   agent: "cc" | "codex",
   event: HookEventKind,
