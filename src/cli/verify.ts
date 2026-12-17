@@ -60,6 +60,7 @@ type Status = VerifyCheck["status"];
 
 interface Result extends DiagnosticReport {
   status?: Status;
+  rawExit?: number | null;
   annotations?: string[];
 }
 
@@ -140,8 +141,9 @@ async function runTasks(tasks: Task[]): Promise<Check[]> {
   return tasks.flatMap((task) => finished.get(task) ?? []);
 }
 
-function checkCommand(id: string, run: string, output: ProcessOutput): Result {
-  if (output.code === 0) return success();
+function checkCommand(id: string, run: string, output: ProcessOutput, codes?: number[]): Result {
+  const raw = codes ? { rawExit: output.code } : {};
+  if (output.code === 0) return { ...success(), ...raw };
   const detail = commandOutput(output)
     .split(/\r?\n/)
     .filter(Boolean)
@@ -149,13 +151,22 @@ function checkCommand(id: string, run: string, output: ProcessOutput): Result {
     .join("\n")
     .slice(-8000);
   const reason = output.problem ? "could not start" : `exited with status ${output.code}`;
-  const status = output.problem || output.code === 126 || output.code === 127 ? "error" : "failed";
-  return failedCheck(
-    id,
-    `${run} ${reason}.${detail ? `\n${detail}` : ""}`,
-    `Run \`${run}\`, address the reported errors, then rerun od-harness verify.`,
-    status,
-  );
+  const status =
+    output.problem ||
+    output.code === 126 ||
+    output.code === 127 ||
+    (codes && !codes.includes(output.code ?? -1))
+      ? "error"
+      : "failed";
+  return {
+    ...raw,
+    ...failedCheck(
+      id,
+      `${run} ${reason}.${detail ? `\n${detail}` : ""}`,
+      `Run \`${run}\`, address the reported errors, then rerun od-harness verify.`,
+      status,
+    ),
+  };
 }
 
 async function harnessGate(
@@ -189,11 +200,12 @@ async function harnessGate(
   }
 }
 
-function noTests(id: string, detail: string): Result {
+function noTests(id: string, detail: string, strict = false): Result {
   return failedCheck(
     id,
     detail,
     "Add or restore a matching <stem>*.test.* file, or correct the runner configuration and verify.tests paths or roots.",
+    strict ? "error" : "failed",
   );
 }
 
@@ -204,20 +216,29 @@ async function runTests(
   project: TestProject,
   id: string,
   files: string[],
+  strict = false,
 ): Promise<Result> {
   if (!ci && files.length === 0) return noTests(id, "No test files matched the changed files.");
   if (ci && project.run) {
     const output = await runProcess("bash", ["-eo", "pipefail", "-c", project.run]);
     if (NO_TESTS.test(commandOutput(output)))
-      return noTests(id, "The full test command ran zero tests.");
-    return checkCommand(id, project.run, output);
+      return noTests(id, "The full test command ran zero tests.", strict);
+    return checkCommand(id, project.run, output, project.findingExitCodes);
   }
   if (project.runner === "node-test") {
     const inputs = ci ? (project.glob ? [project.glob] : []) : files;
     const args = ["--test", "--test-reporter=tap", ...inputs];
     const output = await runProcess(process.execPath, args);
-    if (NO_TESTS.test(commandOutput(output))) return noTests(id, "Node ran zero tests.");
-    return checkCommand(id, shellCommand("node", args), output);
+    if (NO_TESTS.test(commandOutput(output))) return noTests(id, "Node ran zero tests.", strict);
+    if (
+      strict &&
+      (!/^# (pass|fail) [1-9]\d*\s*$/m.test(output.stdout) ||
+        /^\s+exitCode: \d+/m.test(output.stdout) ||
+        (output.code === 1) !== /^# fail [1-9]\d*\s*$/m.test(output.stdout))
+    ) {
+      throw new EnvironmentError("Node did not report a completed test run.");
+    }
+    return checkCommand(id, shellCommand("node", args), output, strict ? [1] : undefined);
   }
   const dir = mkdtempSync(path.join(tmpdir(), "od-harness-vitest-"));
   const report = path.join(dir, "result.json");
@@ -232,9 +253,34 @@ async function runTests(
     const rerunArgs = ["run", ...(project.config ? ["--config", project.config] : [])];
     const rerun = shellCommand("vitest", rerunArgs);
     try {
-      const { testResults } = JSON.parse(readFileSync(report, "utf8")) as {
-        testResults: { name: string; status: string; message?: string }[];
+      const { testResults, success: passed } = JSON.parse(readFileSync(report, "utf8")) as {
+        success: boolean;
+        testResults: {
+          name: string;
+          status: string;
+          message?: string;
+          assertionResults: { status: string }[];
+        }[];
       };
+      if (strict) {
+        const failed = testResults.some((suite) => suite.status === "failed");
+        if (
+          output.code !== (failed ? 1 : 0) ||
+          passed !== !failed ||
+          !testResults.some((suite) =>
+            suite.assertionResults.some(
+              (test) => test.status === "passed" || test.status === "failed",
+            ),
+          ) ||
+          testResults.some(
+            (suite) =>
+              !["passed", "failed", "pending", "skipped"].includes(suite.status) ||
+              (suite.status === "failed") !==
+                suite.assertionResults.some((test) => test.status === "failed"),
+          )
+        )
+          throw new EnvironmentError("Vitest did not report a completed test run.");
+      }
       if (testResults.length === 0) return noTests(id, "Vitest ran zero test files.");
       if (output.code !== 0) {
         const failures = testResults.filter(({ status }) => status === "failed");
@@ -254,6 +300,10 @@ async function runTests(
         }
       }
     } catch (error) {
+      if (strict)
+        throw new EnvironmentError(
+          `Invalid Vitest result: ${String(error)}. ${commandOutput(output)}`,
+        );
       if (NO_TESTS.test(commandOutput(output))) return noTests(id, "Vitest ran zero test files.");
       if (output.code === 0)
         throw new EnvironmentError(`Vitest produced no readable JSON report: ${String(error)}`);
@@ -264,11 +314,11 @@ async function runTests(
   }
 }
 
-function commandTask(runProcess: VerifyInvoke, id: string, run: string): Task {
+function commandTask(runProcess: VerifyInvoke, id: string, run: string, codes?: number[]): Task {
   return {
     id,
     async run() {
-      return checkCommand(id, run, await runProcess("bash", ["-eo", "pipefail", "-c", run]));
+      return checkCommand(id, run, await runProcess("bash", ["-eo", "pipefail", "-c", run]), codes);
     },
   };
 }
@@ -284,6 +334,7 @@ function checkRegistry(
 ): Task[] {
   const { cwd, cli, mode } = options;
   const ci = mode === "ci";
+  const strict = options.strictChecks;
   const quick = mode === "quick";
   const touches = (globs: string[]): boolean => changed.some(compilePathPatterns(globs));
   const tasks: Task[] = [];
@@ -302,7 +353,7 @@ function checkRegistry(
   if (config.lint && (ci || present.length > 0)) {
     tasks.push({
       id: "lint",
-      run: () => lintChanged(cwd, base, present, ci, annotate, runProcess),
+      run: () => lintChanged(cwd, base, present, ci, annotate, runProcess, strict),
     });
   }
   for (const gate of ["size", "ratchet", "clones", "unused"] as const) {
@@ -319,7 +370,9 @@ function checkRegistry(
 
   const typecheck = config.typecheck
     .filter((project) => ci || touches(project.paths))
-    .map((project) => commandTask(runProcess, `typecheck/${project.id}`, project.run));
+    .map((project) =>
+      commandTask(runProcess, `typecheck/${project.id}`, project.run, project.findingExitCodes),
+    );
   const tests: Task[] = [];
   const presentFiles = new Set(present);
   let files: string[] | undefined;
@@ -331,7 +384,7 @@ function checkRegistry(
       continue;
     }
     const id = `tests/${project.id}`;
-    tests.push({ id, run: () => runTests(cwd, runProcess, ci, project, id, selected) });
+    tests.push({ id, run: () => runTests(cwd, runProcess, ci, project, id, selected, strict) });
   }
   const prepare = config.prepare
     .filter(
@@ -340,7 +393,7 @@ function checkRegistry(
         (when.includes("typecheck") && typecheck.length > 0) ||
         (when.includes("tests") && tests.length > 0),
     )
-    .map(({ run }, i) => commandTask(runProcess, `prepare/${i + 1}`, run));
+    .map(({ run }, i) => commandTask(runProcess, `prepare/${i + 1}`, run, strict ? [] : undefined));
   for (const [i, task] of prepare.entries()) {
     const previous = prepare[i - 1];
     if (previous) task.needs = [previous];
@@ -351,7 +404,9 @@ function checkRegistry(
     .filter(
       ({ when, quick: fast }) => ci || ((!quick || fast) && (when === "always" || touches(when))),
     )
-    .map(({ id, run }) => commandTask(runProcess, `extra/${id}`, run));
+    .map(({ id, run, findingExitCodes }) =>
+      commandTask(runProcess, `extra/${id}`, run, findingExitCodes),
+    );
   for (const [i, task] of extra.entries()) {
     const previous = extra[i - 1];
     task.after = [...(ci ? prepare : []), ...(previous ? [previous] : [])];
@@ -419,7 +474,7 @@ export async function runVerify(options: Options): Promise<number> {
       "NOT VERIFIED: the previous Stop check could not verify changes in this worktree.",
     );
   }
-  const config = readVerifyConfig(cwd);
+  const config = readVerifyConfig(cwd, options.strictChecks);
   const resolveCiBase = config.size ? resolveSizeRef : comparisonBase;
   const base =
     options.mode === "ci"
@@ -467,6 +522,14 @@ async function verifyChecks(
   );
   const annotate = format === "github" || (format === "text" && isGitHubActions());
   const tasks = checkRegistry(options, config, base, changed, present, annotate, runProcess);
+  if (options.strictChecks) {
+    const ids = new Set(tasks.map((task) => task.id));
+    const missing = options.requireChecks?.filter((id) => !ids.has(id));
+    if (missing?.length)
+      throw new EnvironmentError(`Missing required checks: ${missing.join(", ")}`);
+    if (ids.size !== tasks.length) throw new EnvironmentError("Duplicate CI check IDs.");
+    if (!ids.size) throw new EnvironmentError("No CI checks are enabled.");
+  }
   if (mode === "ci" && tasks.length === 0) {
     tasks.push({
       id: "setup",

@@ -9,6 +9,7 @@ import {
 import { mergeBase } from "./git.ts";
 
 interface Command {
+  findingExitCodes?: number[];
   id: string;
   run: string;
 }
@@ -23,6 +24,7 @@ interface Extra extends Command {
 }
 
 export interface TestProject {
+  findingExitCodes?: number[];
   id: string;
   runner: "vitest" | "node-test";
   paths: string[];
@@ -93,6 +95,31 @@ function entries<T>(
   });
 }
 
+function knownKeys(item: Record<string, unknown>, key: string, keys: string): void {
+  const allowed = new Set(keys.split(" "));
+  for (const field of Object.keys(item)) {
+    if (!allowed.has(field))
+      throw new HarnessConfigError(`${HARNESS_CONFIG}: unknown key ${key}.${field}`);
+  }
+}
+
+function commandCodes(
+  item: Record<string, unknown>,
+  key: string,
+  strict: boolean,
+): { findingExitCodes?: number[] } {
+  if (!strict) return {};
+  const codes = item.findingExitCodes;
+  if (codes === undefined) return { findingExitCodes: [] };
+  if (
+    item.run === undefined ||
+    !Array.isArray(codes) ||
+    !codes.every((code) => Number.isInteger(code) && code >= 1 && code <= 125)
+  )
+    invalid(`${key}.findingExitCodes`, "an array of exit codes from 1 to 125 on a run command");
+  return { findingExitCodes: codes };
+}
+
 function project(item: Record<string, unknown>, key: string): Project {
   return {
     id: string(item.id, `${key}.id`),
@@ -101,11 +128,29 @@ function project(item: Record<string, unknown>, key: string): Project {
   };
 }
 
-export function readVerifyConfig(cwd: string): VerifyConfig {
+export function readVerifyConfig(cwd: string, strict = false): VerifyConfig {
   const settings = readHarnessSettings(cwd);
   const config = settings.verify === undefined ? {} : record(settings.verify, "verify");
+  if (strict) {
+    knownKeys(
+      config,
+      "verify",
+      "base lint size ratchet clones unused openapiCompat prepare typecheck tests extra evidence agentsDocs",
+    );
+    const sections = {
+      prepare: "run when",
+      typecheck: "id run paths findingExitCodes",
+      tests: "id runner paths roots config glob run findingExitCodes",
+      extra: "id run when quick findingExitCodes",
+      evidence: "id kind paths run ci",
+    };
+    for (const [name, keys] of Object.entries(sections)) {
+      entries(config[name], name, (item, key) => knownKeys(item, `verify.${key}`, keys));
+    }
+  }
   const agentsDocs =
     config.agentsDocs === undefined ? undefined : record(config.agentsDocs, "verify.agentsDocs");
+  if (strict && agentsDocs) knownKeys(agentsDocs, "verify.agentsDocs", "paths");
   return {
     base: optional(config.base, "base"),
     lint: enabled(config.lint, "lint", true),
@@ -121,7 +166,10 @@ export function readVerifyConfig(cwd: string): VerifyConfig {
       }
       return { run: string(item.run, `${key}.run`), when };
     }),
-    typecheck: entries(config.typecheck, "typecheck", project),
+    typecheck: entries(config.typecheck, "typecheck", (item, key) => ({
+      ...project(item, key),
+      ...commandCodes(item, key, strict),
+    })),
     tests: entries(config.tests, "tests", (item, key) => {
       const { runner } = item;
       if (runner !== "vitest" && runner !== "node-test")
@@ -129,6 +177,7 @@ export function readVerifyConfig(cwd: string): VerifyConfig {
       return {
         id: string(item.id, `${key}.id`),
         runner,
+        ...commandCodes(item, key, strict),
         paths: paths(item.paths, `${key}.paths`, ["**"]),
         roots: paths(item.roots, `${key}.roots`, []),
         config: optional(item.config, `${key}.config`),
@@ -138,6 +187,7 @@ export function readVerifyConfig(cwd: string): VerifyConfig {
     }),
     evidence: evidenceRules(config),
     extra: entries(config.extra, "extra", (item, key) => ({
+      ...commandCodes(item, key, strict),
       id: string(item.id, `${key}.id`),
       run: string(item.run, `${key}.run`),
       when:
