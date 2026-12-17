@@ -2,6 +2,28 @@ import { lstatSync, readlinkSync } from "node:fs";
 import path from "node:path";
 import { readOptional, type HookIO } from "./io.ts";
 
+// Each query is a separate -z stream. A truncated last name must never
+// combine with the first name from the next query.
+function collectNames(output: string | null, names: Set<string>): boolean {
+  if (output === null) return false;
+  let start = 0;
+  while (start < output.length) {
+    const end = output.indexOf("\0", start);
+    if (end <= start) return false;
+    const name = output.slice(start, end);
+    if (
+      name.includes("\ufffd") ||
+      path.isAbsolute(name) ||
+      name.split("/").includes("..") ||
+      (path.sep === "\\" && name.includes("\\"))
+    )
+      return false;
+    names.add(name);
+    start = end + 1;
+  }
+  return true;
+}
+
 // Let Git apply pathspec magic, exclusions, nested .gitignore files and the caller's -C.
 export function scanNewFiles(
   io: HookIO,
@@ -46,12 +68,10 @@ export function scanNewFiles(
       "--",
       ...paths,
     ]);
-    if (untracked === null || staged === null) return false;
-    const names = new Set((untracked + staged).split("\0"));
+    const names = new Set<string>();
+    if (!collectNames(untracked, names) || !collectNames(staged, names)) return false;
     let remaining = 16 * 1024 * 1024;
     for (const name of names) {
-      if (!name) continue;
-      if (name.includes("\ufffd")) return false;
       io.remaining();
       const file = path.join(root, name);
       const stat = lstatSync(file, { throwIfNoEntry: false });
