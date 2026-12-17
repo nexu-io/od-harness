@@ -36,7 +36,8 @@ it("only requires a declared knip alias when unused runs, including in verify", 
   );
   config({ lint: false, ratchet: false });
   repo.commit();
-  const args = ["--ci", "--base", "HEAD", "--json"];
+  repo.commit("CI head");
+  const args = ["--ci", "--base", "HEAD^", "--json"];
   expect(verify(args, 0).checks.map(({ id }) => id)).toEqual(["lint-scope", "size"]);
   config({ lint: false, ratchet: false, unused: true });
   expectVerifyError(args, "npm install -D -E od-harness-knip@npm:knip@6.50.0");

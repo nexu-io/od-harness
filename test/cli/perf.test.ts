@@ -192,7 +192,8 @@ it("keeps verify JSON intact and writes successful non-skipped timings separatel
     extra: [{ id: "test", run: "node --version", when: "always" }],
   });
   repo.commit();
-  const args = ["verify", "--ci", "--base", "HEAD", "--json"];
+  repo.commit("CI head");
+  const args = ["verify", "--ci", "--base", "HEAD^", "--json"];
   const file = path.join(repo.dir, "verify.json");
   const plain = invoke(args);
   expect(existsSync(file)).toBe(false);

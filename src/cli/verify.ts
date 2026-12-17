@@ -29,7 +29,6 @@ import {
 } from "./git.ts";
 import { lintScopeViolations } from "./lint-scope.ts";
 import { reportDiagnostic } from "./report.ts";
-import { resolveSizeRef } from "./size.ts";
 import {
   readVerifyConfig,
   verifyBase,
@@ -175,13 +174,17 @@ async function harnessGate(
   cli: string,
   gate: string,
   ref: string,
+  ci: boolean,
 ): Promise<Result> {
-  // Verify already chose the comparison SHA. A child must not reinterpret it
-  // as an event base if an unrelated ref happened to fork at that SHA.
+  // A second merge-base calculation would undo a rewind or an exact manual comparison.
+  const incremental = gate === "size" || gate === "ratchet";
+  const flag = ci && incremental ? "--base-sha" : "--base";
   const output = await runProcess(
     process.execPath,
-    [cli, gate, "--base", ref, "--format", "json"],
-    gate === "size" || gate === "ratchet" ? { GITHUB_EVENT_PATH: "" } : undefined,
+    [cli, gate, flag, ref, "--format", "json"],
+    !ci && (incremental || gate === "openapi-compat")
+      ? { GITHUB_ACTIONS: "false", CI: "false" }
+      : undefined,
   );
   try {
     const report = JSON.parse(output.stdout) as DiagnosticReport;
@@ -359,13 +362,13 @@ function checkRegistry(
   }
   for (const gate of ["size", "ratchet", "clones", "unused"] as const) {
     if (config[gate] && (!quick || (gate !== "clones" && gate !== "unused"))) {
-      tasks.push({ id: gate, run: () => harnessGate(runProcess, cli, gate, base) });
+      tasks.push({ id: gate, run: () => harnessGate(runProcess, cli, gate, base, ci) });
     }
   }
   if (config.openapiCompat) {
     tasks.push({
       id: "openapi-compat",
-      run: () => harnessGate(runProcess, cli, "openapi-compat", base),
+      run: () => harnessGate(runProcess, cli, "openapi-compat", base, ci),
     });
   }
 
@@ -478,10 +481,9 @@ export async function runVerify(options: Options): Promise<number> {
   if (options.result) options.result.phase = "config";
   const config = readVerifyConfig(cwd, options.strictChecks);
   if (options.result) options.result.phase = "base";
-  const resolveCiBase = config.size ? resolveSizeRef : comparisonBase;
   const base =
     options.mode === "ci"
-      ? resolveCiBase(cwd, options.base)
+      ? comparisonBase(cwd, options.base, { exact: options.exact, ci: true })
       : verifyBase(cwd, options.base, config.base);
   if (options.result) {
     options.result.base = base;

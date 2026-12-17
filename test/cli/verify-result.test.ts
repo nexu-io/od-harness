@@ -1,12 +1,16 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { childEnv } from "../../src/cli/child-env.ts";
 import { repo } from "./repo-fixture.ts";
 import { cli, config, run } from "./verify-fixture.ts";
 
-const ci = ["--ci", "--base", "HEAD"];
+beforeEach(() => {
+  repo.commit("CI base");
+});
+
+const ci = ["--ci", "--base", "HEAD^"];
 const advisory = [...ci, "--advisory"];
 const off = { lint: false, size: false, ratchet: false };
 const file = "--result-file=verify.json";
@@ -36,7 +40,8 @@ it.each([
   [2, 2, "unverified"],
 ] as const)("reports command exit %i separately from advisory policy", (code, exit, verdict) => {
   config({ ...off, extra: [{ id: "app", run: `exit ${code}`, findingExitCodes: [1] }] });
-  const base = repo.commit();
+  repo.commit();
+  const base = repo.git("rev-parse", "HEAD^");
   const { report, stderr, summaryText } = result([...advisory, file, "--json"], exit);
   expect(report).toMatchObject({
     version: 1,
@@ -72,6 +77,7 @@ it.each([
   ["missing base", ["--ci"], "arguments"],
   ["unknown flag", [...ci, "--typo"], "arguments"],
   ["invalid mode", ["--quick"], "arguments"],
+  ["self comparison", ["--ci", "--base", "HEAD"], "base"],
   ["unknown ref", ["--ci", "--base", "absent"], "base"],
   ["configuration", ci, "config"],
   ["required gate", [...ci, "--require-checks=clones"], "checks"],

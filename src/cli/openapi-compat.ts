@@ -19,9 +19,9 @@ import type { Diagnostic, GateOutcome } from "./diagnostic.ts";
 import {
   EnvironmentError,
   UsageError,
-  mergeBase,
+  gateMergeBase,
   movesSince,
-  resolveRef,
+  comparisonBase,
   showFile,
 } from "./git.ts";
 
@@ -43,8 +43,8 @@ function resolveComparisonCommit(cwd: string, base?: string, merge?: string): st
   if (base !== undefined && merge !== undefined) {
     throw new UsageError("use either --base or --merge-base, not both");
   }
-  if (merge !== undefined) return mergeBase(cwd, merge);
-  if (base !== undefined) return resolveRef(cwd, base);
+  if (merge !== undefined) return gateMergeBase(cwd, merge);
+  if (base !== undefined) return comparisonBase(cwd, base, { direct: true });
   throw new UsageError("openapi-compat requires --base <ref> or --merge-base <ref>");
 }
 

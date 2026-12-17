@@ -186,6 +186,7 @@ it("keeps known findings visible and does not alter verify status or JSON", () =
   expect(render(repo.dir, { repo: "a/b", findings: [finding], partial: false })).toContain("known");
   config({ lint: false, size: false, ratchet: false, extra: [{ id: "fail", run: "exit 1" }] });
   const base = repo.commit();
+  repo.commit("CI head");
   const args = ["verify", "--ci", "--base", base];
   function invoke(json: boolean) {
     return spawnSync(process.execPath, [cli, ...args, ...(json ? ["--json"] : [])], {

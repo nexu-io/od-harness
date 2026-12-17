@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { childEnv } from "./child-env.ts";
+import { childEnv, inCI } from "./child-env.ts";
 
 export class UsageError extends Error {
   override name = "UsageError";
@@ -232,10 +232,72 @@ function eventTarget(cwd: string, sha: string): string {
   return readGitRef(cwd, ["merge-base", "--is-ancestor", sha, target], 1) === null ? sha : target;
 }
 
-/** The comparison point for verify --ci, size and ratchet with an explicit base. */
-export function comparisonBase(cwd: string, ref: string): string {
+/** A branch push replaces the previous tree, even when it rewinds or changes history. */
+function isPushBase(cwd: string, sha: string): boolean {
+  const env = childEnv({});
+  // A release tag is checked against its explicitly selected parent.
+  if (
+    env.GITHUB_ACTIONS !== "true" ||
+    env.GITHUB_EVENT_NAME !== "push" ||
+    env.GITHUB_REF?.startsWith("refs/tags/")
+  )
+    return false;
+
+  let event: { before?: string; after?: string; ref?: string } | null;
+  try {
+    event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"));
+  } catch {
+    throw new EnvironmentError("Cannot read the GitHub push event to verify the comparison base.");
+  }
+  if (
+    event?.before !== sha ||
+    event.after !== env.GITHUB_SHA ||
+    event.after !== resolveRef(cwd, "HEAD") ||
+    !event.ref ||
+    event.ref !== env.GITHUB_REF
+  ) {
+    throw new EnvironmentError(
+      "Cannot verify the GitHub push. Check out the event head and pass the event before SHA as --base.",
+    );
+  }
+  return true;
+}
+
+function distinctBase(cwd: string, commit: string): string {
+  if (resolveRef(cwd, "HEAD") === commit) {
+    throw new EnvironmentError(
+      "The comparison base is HEAD. Fetch the intended base and pass a distinct commit SHA.",
+    );
+  }
+  return commit;
+}
+
+/** CI needs a real comparison even when size is disabled or the ref is an alias of HEAD. */
+export function comparisonBase(
+  cwd: string,
+  ref: string,
+  {
+    exact,
+    ci = inCI(),
+    direct,
+  }: { exact?: boolean | undefined; ci?: boolean; direct?: boolean } = {},
+): string {
+  if (!ref.trim() || (ref === "HEAD" && childEnv({}).HARNESS_BASE_REF === "HEAD")) {
+    throw new EnvironmentError(
+      "No event base commit was supplied. Fetch the intended base and pass its SHA with --base.",
+    );
+  }
   const sha = resolveRef(cwd, ref);
-  return sharedAncestor(cwd, eventTarget(cwd, sha), ref);
+  if (exact && sha !== ref.toLowerCase())
+    throw new UsageError("--base-sha requires a full commit SHA");
+  const commit =
+    isPushBase(cwd, sha) || exact || direct ? sha : sharedAncestor(cwd, eventTarget(cwd, sha), ref);
+  return ci || exact ? distinctBase(cwd, commit) : commit;
+}
+
+/** The local --merge-base flag must still validate CI input when used in a workflow. */
+export function gateMergeBase(cwd: string, ref: string): string {
+  return inCI() ? comparisonBase(cwd, ref) : mergeBase(cwd, ref);
 }
 
 /** `<commit>:<path>` with the path read relative to the working directory, like the working tree. */
@@ -247,12 +309,13 @@ function revPath(commit: string, file: string): string {
  * Contents of `file` (relative to `cwd`) at `commit`, or null when the file does not exist there.
  */
 export function showFile(cwd: string, commit: string, file: string): string | null {
-  const result = spawnSync("git", ["show", revPath(commit, file)], {
-    cwd,
-    encoding: "utf8",
-    maxBuffer: 256 * 1024 * 1024,
-  });
-  return result.status === 0 ? result.stdout : null;
+  // Only a successful tree lookup can prove absence. A missing blob also makes git show fail.
+  const entry = git(cwd, ["--literal-pathspecs", "ls-tree", "-z", commit, "--", file]);
+  if (!entry) return null;
+  if (!/^\d+ blob /.test(entry)) {
+    throw new EnvironmentError(`Expected a blob at ${JSON.stringify(revPath(commit, file))}.`);
+  }
+  return git(cwd, ["show", revPath(commit, file), "--"]);
 }
 
 /** Files under `cwd` at `commit`, relative to `cwd` with forward slashes (like `listFiles`). */

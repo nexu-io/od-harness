@@ -125,9 +125,10 @@ describe("runtime evidence", () => {
     },
   );
   it("runs CI evidence independently of local hook storage", () => {
+    git("commit", "--allow-empty", "-qm", "CI head");
     configure({ ci: true }, false);
     writeFileSync(path.dirname(receiptPath()), "not a hook directory");
-    const run = standaloneVerify("--ci", "--base", "HEAD", "--skip", "lint-scope");
+    const run = standaloneVerify("--ci", "--base", "HEAD^", "--skip", "lint-scope");
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain("Captured fresh");
   });
@@ -199,7 +200,8 @@ describe("runtime evidence", () => {
 
   it("checks local receipts in quick and default modes and runs opted-in CI producers fresh", () => {
     configure();
-    const ci = ["--ci", "--base", "HEAD", "--skip", "lint-scope"];
+    git("commit", "--allow-empty", "-qm", "CI head");
+    const ci = ["--ci", "--base", "HEAD^", "--skip", "lint-scope"];
     expect(standaloneVerify(...ci).stderr).toContain("No CI checks");
     configure({ ci: true });
     const missing = standaloneVerify(...quick, "--json");

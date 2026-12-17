@@ -13,6 +13,7 @@ interface VerifyArgs {
   "strict-checks"?: boolean;
   "require-checks"?: string[];
   base?: string;
+  "base-sha"?: string;
   skip?: string;
   "no-slot"?: boolean;
   json?: boolean;
@@ -27,7 +28,10 @@ export type VerifyOptions = {
   strictChecks?: boolean;
   requireChecks?: string[];
   noSlot: boolean;
-} & ({ mode: "ci"; base: string } | { mode: LocalVerifyMode; base: string | undefined });
+} & (
+  | { mode: "ci"; base: string; exact: boolean }
+  | { mode: LocalVerifyMode; base: string | undefined }
+);
 
 export function parseVerifyArgs(args: string[]): VerifyArgs {
   return parseArgs({
@@ -41,6 +45,7 @@ export function parseVerifyArgs(args: string[]): VerifyArgs {
       "strict-checks": { type: "boolean" },
       "require-checks": { type: "string", multiple: true },
       base: { type: "string" },
+      "base-sha": { type: "string" },
       skip: { type: "string" },
       "no-slot": { type: "boolean" },
       json: { type: "boolean" },
@@ -57,8 +62,12 @@ export function verifyOptions(values: VerifyArgs): VerifyOptions {
   if (values.skip !== undefined && values.skip !== "lint-scope") {
     throw new UsageError("--skip accepts lint-scope");
   }
-  const base = values.base;
-  if (base?.trim() === "") throw new UsageError("--base needs a value");
+  const exact = values["base-sha"] !== undefined;
+  if (exact && !values.ci) throw new UsageError("--base-sha requires --ci");
+  if (exact && values.base !== undefined)
+    throw new UsageError("use --base or --base-sha, not both");
+  const base = values["base-sha"] ?? values.base;
+  if (base?.trim() === "") throw new UsageError(`${exact ? "--base-sha" : "--base"} needs a value`);
   const requested = outputFormat(values.format);
   if (values.json && values.format !== undefined && requested !== "json") {
     throw new UsageError(`--json conflicts with --format ${requested}`);
@@ -84,8 +93,9 @@ export function verifyOptions(values: VerifyArgs): VerifyOptions {
     noSlot: values["no-slot"] ?? false,
   };
   if (values.ci) {
-    if (base === undefined) throw new UsageError("verify --ci requires --base <ref>");
-    return { ...options, mode: "ci", base };
+    if (base === undefined)
+      throw new UsageError("verify --ci requires --base <ref> or --base-sha <sha>");
+    return { ...options, mode: "ci", base, exact };
   }
   const mode: LocalVerifyMode = values.quick ? "quick" : "default";
   return { ...options, mode, base };

@@ -9,6 +9,8 @@ od-harness openapi-compat --base origin/main --spec services/api/openapi.json
 od-harness openapi-compat --base origin/main --mode shadow --format json
 ```
 
+A Git error reading the base configuration or a spec exits 2, including in shadow mode. Only a path absent from the base tree qualifies as a new spec. In CI, select a distinct commit with `--base`. On GitHub Actions branch pushes, use the [event’s previous tip](verify.md#choosing-a-base-in-ci).
+
 ## What it checks
 
 - **Backward compatibility (breaking for older clients and external callers)** — fails in `enforce` mode:

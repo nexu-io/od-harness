@@ -48,7 +48,7 @@ const cases = [
     text: '"src/.oxlintrc.json": Violation:',
   },
   {
-    command: ["size", "--base", "HEAD"],
+    command: ["size", "--base", "HEAD^"],
     setup: () => repo.write("packages/app/big.ts", lines(801)),
     directory: "packages/app",
     file: "packages/app/big.ts",
@@ -58,7 +58,7 @@ const cases = [
     summary: "1 files checked",
   },
   {
-    command: ["ratchet", "--base", "HEAD"],
+    command: ["ratchet", "--base", "HEAD^"],
     setup: () => {
       repo.write("src/a.ts", "export const a = 1;\n");
       repo.write("oxlint-suppressions.json", suppressions(1));
@@ -122,6 +122,9 @@ const cases = [
 
 it.each(cases)("reports $kind in all three formats", (test) => {
   test.setup();
+  if (test.command[0] === "size" || test.command[0] === "ratchet") {
+    repo.git("commit", "--allow-empty", "-qm", "CI head");
+  }
   const cwd = path.join(repo.dir, test.directory ?? ".");
   const log = vi.mocked(console.log);
   const error = vi.mocked(console.error);
@@ -140,7 +143,7 @@ it.each(cases)("reports $kind in all three formats", (test) => {
   const gate = test.command[0];
   if (gate === "size" || gate === "ratchet") {
     expect(log.mock.calls).toEqual([
-      [`od-harness ${gate}: comparison base: ${repo.git("rev-parse", "HEAD")}`],
+      [`od-harness ${gate}: comparison base: ${repo.git("rev-parse", "HEAD^")}`],
     ]);
   } else expect(log).not.toHaveBeenCalled();
   log.mockClear();

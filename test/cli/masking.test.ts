@@ -125,6 +125,7 @@ it("uses the requested base, respects moves and caps safe output including untra
 it("keeps verify opt-in and preserves JSON and the underlying failure", () => {
   config({ lint: false, size: false, ratchet: false, extra: [{ id: "fail", run: "exit 1" }] });
   const base = repo.commit();
+  repo.commit("CI head");
   repo.write("a.test.ts", 'test.todo("case")');
   const args = ["verify", "--ci", "--base", base];
   const invoke = (enabled: string, json = false) =>

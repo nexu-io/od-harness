@@ -1,0 +1,179 @@
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { showFile } from "../../src/cli/git.ts";
+import { repo } from "./repo-fixture.ts";
+import { lines } from "./repo.ts";
+import { config, run } from "./verify-fixture.ts";
+
+beforeEach(() => {
+  vi.stubEnv("GITHUB_EVENT_NAME", "workflow_dispatch");
+  vi.stubEnv("HARNESS_BASE_REF", "HEAD");
+});
+afterEach(() => vi.unstubAllEnvs());
+
+function writeState(tight: boolean): string {
+  repo.write(
+    ".harness/config.json",
+    JSON.stringify({
+      verify: { lint: false, openapiCompat: true },
+      openapiCompat: { mode: "enforce", specs: ["spec.json"] },
+    }),
+  );
+  repo.write("package.json", '{"devDependencies":{"@opendesignai/harness":"0.8.0-alpha.1"}}');
+  repo.write("big.ts", lines(tight ? 801 : 802));
+  repo.write(
+    "oxlint-suppressions.json",
+    JSON.stringify({
+      "big.ts": { "no-console": { count: tight ? 1 : 2 } },
+    }),
+  );
+  repo.write(
+    "spec.json",
+    JSON.stringify({
+      openapi: "3.0.3",
+      info: { title: "Example", version: "1" },
+      paths: tight ? { "/v1": { get: { responses: { 200: { description: "OK" } } } } } : {},
+    }),
+  );
+  return repo.commit();
+}
+
+function push(before: string): string {
+  const event = path.join(repo.dir, ".git", "event.json");
+  const after = repo.git("rev-parse", "HEAD");
+  const ref = "refs/heads/main";
+  vi.stubEnv("GITHUB_EVENT_PATH", event);
+  vi.stubEnv("GITHUB_EVENT_NAME", "push");
+  vi.stubEnv("GITHUB_REF", ref);
+  vi.stubEnv("GITHUB_SHA", after);
+  vi.stubEnv("HARNESS_BASE_REF", before);
+  writeFileSync(event, JSON.stringify({ before, after, ref }));
+  return event;
+}
+
+function report(args: string[], status: number) {
+  const result = run([...args, "--format=json"], true);
+  expect(result.status, result.stderr || result.stdout).toBe(status);
+  return JSON.parse(result.stdout);
+}
+
+it.each(["rewind", "diverge", "advance"])("uses the push before SHA across gates on %s", (kind) => {
+  const old = writeState(false);
+  const before = writeState(true);
+  if (kind === "advance") writeState(false);
+  else {
+    repo.git("switch", "-q", "--detach", old);
+    if (kind === "diverge") repo.commit("new history");
+  }
+  push(before);
+  expect(report(["size"], 1)).toMatchObject({
+    base: before,
+    diagnostics: [{ kind: "size-limit" }],
+  });
+  expect(report(["ratchet", "--base", before], 1)).toMatchObject({
+    base: before,
+    diagnostics: [{ kind: "suppression-growth" }],
+  });
+  expect(report(["verify", "--ci", "--base", before], 1)).toMatchObject({
+    base: before,
+    changedFiles: ["big.ts", "oxlint-suppressions.json", "spec.json"],
+    diagnostics: [
+      { kind: "size-limit" },
+      { kind: "suppression-growth" },
+      { rule: "openapi-compat/removed-path" },
+    ],
+  });
+});
+
+it("rejects unverifiable push metadata, missing commits and mismatched checkouts or bases", () => {
+  const before = writeState(true);
+  const other = repo.commit();
+  const after = repo.commit();
+  const event = push(before);
+  for (const payload of [
+    "{",
+    "{}",
+    JSON.stringify({ before: other, after }),
+    JSON.stringify({ before, after: other }),
+    JSON.stringify({ before: "0".repeat(40), after }),
+  ]) {
+    writeFileSync(event, payload);
+    expect(run(["size"], true).status).toBe(2);
+  }
+  rmSync(event);
+  expect(run(["size"], true).status).toBe(2);
+  push("f".repeat(40));
+  expect(run(["size"], true).status).toBe(2);
+  push(before);
+  vi.stubEnv("GITHUB_SHA", other);
+  expect(run(["verify", "--ci", "--base", before], true).status).toBe(2);
+});
+
+it.each([["size"], ["ratchet"], ["verify", "--ci"]].map((args) => ({ args })))(
+  "refuses placeholders, aliases and self merge bases for $args even with size disabled",
+  ({ args }) => {
+    config({ lint: false, size: false });
+    const base = repo.commit();
+    const head = repo.commit();
+    const newer = repo.commit();
+    repo.git("switch", "-q", "--detach", head);
+    for (const ref of ["HEAD", head, newer]) {
+      expect(run([...args, "--base", ref], true).status).toBe(2);
+    }
+    expect(report([...args, "--base", base], 0).base).toBe(base);
+    expect(report([...args, "--base-sha", newer], 0).base).toBe(newer);
+    for (const ref of ["HEAD", head, "0".repeat(40), base.slice(0, 8)]) {
+      expect(run([...args, "--base-sha", ref], true).status).toBe(2);
+    }
+    expect(run([...args, "--base", base, "--base-sha", newer], true).status).toBe(2);
+  },
+);
+
+it("keeps an exact manual SHA in verify children on a rewind", () => {
+  const head = writeState(false);
+  const base = writeState(true);
+  repo.git("switch", "-q", "--detach", head);
+  expect(report(["verify", "--ci", "--base-sha", base], 1).diagnostics).toHaveLength(3);
+});
+
+function removeObject(revision: string): void {
+  const oid = repo.git("rev-parse", revision);
+  repo.remove(`.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`);
+}
+
+it.each([
+  { file: "package.json", args: ["ratchet"] },
+  { file: "spec.json", args: ["openapi-compat"] },
+])("fails closed on an unreadable $file blob", ({ file, args }) => {
+  const base = writeState(true);
+  repo.write(
+    "oxlint-suppressions.json",
+    '{"big.ts":{"no-console":{"count":1},"no-alert":{"count":1}}}',
+  );
+  repo.write(
+    "spec.json",
+    '{"openapi":"3.0.3","info":{"title":"Example","version":"1"},"paths":{}}',
+  );
+  repo.commit();
+  const command = [...args, "--base", base];
+  expect(run(command, true).status).toBe(1);
+  removeObject(`${base}:${file}`);
+  const broken = run(command, true);
+  expect(broken.status).toBe(2);
+  expect(broken.stderr).toContain(file);
+  expect(run(["verify", "--ci", "--base", base], true).status).toBe(2);
+});
+
+it("distinguishes absent literal paths from missing trees, including parent paths", () => {
+  repo.write("pkg/dir/one.json", "{}");
+  repo.write("pnpm-workspace.yaml", "packages: []");
+  const base = repo.commit();
+  const cwd = path.join(repo.dir, "pkg");
+  expect(showFile(cwd, base, "../pnpm-workspace.yaml")).toBe("packages: []");
+  expect(showFile(cwd, base, "dir/*.json")).toBeNull();
+  mkdirSync(path.join(cwd, "new"));
+  expect(showFile(path.join(cwd, "new"), base, "package.json")).toBeNull();
+  removeObject(`${base}:pkg/dir`);
+  expect(() => showFile(cwd, base, "dir/one.json")).toThrow(/git/);
+});

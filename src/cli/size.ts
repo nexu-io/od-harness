@@ -10,7 +10,7 @@ import {
   EnvironmentError,
   UsageError,
   listFiles,
-  mergeBase,
+  gateMergeBase,
   movesSince,
   regularBlobsAt,
   readBlob,
@@ -29,6 +29,7 @@ const LARGE_FILE = /(?:^|\/)__tests__\/|\.(?:test|spec)\.[^/]*$|\.css$/;
 export interface SizeOptions {
   cwd: string;
   base?: string | undefined;
+  exact?: boolean | undefined;
   mergeBase?: string | undefined;
 }
 
@@ -61,20 +62,10 @@ function regularFile(cwd: string, file: string): boolean {
   }
 }
 
-export function resolveSizeRef(cwd: string, ref: string): string {
-  // Older gates.yml revisions export the literal HEAD when the event has no base.
-  if (!ref.trim() || (ref === "HEAD" && childEnv({}).HARNESS_BASE_REF === "HEAD")) {
-    throw new EnvironmentError(
-      "No event base commit was supplied. Fetch the intended base and pass its SHA with --base.",
-    );
-  }
-  return comparisonBase(cwd, ref);
-}
-
-function comparisonCommit({ cwd, base, mergeBase: localBase }: SizeOptions): string {
+function comparisonCommit({ cwd, base, exact, mergeBase: localBase }: SizeOptions): string {
   if (base !== undefined && localBase !== undefined)
     throw new UsageError("use --base or --merge-base, not both");
-  if (localBase !== undefined) return mergeBase(cwd, localBase);
+  if (localBase !== undefined) return gateMergeBase(cwd, localBase);
   const ref = base ?? childEnv({}).HARNESS_BASE_REF;
   if (ref === undefined) {
     if (inCI())
@@ -83,7 +74,7 @@ function comparisonCommit({ cwd, base, mergeBase: localBase }: SizeOptions): str
       );
     return verifyBase(cwd, undefined, readVerifyConfig(cwd).base);
   }
-  return resolveSizeRef(cwd, ref);
+  return comparisonBase(cwd, ref, { exact, ci: base === undefined || inCI() });
 }
 
 export function runSize(options: SizeOptions): SizeResult {

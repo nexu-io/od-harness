@@ -117,6 +117,7 @@ it("checks every file in CI and agrees with the standalone gates on the same com
   repo.write(".oxlintrc.json", '{"rules":{"no-debugger":"error"}}');
   repo.write("unchanged.ts", "debugger;\n");
   const base = repo.commit();
+  repo.commit("CI head");
   expect(verify(["--quick", "--base", base, "--json"], 0).checks.map(({ id }) => id)).toEqual([
     "lint-scope",
     "size",
@@ -146,6 +147,7 @@ it("uses the workflow's default gate annotations in CI and keeps JSON free of an
   repo.write("oxlint-suppressions.json", '{"src/lint.ts":{"no-console":{"count":1}}}');
   repo.write("src/lint.ts", "debugger;\nconst unused = 1;\n");
   const base = repo.commit();
+  repo.commit("CI head");
   repo.write("src/sub%,:dir/.oxlintrc.json", "{}");
   repo.write("src/large.ts", "\n".repeat(801));
   repo.write("oxlint-suppressions.json", '{"src/lint.ts":{"no-console":{"count":2}}}');
@@ -267,9 +269,10 @@ it("uses the resolved commit in CI ratchet guidance for working-tree changes", (
   repo.write("src/lint.ts", 'console.log("example");\n');
   repo.write("oxlint-suppressions.json", '{"src/lint.ts":{"no-console":{"count":1}}}');
   const base = repo.commit();
+  repo.commit("CI head");
   repo.write("oxlint-suppressions.json", '{"src/lint.ts":{"no-console":{"count":2}}}');
 
-  const report = verify(["--ci", "--base", "HEAD", "--json"], 1);
+  const report = verify(["--ci", "--base", "HEAD^", "--json"], 1);
   expect(report.base).toBe(base);
   expect(report.diagnostics).toEqual([
     expect.objectContaining({
@@ -294,6 +297,7 @@ it("checks lint scope in every mode unless explicitly skipped", () => {
   config({ lint: false, size: false, ratchet: false });
   repo.write("nested/.oxlintrc.json", "{}");
   const base = repo.commit();
+  repo.commit("CI head");
   expect(spawnSync(process.execPath, [cli, "lint-scope"], { cwd: repo.dir }).status).toBe(1);
   for (const mode of [[], ["--quick"], ["--ci"]]) {
     expect(verify([...mode, "--base", base, "--json"], 1).checks).toMatchObject([

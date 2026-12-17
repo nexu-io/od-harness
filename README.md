@@ -88,9 +88,9 @@ Oxlint resolves `extends` as file paths, so the `./node_modules/…` prefix is r
 
 ```text
 od-harness lint-scope                reject alternate lint configs and ignored tracked files
-od-harness size [--base <ref>]        file size budget against the merge base with <ref>
+od-harness size [--base <ref>]        file size budget against the comparison commit
                 [--merge-base <ref>]  local branch point (default integration ref: origin/main)
-od-harness ratchet --base <ref>       check baseline changes since the merge base with <ref>
+od-harness ratchet --base <ref>       check baseline changes since the comparison commit
                  --merge-base <ref>   … relative to `git merge-base HEAD <ref>` (local runs)
 od-harness clones --base <ref>        no duplicated code that <ref> does not have (jscpd)
 od-harness unused --base <ref>        no unused files, exports, dependencies that <ref> does not have (knip)
@@ -164,7 +164,7 @@ After a frozen install, `Check harness bin` verifies that `node_modules/.bin/od-
 
 Workflow revisions with lint scope run `od-harness lint-scope`, `oxlint --deny-warnings --format github`, `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"` by default. The workflow exports the event commit in `HARNESS_BASE_REF` for size. Each gate can be disabled independently. `clones` and `unused` default to false and use the same base when enabled. Oxlint and the harness gates annotate offending files on GitHub pull requests.
 
-`use-verify` defaults to `false`. With a workflow ref that supports it and harness `0.3.0-alpha.0` or newer, set `use-verify: true` to run `od-harness verify --ci --base "$HARNESS_BASE_REF"` using `.harness/config.json`. Verify runs lint scope by default. Verify, size and ratchet compare from the [merge base with the integration ref](docs/verify.md#choosing-a-base-in-ci). It ignores the individual workflow inputs `lint-scope`, `lint`, `size`, `ratchet`, `clones`, `unused` and `openapi-compat`. The workflow warns when their values differ from the defaults.
+`use-verify` defaults to `false`. With a workflow ref that supports it and harness `0.3.0-alpha.0` or newer, set `use-verify: true` to run `od-harness verify --ci --base "$HARNESS_BASE_REF"` using `.harness/config.json`. Verify runs lint scope by default. Verify, size and ratchet use the [previous tip on branch pushes and the merge base on PRs](docs/verify.md#choosing-a-base-in-ci). It ignores the individual workflow inputs `lint-scope`, `lint`, `size`, `ratchet`, `clones`, `unused` and `openapi-compat`. The workflow warns when their values differ from the defaults.
 
 Both modes run through `pnpm exec` or `npx --no-install`, then run each line of `commands` and report all command failures. [Adoption guide](docs/adopting.md#5-call-the-gate-in-ci)
 

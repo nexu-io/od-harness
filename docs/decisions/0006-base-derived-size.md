@@ -4,7 +4,9 @@ Status: Accepted on 2026-12-06 by the platform owner.
 
 At `1a8f626`, standalone `size` takes its ceiling from the working copy of `.harness/size-baseline.json`. A change from 900 to 901 lines passes if the same change raises that entry to 901. A separate successful ratchet comparison is needed to catch the edit. Size should decide whether source grew from evidence outside the proposed change. Trunk compares changes with their upstream branch, and the harness already compares clones and unused code with a base commit. [Trunk Hold the Line](https://docs.trunk.io/check/configuration/hold-the-line) · [Clones](../clones.md)
 
-**Amendment (2026-12-15).** The direct CI comparison described in sections 1 and 3 is superseded. CI now uses the merge base with the integration ref, so target-only changes after divergence cannot change a topic’s allowance. A GitHub test merge already includes the target, so its first parent supplies the current allowances. [Choosing a base in CI](../verify.md#choosing-a-base-in-ci)
+**Amendment (2026-12-15).** The direct CI comparison described in sections 1 and 3 is superseded. PR checks use the merge base with the integration ref, so target-only changes after divergence cannot change a topic’s allowance. A GitHub test merge already includes the target, so its first parent supplies the current allowances. [Choosing a base in CI](../verify.md#choosing-a-base-in-ci)
+
+GitHub Actions branch pushes compare with the verified previous tip so a force push cannot silently restore debt. Manual `--base-sha` comparisons also use the requested commit directly. These direct comparisons require a distinct readable commit and work without shared history.
 
 ## 1. Budget and comparison point
 
