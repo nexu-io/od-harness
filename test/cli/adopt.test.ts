@@ -192,8 +192,8 @@ it("requires the harness installation even with an existing baseline", () => {
 function pinnedWorkflow(root: string, sha: string): string {
   const file = ".github/workflows/gates.yml";
   // Refresh both IDs together after verifying the real release pin with full history.
-  expect(sha).toBe("8774169dca2aef8ce63a902f3510afcee5a930da");
-  const blob = "959d031051d70d7860d203510bb9f3a5149d01ae";
+  expect(sha).toBe("57d7153bd83089e8af67b622f34f5c24494f4c09");
+  const blob = "d3882e2ff45cc39a47e5631085100b57a8430e0e";
   const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
   const { CI, GITHUB_ACTIONS } = childEnv({});
   let ref = sha;
