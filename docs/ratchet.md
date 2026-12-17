@@ -69,11 +69,13 @@ pnpm exec od-harness baseline refresh
 git diff -- oxlint-suppressions.json
 ```
 
-Refresh requires a clean Git worktree, including the index and unignored untracked files. It runs Oxlint with warnings denied before invoking `oxlint --prune-suppressions` on an existing baseline. It prints the change in suppressed occurrences, for example `+0 -3 suppressions`. Review and commit the smaller file. Refresh never adds suppressions, creates a baseline or edits source. For a rename, use [baseline move](baseline-move.md) before committing the move.
+Refresh requires a clean Git worktree, including the index and unignored untracked files. It runs Oxlint with warnings denied before invoking `oxlint --prune-suppressions` on a temporary copy of the working files and existing baseline. The copy includes tracked and unignored untracked files and preserves symbolic links. It links Git-ignored directories and generated JavaScript and TypeScript modules from the working tree so Oxlint can load installed packages and local plugins. It copies the repository's local `.git/info/exclude` file when present so Oxlint applies those exclusions during pruning. Only a successful prune that removes entries or reduces counts replaces the original file. Refresh preserves formatting on a no-op and reports an absent file explicitly. It prints the change in suppressed occurrences, for example `+0 -3 suppressions`. Review and commit the smaller file. Refresh never adds suppressions, creates a baseline or edits source. For a rename, use [baseline move](baseline-move.md) before committing the move.
 
 Exit 0 means the refresh succeeded. A dirty tree or outstanding lint findings stop the preflight with exit 1. Unused disable directives include their location and a suggested edit even during adoption without a baseline. Usage and environment errors exit 2.
 
-When unused counts are the only Oxlint failure, [verify](verify.md) passes lint with a maintenance note. Ratchet still rejects entries for missing files and unauthorized growth. Direct Oxlint runs retain their own exit codes.
+Run `od-harness baseline refresh --check` for a read-only check, including on a dirty tree. It exits 1 for lint findings or a baseline that would shrink, including obsolete zero-count entries. With no outstanding lint findings it reports the unused count for an existing baseline. Use `baseline refresh --help` outside a checkout for usage.
+
+When unused counts are the only Oxlint failure, [verify](verify.md) warns by default. Pass `--baseline-slack error` to `verify --ci` to fail lint instead. Ratchet still rejects entries for missing files and unauthorized growth. Direct Oxlint runs retain their own exit codes.
 
 ## How to fix a failure
 

@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { docsUrl } from "../plugin/meta.ts";
+import { childEnv } from "./child-env.ts";
+import { remainingSlack } from "./baseline-refresh.ts";
 import type { Diagnostic, DiagnosticReport } from "./diagnostic.ts";
 import { EnvironmentError, changedLines, repositoryPrefix } from "./git.ts";
 import { escapeAnnotationProperty } from "./github-annotation.ts";
@@ -12,6 +14,7 @@ import {
 } from "../../scripts/lib/oxlint-diagnostics.ts";
 import { maintenanceHint, oxlintFailures, REFRESH_HINT } from "./oxlint-report.ts";
 import { SUPPRESSIONS, parseSuppressions } from "./suppressions.ts";
+import type { VerifyOptions } from "./verify-options.ts";
 import { commandOutput, type VerifyInvoke } from "./verify-process.ts";
 
 const DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/verify.md";
@@ -122,7 +125,13 @@ export async function lintChanged(
   ci: boolean,
   annotate: boolean,
   runProcess: VerifyInvoke,
-  strict = false,
+  {
+    strictChecks: strict,
+    baselineSlack: slack,
+    throttle,
+  }: Pick<VerifyOptions, "strictChecks" | "baselineSlack"> & {
+    throttle?: () => Record<string, string>;
+  },
 ): Promise<DiagnosticReport & { annotations?: string[] }> {
   const scripts = files.filter((file) => SCRIPT.test(file));
   if (!ci && scripts.length === 0) return { ok: true, diagnostics: [] };
@@ -130,7 +139,7 @@ export async function lintChanged(
   if (!bin)
     throw new EnvironmentError("Install the repository dependencies to make Oxlint available.");
   const raw: OxlintDiagnostic[] = [];
-  let onlyStale = true;
+  let stale: string | undefined;
   for (const batch of batches(ci ? [] : scripts)) {
     const args = ["--deny-warnings", "--format", "json"];
     if (!ci) {
@@ -159,34 +168,52 @@ export async function lintChanged(
       output.stdout,
       commandOutput(output) || output.problem || String(output.code),
     );
-    if (output.code !== 1 || !rows.every(staleSuppression)) onlyStale = false;
-    raw.push(...rows);
+    for (const row of rows) {
+      if (output.code === 1 && staleSuppression(row)) stale = row.message;
+      else raw.push(row);
+    }
   }
-  if (!raw.length) return { ok: true, diagnostics: [] };
-  if (onlyStale) {
-    return {
-      ok: true,
-      diagnostics: [],
-      notes: [REFRESH_HINT],
-      ...(annotate ? { annotations: [`::notice title=oxlint::${REFRESH_HINT}`] } : {}),
-    };
-  }
+  const block = stale && slack === "error";
+  if (!stale && !raw.length) return { ok: true, diagnostics: [] };
+  const count =
+    stale && ci && !raw.length
+      ? remainingSlack(cwd, { bin, env: childEnv(throttle?.() ?? {}) })
+      : "";
+  const hint = `${count}${REFRESH_HINT}`;
+  const maintenance = stale && !block ? { notes: [`Warning: ${hint}`] } : {};
+  const prefix = repositoryPrefix(cwd);
+  const slackDiagnostics = block
+    ? [
+        {
+          kind: "baseline-slack",
+          file: path.posix.join(prefix, SUPPRESSIONS),
+          line: 1,
+          message: hint,
+        },
+      ]
+    : [];
+  if (!raw.length) return { ok: !block, diagnostics: slackDiagnostics, ...maintenance };
   const rows = raw.filter((item) => !item.help?.includes("--suppress-all") || item.filename);
   const diagnostics = markChangedLines(
     cwd,
     base,
     (rows.length ? rows : raw).map((item) => lintDiagnostic(item, cwd)),
   );
-  const prefix = repositoryPrefix(cwd);
   const annotations =
-    ci && annotate && !strict ? await nativeAnnotations(runProcess, bin, prefix) : undefined;
+    ci && annotate && !strict && !block
+      ? await nativeAnnotations(runProcess, bin, prefix, stale)
+      : undefined;
   return {
     ok: false,
-    diagnostics: diagnostics.map((item) => ({
-      ...item,
-      file: item.file ? path.posix.join(prefix, item.file) : "",
-      line: item.line ?? 1,
-    })),
+    diagnostics: [
+      ...slackDiagnostics,
+      ...diagnostics.map((item) => ({
+        ...item,
+        file: item.file ? path.posix.join(prefix, item.file) : "",
+        line: item.line ?? 1,
+      })),
+    ],
+    ...maintenance,
     ...(annotations ? { annotations } : {}),
   };
 }
@@ -195,12 +222,15 @@ async function nativeAnnotations(
   runProcess: VerifyInvoke,
   bin: string,
   prefix: string,
+  stale: string | undefined,
 ): Promise<string[] | undefined> {
   const output = await runProcess(process.execPath, [bin, "--deny-warnings", "--format", "github"]);
   const property = escapeAnnotationProperty(prefix);
   const annotations = output.stdout
     .split(/\r?\n/)
     .filter((line) => /^::(?:error|warning|notice) (?:file|title)=/.test(line))
+    // Only replace the exact fileless error already identified in JSON.
+    .filter((line) => !stale || line !== `::error title=oxlint::${stale}`)
     .map((line) => line.replace(/^::(?:error|warning|notice) file=/, (start) => start + property));
   return annotations.length > 0 ? annotations : undefined;
 }

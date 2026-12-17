@@ -26,7 +26,11 @@ Local checks and CI pull requests compare the working tree with the merge base o
 
 In every mode verify passes the resolved comparison commit to size. Growth in a previously oversized file fails even if its legacy JSON entry was raised. A reduction passes immediately. Merge-base comparisons require shared history with the supplied base. [Size budgets](size.md)
 
-In every mode, when Oxlint reports only “There are suppressions that do not occur anymore.”, lint passes with a note in `checks[].notes` and a GitHub notice when annotations are enabled. Run [`od-harness baseline refresh`](ratchet.md#refresh-the-lint-baseline) from a clean worktree. New violations, warnings and unused disable directives still fail lint. The separate ratchet check still checks growth and missing files.
+When Oxlint reports unused suppressions, verify warns in `checks[].notes` and GitHub annotations by default. With only unused suppressions in CI, verify prunes a temporary copy to count them. If counting fails the warning still appears with “Count unavailable”. Local runs and reports mixed with real findings flag the slack without a count. New violations, warnings and unused disable directives still fail lint.
+
+To close the window for reusing a fixed violation, run `od-harness verify --ci --base "$HARNESS_BASE_REF" --baseline-slack error`. This fails lint with a `baseline-slack` diagnostic (exit 1) when Oxlint reports unused suppressions. Explicit `warn` and `error` require CI mode with lint enabled. Start with `warn`, then run [`od-harness baseline refresh`](ratchet.md#refresh-the-lint-baseline) from a clean worktree and commit the smaller baseline with the fix. Use `baseline refresh --check` for a read-only check. Ratchet still checks growth and missing files.
+
+For example, fixing one of two frozen findings leaves room for another finding under the same file and rule. Enforce pruning on the fixing PR. Once that room is filled, a count comparison cannot identify the replacement, including a replacement in the same PR.
 
 The `lint-scope` check guards alternate lint configs and ignored tracked files in every mode. To omit it for a run, pass `--skip lint-scope`.
 
@@ -165,7 +169,7 @@ Set repository-specific checks in the owner-reviewed `.harness/config.json`. A r
 Use `od-harness verify --ci --base "$base" --strict-checks --require-checks lint-scope,lint,size,ratchet` to distinguish findings from incomplete verification. Both flags are optional. Existing configurations keep their behavior without strict checks.
 
 - Strict mode rejects unknown keys under `verify`, duplicate check IDs and an empty check list. Repeat `--require-checks` or separate IDs with commas to require a minimum set before execution. Use exact report IDs such as `openapi-compat`, `tests/app` or `extra/docs`. Include this list in trusted CI configuration to catch a missing gate even if `lint-scope` still runs.
-- Exit 2 takes priority over findings. It covers failed preparation, zero tests reported by a runner, missing or inconsistent Vitest results and invalid Oxlint reports. Oxlint must return 0 with empty diagnostics or 1 with diagnostics. Annotations come from that same JSON scan. The unused suppression notice still passes.
+- Exit 2 takes priority over findings. It covers failed preparation, zero tests reported by a runner, missing or inconsistent Vitest results and invalid Oxlint reports. Oxlint must return 0 with empty diagnostics or 1 with diagnostics. Annotations come from that same JSON scan. Unused suppressions warn by default. With `--baseline-slack error`, they produce findings (raw exit 1, process exit 0 in advisory mode).
 - For `typecheck`, `extra` and custom `tests` commands, every nonzero exit means unverified unless the command declares its finding codes. For example, `{"id":"docs","run":"node check-docs.mjs","findingExitCodes":[1]}` treats 1 as a finding and 2 as an execution failure. Use integers from 1 through 125. Strict command results include `rawExit` when classified by exit code. Only declare codes the command reserves for findings. Wrap tools that reuse a code for startup errors and violations to check their output first.
 
 ## Output

@@ -270,6 +270,7 @@ describe("gates.yml gate script", () => {
   const STUBS = `stub() {
   echo "$*" >> "$LOG"
   if [ -n "$OX_OUTPUT" ] && [[ " $* " == *" oxlint "* ]]; then printf '%s' "$OX_OUTPUT"; return 1; fi
+  if [ -n "$REAL_VERIFY" ] && [[ " $* " == *" verify "* ]]; then node "$REAL_VERIFY" "\${@:4}"; return; fi
   if [ -n "$VERIFY_LOG" ] && [[ " $* " == *" verify "* ]]; then echo "$VERIFY_LOG"; fi
   if [ -n "$GATE_EXIT" ] && [[ " $* " == *" --format json "* ]]; then echo "$GATE_JSON"; return "$GATE_EXIT"; fi
   case " $* " in *" oxlint "*)
@@ -507,6 +508,44 @@ export -f stub pnpm npx
     });
     expect(run.status).toBe(status);
     expect(run.output).toContain("anymore." + ending);
+  });
+
+  it("reports a real verify slack warning as maintenance without changing the verdict", () => {
+    const repo = createRepo();
+    try {
+      repo.write(".oxlintrc.json", '{"rules":{"no-debugger":"error"}}');
+      repo.write("legacy.ts", "debugger;\ndebugger;\n");
+      repo.write("oxlint-suppressions.json", '{"legacy.ts":{"no-debugger":{"count":2}}}');
+      const env = {
+        ...report,
+        HARNESS_BASE_REF: repo.commit(),
+        HARNESS_USE_VERIFY: "true",
+        GITHUB_ACTIONS: "true",
+      };
+      repo.write("legacy.ts", "debugger;\n");
+      repo.commit("fix one violation without pruning");
+      const run = runGates({ ...env, REAL_VERIFY: path.join(root, "src/cli/index.ts") }, repo.dir);
+      expect(run.status, run.output).toBe(0);
+      expect(run.output).toContain("::warning title=oxlint::Warning: 1 unused suppression.");
+      expect(run.outputs).toContain("verdict=clean");
+      expect(run.outputs).toContain("has-notices=true");
+      expect(run.summary).toContain("baseline refresh");
+      repo.write("new.ts", "debugger;\n");
+      const mixed = runGates(
+        { ...env, REAL_VERIFY: path.join(root, "src/cli/index.ts") },
+        repo.dir,
+      );
+      expect(mixed.status, mixed.output).toBe(1);
+      expect(mixed.output).toContain("::error file=new.ts");
+      expect(mixed.outputs).toContain("verdict=findings");
+      expect(mixed.outputs).toContain("has-notices=true");
+      expect(mixed.summary).toContain("baseline refresh");
+      const unrelated = runGates({ ...env, VERIFY_LOG: "::warning title=oxlint::Warning: other." });
+      expect(unrelated.outputs).toContain("has-notices=false");
+      expect(unrelated.summary).not.toContain("baseline refresh");
+    } finally {
+      repo.cleanup();
+    }
   });
 
   it.each(["true", "false"])("separates maintenance from findings with advisory=%s", (advisory) => {

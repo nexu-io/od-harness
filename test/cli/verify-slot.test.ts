@@ -353,3 +353,34 @@ it.each(["missing", "worktree", "parent", "non-macOS"])(
     }
   },
 );
+
+it("applies the active verify thread budget to isolated slack counts", async () => {
+  const repo = createRepo();
+  const held = await acquireVerifySlot({ mode: "default" });
+  try {
+    repo.write("oxlint-suppressions.json", '{"legacy.ts":{"no-debugger":{"count":1}}}');
+    repo.write("node_modules/oxlint/package.json", '{"name":"oxlint"}');
+    repo.write(".harness/config.json", '{"verify":{"ratchet":false,"size":false}}');
+    repo.write(
+      "node_modules/oxlint/bin/oxlint",
+      `if (process.argv.includes("--prune-suppressions")) {
+        if (process.env.RAYON_NUM_THREADS !== "${Math.max(2, Math.floor(availableParallelism() / 2))}") process.exit(2);
+        require("node:fs").writeFileSync("oxlint-suppressions.json", "{}");
+      } else {
+        console.log(JSON.stringify({diagnostics: [{
+          filename: "", labels: [], message: "There are suppressions that do not occur anymore.",
+          help: "Run \`oxlint --prune-suppressions\` to remove unused suppressions."
+        }]}));
+        process.exit(1);
+      }`,
+    );
+    repo.commit();
+    repo.commit("CI head");
+    const result = runVerify(repo.dir, "--ci");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("1 unused suppression.");
+  } finally {
+    held?.release();
+    repo.cleanup();
+  }
+});

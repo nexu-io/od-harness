@@ -70,9 +70,11 @@ Commands:
     --strict-checks          Validate CI check selection, command exits and tool reports.
     --advisory               Emit strict CI results and allow verified findings.
     --result-file <path>     Write strict CI results to a new JSON file.
+    --baseline-slack warn|error  Warn (default) or fail on unused suppressions in CI.
     --evidence               Capture runtime evidence for matching local changes.
                              --no-slot  bypass host verification slots
-  baseline refresh           Prune unused lint suppressions in a clean working tree.
+  baseline refresh [--check] Prune unused lint suppressions in a clean working tree.
+                             --check  report unused suppressions without writing files
   baseline move <from> <to>  After moving files (git mv, staged), move their lint suppression
                              entries to the new paths. Each new file must be a rename git
                              sees (git diff -M${MOVE_SIMILARITY}% -l0), as ratchet requires.
@@ -106,7 +108,7 @@ Run from the repository root.`;
 }
 
 const VERIFY_USAGE =
-  "Usage: od-harness verify [--quick | --ci [--strict-checks] [--require-checks <ids>] [--advisory] [--result-file <path>]] [--evidence] [--base <ref> | --base-sha <sha>] [--skip lint-scope] [--no-slot] [--json | --format text|json|github]";
+  "Usage: od-harness verify [--quick | --ci [--baseline-slack warn|error] [--strict-checks] [--require-checks <ids>] [--advisory] [--result-file <path>]] [--evidence] [--base <ref> | --base-sha <sha>] [--skip lint-scope] [--no-slot] [--json | --format text|json|github]";
 
 /** An option's value, which must not be empty. */
 function nonEmpty(option: string, value: string): string {
@@ -174,6 +176,17 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
     const [sub, ...args] = rest;
     if (sub !== "report") throw new UsageError(`unknown hooks command "${sub ?? ""}"`);
     return runHooksReport(args);
+  }
+  if (
+    command === "baseline" &&
+    rest.length === 2 &&
+    rest[0] === "refresh" &&
+    rest[1] === "--help"
+  ) {
+    console.log(
+      "Usage: od-harness baseline refresh [--check]\nPrune unused suppressions in a clean working tree. Use --check to report them without writing files.",
+    );
+    return 0;
   }
   if (REPOSITORY_COMMANDS.some((candidate) => candidate === command)) requireWorkTree(cwd);
   if (command === "config-check") {
@@ -383,8 +396,9 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
   if (command === "baseline") {
     const [sub, ...args] = rest;
     if (sub === "refresh") {
-      if (args.length) throw new UsageError("baseline refresh takes no arguments");
-      return print("baseline refresh", runBaselineRefresh(cwd), "");
+      if (args.length && (args.length !== 1 || args[0] !== "--check"))
+        throw new UsageError("baseline refresh accepts only --check or --help");
+      return print("baseline refresh", runBaselineRefresh(cwd, args[0] === "--check"), "");
     }
     if (sub !== "move") throw new UsageError(`unknown baseline command "${sub ?? ""}"`);
     const { values, positionals } = parseArgs({

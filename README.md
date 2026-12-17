@@ -97,7 +97,7 @@ od-harness unused --base <ref>        no unused files, exports, dependencies tha
 od-harness compare --base <ref> --base-report <file> --head-report <file> [--side-by-side <verify.json>]
 od-harness comments --base <ref>      report excess added comment lines as a notice
 od-harness openapi-compat --base <ref> check OpenAPI 3.x specs for N <-> N-1 compatibility
-od-harness baseline refresh           prune unused lint suppressions in a clean working tree
+od-harness baseline refresh [--check] prune unused lint suppressions or check without writing
 od-harness baseline move <from> <to>  move lint suppression entries along with moved files
 od-harness init [--check]             generate or check repository agent configuration
 od-harness doctor                     check the installed version and Codex hook trust; list guardrail states
@@ -215,7 +215,7 @@ When checking whether `git push` would include an unpublished release tag, the h
 
 - Set [`advisory: true`](docs/adopting.md#advisory-adoption) in the workflow to report findings as warnings. Setup failures and unverified checks still fail the job.
 - [`od-harness adopt`](docs/adopting.md#start-with-advice) creates the lint and harness configs, a baseline and a pinned advisory workflow without installing agent hooks. For agent feedback, set [`hooks.mode`](docs/hooks.md#advisory-mode) to `"advisory"` and run `od-harness init`.
-- [`verify`](docs/verify.md) compares changes against the merge base of `HEAD` and the selected ref. Surplus lint suppressions alone now produce a note. Run [`od-harness baseline refresh`](docs/ratchet.md#refresh-the-lint-baseline) in a clean worktree to prune them.
+- [`verify`](docs/verify.md) compares changes against the merge base of `HEAD` and the selected ref. Surplus lint suppressions produce a warning by default. Use `verify --ci --base <ref> --baseline-slack error` to block them. Run [`od-harness baseline refresh`](docs/ratchet.md#refresh-the-lint-baseline) in a clean worktree to prune them.
 - Enable [`openapi-compat`](docs/openapi-compat.md) to check OpenAPI 3.x compatibility across versions.
 - Extend `base` with `test-http` to allow raw fetch and API paths in tests, or `node-runtime` to enable `allowLauncherEnv` and `allowPromisifiedProbes` in launcher code. Use [`ignoreFields`](docs/rules/no-cjk-literal.md#options) on `od/no-cjk-literal` and `od/no-locale-branch` to exempt specific data fields.
 

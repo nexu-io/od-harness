@@ -23,7 +23,7 @@ export function oxlintFailures(stdout: string, detail: string): OxlintDiagnostic
 }
 
 export const REFRESH_HINT =
-  "Unused suppressions. Run `od-harness baseline refresh` in a clean working tree and review the diff.";
+  "Baseline slack remains. Run `od-harness baseline refresh` in a clean working tree and review the diff.";
 
 export function maintenanceHint(row: OxlintDiagnostic): string | undefined {
   if (staleSuppression(row)) return REFRESH_HINT;

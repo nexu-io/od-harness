@@ -15,6 +15,7 @@ interface VerifyArgs {
   base?: string;
   "base-sha"?: string;
   skip?: string;
+  "baseline-slack"?: string;
   "no-slot"?: boolean;
   json?: boolean;
   format?: string;
@@ -27,6 +28,7 @@ export type VerifyOptions = {
   skipLintScope: boolean;
   strictChecks?: boolean;
   requireChecks?: string[];
+  baselineSlack?: "warn" | "error";
   noSlot: boolean;
 } & (
   | { mode: "ci"; base: string; exact: boolean }
@@ -47,6 +49,7 @@ export function parseVerifyArgs(args: string[]): VerifyArgs {
       base: { type: "string" },
       "base-sha": { type: "string" },
       skip: { type: "string" },
+      "baseline-slack": { type: "string" },
       "no-slot": { type: "boolean" },
       json: { type: "boolean" },
       format: formatOption,
@@ -62,6 +65,9 @@ export function verifyOptions(values: VerifyArgs): VerifyOptions {
   if (values.skip !== undefined && values.skip !== "lint-scope") {
     throw new UsageError("--skip accepts lint-scope");
   }
+  const slack = values["baseline-slack"];
+  if (slack !== undefined && (!values.ci || (slack !== "warn" && slack !== "error")))
+    throw new UsageError("use --baseline-slack warn|error with --ci");
   const exact = values["base-sha"] !== undefined;
   if (exact && !values.ci) throw new UsageError("--base-sha requires --ci");
   if (exact && values.base !== undefined)
@@ -95,7 +101,7 @@ export function verifyOptions(values: VerifyArgs): VerifyOptions {
   if (values.ci) {
     if (base === undefined)
       throw new UsageError("verify --ci requires --base <ref> or --base-sha <sha>");
-    return { ...options, mode: "ci", base, exact };
+    return { ...options, mode: "ci", base, exact, ...(slack && { baselineSlack: slack }) };
   }
   const mode: LocalVerifyMode = values.quick ? "quick" : "default";
   return { ...options, mode, base };
