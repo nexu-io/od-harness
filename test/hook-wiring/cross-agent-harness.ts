@@ -21,7 +21,8 @@ import { AGY_SETTINGS, CODEX_SETTINGS, claudeSettings } from "../../src/cli/agen
 import { childEnv } from "../../src/cli/child-env.ts";
 import type { AgentKind } from "../../src/hook/types.ts";
 import type { Answer, CorpusCase } from "./cross-agent-corpus.ts";
-import { runHookProcess, type HookResult } from "./run-hook.ts";
+import { measure } from "./hook-timing.ts";
+import { runHookProcess, type HookResult, type ProcessTiming } from "./run-hook.ts";
 
 const entry = new URL("../../src/hook/runtime/index.ts", import.meta.url);
 
@@ -84,8 +85,13 @@ export class Fixture {
   readonly root: string = path.join(this.sandbox, "repo");
   readonly tmp: string = path.join(this.sandbox, "tmp");
   private seen = 0;
+  private readonly timingDir = childEnv({})["OD_HARNESS_TEST_TIMINGS"];
+  private readonly coldShell: "cmd" | "powershell" | undefined;
+  mode = "default";
+  private calls = { cc: 0, codex: 0 };
 
-  constructor(template?: Fixture) {
+  constructor(template?: Fixture, coldShell?: "cmd" | "powershell") {
+    this.coldShell = coldShell;
     mkdirSync(this.root);
     mkdirSync(this.tmp, { mode: 0o700 });
     this.write(
@@ -96,9 +102,15 @@ export class Fixture {
         exports: { "./hook": "./hook.mjs", "./package.json": "./package.json" },
       }),
     );
+    const probe = new URL("./timing-probe.ts", import.meta.url);
     this.write(
       "node_modules/@opendesignai/harness/hook.mjs",
-      `export { runHook } from ${JSON.stringify(entry.href)}`,
+      this.timingDir
+        ? `export async function runHook(a,e) {
+            const target = a !== "agy" && e.startsWith("pre-") ? ${JSON.stringify(probe.href)} : ${JSON.stringify(entry.href)};
+            return (await import(target)).runHook(a,e);
+          }`
+        : `export { runHook } from ${JSON.stringify(entry.href)}`,
     );
     const oxlint = createRequire(import.meta.url).resolve("oxlint/package.json");
     symlinkSync(path.dirname(oxlint), path.join(this.root, "node_modules/oxlint"), "junction");
@@ -203,13 +215,15 @@ export class Fixture {
     return { cwd, session_id: "corpus", tool_use_id: id, tool_name: tool, tool_input: input };
   }
 
-  run(agent: AgentKind, hook: Hook, payload: Json): Promise<HookResult> {
+  run(agent: AgentKind, hook: Hook, payload: Json, timing?: ProcessTiming): Promise<HookResult> {
     return runHookProcess(hook.command, hook.args ? [...hook.args] : [], {
+      ...(timing && { timing }),
       shell: hook.args === undefined,
       cwd: agent === "agy" ? path.join(this.root, ".agents") : this.root,
       env: childEnv({
         CLAUDE_PROJECT_DIR: this.root,
         OD_HARNESS_BASE: "",
+        ...(this.coldShell && { NODE_COMPILE_CACHE: path.join(this.tmp, "compile") }),
         TMPDIR: this.tmp,
         TEMP: this.tmp,
         TMP: this.tmp,
@@ -230,13 +244,34 @@ export class Fixture {
     const payload = { ...this.payload(agent, item), ...fields };
     const event =
       agent === "agy" ? { hookEventName: "PreToolUse" } : { hook_event_name: "PreToolUse" };
-    const result = await this.run(agent, route(agent, "PreToolUse", toolOf(agent, item)), {
-      ...payload,
-      ...event,
-    });
-    if (result.status !== 0 || result.stderr !== "")
-      throw new Error(`${agent} ${item.id}: exit ${result.status}, stderr ${result.stderr}`);
-    return { ...answer(agent, result.stdout), audit: this.nextRecord(agent) };
+    let hook = route(agent, "PreToolUse", toolOf(agent, item));
+    if (agent === "codex" && this.coldShell === "powershell") {
+      // Reserve stdin for the real payload. Pass the generated command unchanged.
+      const encoded = Buffer.from(hook.command + "\nexit $LASTEXITCODE", "utf16le").toString(
+        "base64",
+      );
+      hook = {
+        command: "powershell.exe",
+        args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+      };
+    }
+    const run = (timing?: ProcessTiming) => this.run(agent, hook, { ...payload, ...event }, timing);
+    const observe = (result: HookResult) => {
+      if (result.status !== 0 || result.stderr !== "")
+        throw new Error(`${agent} ${item.id}: exit ${result.status}, stderr ${result.stderr}`);
+      return { ...answer(agent, result.stdout), audit: this.nextRecord(agent) };
+    };
+    if (!this.timingDir || agent === "agy") return observe(await run());
+    const launcher =
+      agent === "cc" ? "exec" : (this.coldShell ?? (process.platform === "win32" ? "cmd" : "sh"));
+
+    return measure(
+      this.timingDir,
+      this.tmp,
+      { agent, id: item.id, mode: this.mode, launcher, call: ++this.calls[agent] },
+      run,
+      observe,
+    );
   }
 
   /** A post-tool call for the same case, with "done" as the tool's own result. */
