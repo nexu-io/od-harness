@@ -55,6 +55,10 @@ on:
         description: Run `od-harness unused --base "$HARNESS_BASE_REF"` (no new unused files, exports or dependencies, knip). Off by default in v1; the caller turns it on.
         type: boolean
         default: false
+      resolve-comparison-base:
+        description: Use the workflow revision's verify comparison for standalone clones, unused and OpenAPI. Requires full history and a distinct event base. Extra commands see HARNESS_COMPARISON_BASE and the original HARNESS_BASE_REF and HARNESS_EVENT_BASE_REF.
+        type: boolean
+        default: false
       openapi-compat:
         description: Run `od-harness openapi-compat --base "$HARNESS_BASE_REF"` (OpenAPI 3.x cross-version compatibility gate). Off by default in v1; the caller turns it on.
         type: boolean
@@ -239,6 +243,9 @@ jobs:
 
       - name: Resolve base ref
         env:
+          HARNESS_RESOLVE_BASE: ${{ inputs.resolve-comparison-base }}
+          WORKFLOW_REPOSITORY: ${{ fromJSON(toJSON(job)).workflow_repository }}
+          WORKFLOW_SHA: ${{ steps.harness-source.outputs.workflow-sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE: ${{ github.event.before }}
@@ -247,8 +254,38 @@ jobs:
           if [ -z "$base" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
             base="$PUSH_BEFORE"
           fi
+          if [ "$HARNESS_RESOLVE_BASE" = true ]; then
+            # Reuse the workflow commit's verify resolver. The caller checkout and its installed
+            # package may have a different revision. Keep event inputs intact for later commands.
+            if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] || [ "$base" = "0000000000000000000000000000000000000000" ] ||
+               [ "$(git rev-parse --is-shallow-repository)" != false ]; then
+              echo "::error title=harness-gates::A comparison needs an event base SHA and full history (fetch-depth 0)."
+              exit 2
+            fi
+            resolver=$(mktemp -d "$RUNNER_TEMP/od-harness-base.XXXXXXXX")
+            trap 'rm -rf "$resolver"' EXIT
+            for file in git.ts child-env.ts; do
+              curl --fail --silent --show-error --retry 3 --retry-all-errors --output "$resolver/$file" \
+                "https://raw.githubusercontent.com/$WORKFLOW_REPOSITORY/$WORKFLOW_SHA/src/cli/$file" || exit 2
+            done
+            if ! comparison=$(node --input-type=module -e '
+              import { pathToFileURL } from "node:url";
+              const { comparisonBase, resolveRef } = await import(pathToFileURL(process.argv[1]));
+              const cwd = process.cwd();
+              const comparison = comparisonBase(cwd, process.argv[2]);
+              if (comparison === resolveRef(cwd, "HEAD")) process.exit(2);
+              console.log(comparison);
+            ' "$resolver/git.ts" "$base") || ! [[ "$comparison" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error title=harness-gates::Cannot determine a distinct comparison commit for the event base."
+              exit 2
+            fi
+            echo "HARNESS_EVENT_BASE_REF=$base" >> "$GITHUB_ENV"
+            echo "HARNESS_COMPARISON_BASE=$comparison" >> "$GITHUB_ENV"
+            echo "Comparison base for clones, unused and openapi-compat: $comparison"
+          else
+            echo "Base ref for size, ratchet, clones and unused: ${base:-HEAD}"
+          fi
           echo "HARNESS_BASE_REF=${base:-HEAD}" >> "$GITHUB_ENV"
-          echo "Base ref for size, ratchet, clones and unused: ${base:-HEAD}"
 
       # Keep the original failure and report even if the caller directory is missing.
       - name: Report unavailable gates
@@ -280,6 +317,7 @@ jobs:
           HARNESS_RATCHET: ${{ inputs.ratchet }}
           HARNESS_CLONES: ${{ inputs.clones }}
           HARNESS_UNUSED: ${{ inputs.unused }}
+          HARNESS_RESOLVE_BASE: ${{ inputs.resolve-comparison-base }}
           HARNESS_OPENAPI_COMPAT: ${{ inputs.openapi-compat }}
           HARNESS_KNOWN_ISSUES: ${{ inputs.known-issues }}
           HARNESS_MASKING: ${{ inputs.masking }}
@@ -382,14 +420,16 @@ jobs:
             if [ "$HARNESS_RATCHET" = true ]; then
               commands+=("$run_bin od-harness ratchet --base \"\$HARNESS_BASE_REF\"")
             fi
+            optional_base="\$HARNESS_BASE_REF"
+            if [ "$HARNESS_RESOLVE_BASE" = true ]; then optional_base="\$HARNESS_COMPARISON_BASE"; fi
             if [ "$HARNESS_CLONES" = true ]; then
-              commands+=("$run_bin od-harness clones --base \"\$HARNESS_BASE_REF\"")
+              commands+=("$run_bin od-harness clones --base \"$optional_base\"")
             fi
             if [ "$HARNESS_UNUSED" = true ]; then
-              commands+=("$run_bin od-harness unused --base \"\$HARNESS_BASE_REF\"")
+              commands+=("$run_bin od-harness unused --base \"$optional_base\"")
             fi
             if [ "${HARNESS_OPENAPI_COMPAT:-false}" = true ]; then
-              commands+=("$run_bin od-harness openapi-compat --base \"\$HARNESS_BASE_REF\"")
+              commands+=("$run_bin od-harness openapi-compat --base \"$optional_base\"")
             fi
           fi
           gate_count=${#commands[@]}
