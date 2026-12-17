@@ -194,14 +194,23 @@ export function ruleChanges(cwd: string, commit: string, lintConfig: string): Ru
   };
 }
 
-// Match only the known launcher globs. An unrelated later pattern might cover
-// some or all of them, so stop there instead of guessing at glob containment.
+const launcherPaths = ["**/desktop/src/**", "**/electron/**", "**/launchers/**"];
+
+// A single file cannot replace a whole launcher override. A glob rooted in a
+// different directory still leaves the top-level launcher uncovered. Treat
+// other patterns conservatively instead of guessing at glob containment.
+function mayCoverLauncher(file: unknown, launcher: string): boolean {
+  if (typeof file !== "string") return true;
+  if (launcherPaths.includes(file) || !/[*?[\]{}()!\\]/.test(file)) return false;
+  const directory = /^(?:\.\/)?([\w-]+)\//.exec(file)?.[1];
+  return !directory || launcher.startsWith(`**/${directory}/`);
+}
+
 export function checkLauncherOptions(cwd: string): string[] {
   const bin = oxlintBin(cwd);
   if (!bin) throw new EnvironmentError("Install Oxlint before checking the configuration.");
   const view = printConfig(bin, path.resolve(cwd, ".oxlintrc.json"));
   if (typeof view === "string") throw new EnvironmentError(`oxlint --print-config failed: ${view}`);
-  const paths = ["**/desktop/src/**", "**/electron/**", "**/launchers/**"];
   const errors: string[] = [];
   for (const [rule, flag, key] of [
     ["od/no-process-env", "allowLauncherEnv", "registry"],
@@ -209,11 +218,14 @@ export function checkLauncherOptions(cwd: string): string[] {
   ] as const) {
     const root = view.rules[rule];
     if (!Array.isArray(root) || !isOn(root) || !Object.hasOwn(record(root[1]), key)) continue;
-    const remaining = new Set(paths);
+    const remaining = new Set(launcherPaths);
     for (const { files, rules } of view.overrides.toReversed()) {
       if (!Object.hasOwn(rules, rule)) continue;
-      if (!Array.isArray(files) || !files.every((file) => paths.includes(file))) break;
-      const active = files.filter((file) => remaining.delete(file));
+      if (!Array.isArray(files)) break;
+      const active = launcherPaths.filter((glob) => files.includes(glob) && remaining.delete(glob));
+      for (const glob of remaining) {
+        if (files.some((file) => mayCoverLauncher(file, glob))) remaining.delete(glob);
+      }
       const setting = rules[rule];
       if (!active.length || !Array.isArray(setting) || !isOn(setting)) continue;
       const options = record(setting[1]);

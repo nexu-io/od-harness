@@ -1,9 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { type Diagnostic, ruleOf } from "../scripts/lib/oxlint-diagnostics.ts";
 import type { OxlintConfig } from "../src/config.ts";
 
@@ -11,6 +11,9 @@ const require = createRequire(import.meta.url);
 const oxlint = path.join(path.dirname(require.resolve("oxlint/package.json")), "bin/oxlint");
 const root = path.resolve(import.meta.dirname, "..");
 const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "od-product-options-")));
+beforeAll(() => {
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+});
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 function lint(
@@ -158,6 +161,70 @@ it("can scope copy checks by path and field without losing UI labels", () => {
   ).toEqual({ status: 1, hits: copyHits(file + ":2") });
 });
 
+function check() {
+  return spawnSync(process.execPath, [path.join(root, "src/cli/index.ts"), "config-check"], {
+    cwd: dir,
+    encoding: "utf8",
+  });
+}
+
+const exemptions: OxlintConfig["overrides"] = [
+  { files: ["shared/env.ts"], rules: { "od/no-process-env": "off" } },
+  { files: ["scripts/build.ts"], rules: { "od/no-swallowed-catch": "off" } },
+];
+
+it.each([false, true])(
+  "checks launcher options past file exemptions (strict cleanup: %s)",
+  (strict) => {
+    const read = "export const p = process.env.PORT;";
+    const close = "try { stream.close(); } catch {}";
+    const rules: OxlintConfig["rules"] = {
+      "od/no-process-env": ["error", { registry: "shared/env.ts" }],
+    };
+    if (strict) rules["od/no-swallowed-catch"] = ["error", { cleanupCallees: [] }];
+    const result = lint(
+      {
+        "shared/env.ts": read,
+        "electron/main.ts": strict ? read + "\n" + close : read,
+        ...(strict ? { "scripts/build.ts": close } : {}),
+      },
+      ["node-runtime"],
+      strict ? exemptions : exemptions.slice(0, 1),
+      rules,
+    );
+    expect(result.hits).toEqual(["electron/main.ts:1 od/no-process-env"]);
+    expect(result.registries?.[0]).not.toContain("shared/env.ts");
+    const conflict = check();
+    expect(conflict.status, conflict.stderr).toBe(1);
+    expect(conflict.stderr).toContain("od/no-process-env replaces root registry");
+    expect(conflict.stderr.includes("od/no-swallowed-catch replaces root cleanupCallees")).toBe(
+      strict,
+    );
+  },
+);
+
+it("resolves later overrides separately for each launcher and skips uncertain coverage", () => {
+  const rules: OxlintConfig["rules"] = {
+    "od/no-swallowed-catch": ["error", { cleanupCallees: [] }],
+  };
+  const files = { "launchers/start.ts": "try { stream.close(); } catch {}" };
+  const off = { "od/no-swallowed-catch": "off" } as const;
+  lint(
+    files,
+    ["node-runtime"],
+    [
+      { files: ["**/electron/**", "shared/env.ts"], rules: off },
+      { files: ["desktop/**/*", "e2e/*.ts"], rules: off },
+    ],
+    rules,
+  );
+  const conflict = check();
+  expect(conflict.status, conflict.stderr).toBe(1);
+  expect(conflict.stderr).toContain("replaces root cleanupCallees for **/launchers/**.");
+  lint(files, ["node-runtime"], [{ files: ["**/*"], rules: off }], rules);
+  expect(check().status).toBe(0);
+});
+
 it("diagnoses replaced launcher options and preserves strict cleanup and registry in the documented override", () => {
   const dirs = ["desktop/src", "electron", "launchers", "desktop/main", "src"];
   const files = Object.fromEntries(
@@ -166,12 +233,6 @@ it("diagnoses replaced launcher options and preserves strict cleanup and registr
       "export const port = process.env.PORT;\ntry { customCleanup() } catch {}\ntry { stream.close() } catch {}",
     ]),
   );
-  const check = () =>
-    spawnSync(process.execPath, [path.join(root, "src/cli/index.ts"), "config-check"], {
-      cwd: dir,
-      encoding: "utf8",
-    });
-  expect(spawnSync("git", ["init", "-q"], { cwd: dir }).status).toBe(0);
   const rules: OxlintConfig["rules"] = {
     "od/no-process-env": ["error", { registry: "shared/env.ts" }],
     "od/no-swallowed-catch": ["error", { cleanupCallees: [] }],
@@ -187,7 +248,7 @@ it("diagnoses replaced launcher options and preserves strict cleanup and registr
   const merged = JSON.parse(
     page.split("## Combining launcher options")[1]!.split("```json")[1]!.split("```")[0]!.trim(),
   );
-  const after = lint(files, ["node-runtime"], [merged], rules);
+  const after = lint(files, ["node-runtime"], [merged, ...exemptions], rules);
   expect(after.hits).toEqual(
     dirs
       .flatMap((d) => [
