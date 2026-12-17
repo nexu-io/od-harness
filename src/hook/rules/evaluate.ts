@@ -190,7 +190,6 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
   };
 }
 
-/** Extract target files and per-file patch snippets from Codex `apply_patch` input. */
 /** A unified diff header path without its `a/` or `b/` prefix and timestamp; null for /dev/null. */
 function unifiedPath(text: string): string | null {
   const file = text.replace(/\t.*$/, "").trim();
@@ -227,6 +226,86 @@ function gitHeaderPaths(rest: string): { paths: string[]; exact: boolean } {
     : { paths: [rest], exact: false };
 }
 
+// Codex 0.177.4 uses Rust str::trim, whose whitespace includes U+0085 and excludes U+FEFF.
+function trimPatchLine(line: string, keepIndent = false): string {
+  let end = line.length;
+  while (end > 0 && /\p{White_Space}/u.test(line.charAt(end - 1))) end--;
+  const text = line.slice(0, end);
+  return keepIndent ? text : text.replace(/^\p{White_Space}+/u, "");
+}
+
+interface PatchFile {
+  kind: string;
+  path: string;
+  move?: string;
+  snippet: string[];
+  chunk: "none" | "empty" | "body" | "eof";
+}
+
+/**
+ * Read the body between the patch markers as in codex-rs/apply-patch/src/streaming_parser.rs.
+ * Never expose a partial list to the adapter. No targets makes PreToolUse fail closed.
+ */
+function codexTargets(body: readonly string[]): EditTarget[] {
+  const targets: EditTarget[] = [];
+  let file: PatchFile | undefined;
+  let hasEnvironment = false;
+  const finishFile = (): boolean => {
+    if (!file) return true;
+    if (file.kind === "Update" && (file.chunk === "none" || file.chunk === "empty")) return false;
+    const inserted = file.snippet
+      .filter((line) => line.startsWith("+"))
+      .map((line) => line.slice(1))
+      .join("\n");
+    targets.push({
+      path: file.path,
+      inserted,
+      contentHint: file.snippet.join("\n"),
+      ...(file.kind !== "Update" || file.move ? { fullOverwrite: true } : {}),
+    });
+    if (file.move) targets.push({ path: file.move, inserted, fullOverwrite: true });
+    return true;
+  };
+
+  for (const line of body) {
+    // A leading space in an Update is context, even before a literal file header.
+    const marker = trimPatchLine(line, file?.kind === "Update");
+    if (!file && marker.startsWith("*** Environment ID:")) {
+      if (hasEnvironment || !trimPatchLine(marker.slice("*** Environment ID:".length))) return [];
+      hasEnvironment = true;
+      continue;
+    }
+    const header = /^\*\*\* (Add|Delete|Update) File: (.+)$/s.exec(marker);
+    if (header?.[1] && header[2]) {
+      if (!finishFile()) return [];
+      file = { kind: header[1], path: header[2], snippet: [], chunk: "none" };
+      continue;
+    }
+    if (!file || file.kind === "Delete") return [];
+    if (file.kind === "Add") {
+      if (!line.startsWith("+")) return [];
+    } else if (marker.startsWith("*** Move to: ")) {
+      if (file.move || file.chunk !== "none") return [];
+      file.move = marker.slice("*** Move to: ".length);
+      continue;
+    } else if (marker === "@@" || marker.startsWith("@@ ")) {
+      if (file.chunk === "empty") return [];
+      file.chunk = "empty";
+    } else if (file.chunk === "eof") {
+      if (marker === "") continue;
+      return [];
+    } else if (marker === "*** End of File") {
+      if (file.chunk === "empty") return [];
+      if (file.chunk === "body") file.chunk = "eof";
+    } else {
+      if (line !== "" && !/^[ +-]/.test(line)) return [];
+      file.chunk = "body";
+    }
+    file.snippet.push(line);
+  }
+  return finishFile() ? targets : [];
+}
+
 /**
  * Targets of a Codex `apply_patch` call, in patch order. Adding, deleting or moving a file replaces
  * all of its content (`fullOverwrite`), as a whole-file write does on the other agents. Unified
@@ -234,41 +313,26 @@ function gitHeaderPaths(rest: string): { paths: string[]; exact: boolean } {
  * lines counted by their `@@` header are never read as file headers.
  */
 export function extractApplyPatchTargets(patchText: string): EditTarget[] {
+  const text = trimPatchLine(patchText);
+  if (text.startsWith("***") || text.startsWith("<<")) {
+    let lines = text.split(/\r?\n/);
+    if (["<<EOF", "<<'EOF'", '<<"EOF"'].includes(lines[0] ?? "")) {
+      if (!lines.at(-1)?.endsWith("EOF")) return [];
+      lines = lines.slice(1, -1);
+    }
+    if (trimPatchLine(lines[0] ?? "") !== "*** Begin Patch") return [];
+    if (trimPatchLine(lines.at(-1) ?? "") !== "*** End Patch") return [];
+    return codexTargets(lines.slice(1, -1));
+  }
+
+  const lines = patchText.split(/\r?\n/);
   const targets: EditTarget[] = [];
-  const lines = patchText.replaceAll("\r\n", "\n").split("\n");
-  let currentPath: string | null = null;
-  let currentWhole = false;
-  let currentMove: string | null = null;
-  let currentSnippet: string[] = [];
   const unified: { section: UnifiedSection | null; old: number; new: number } = {
     section: null,
     old: 0,
     new: 0,
   };
 
-  const flush = (): void => {
-    if (currentPath !== null) {
-      targets.push({
-        path: currentPath,
-        inserted: currentSnippet
-          .filter((l) => l.startsWith("+"))
-          .map((l) => l.slice(1))
-          .join("\n"),
-        contentHint: currentSnippet.join("\n"),
-        ...(currentWhole ? { fullOverwrite: true } : {}),
-      });
-      if (currentMove !== null)
-        targets.push({
-          path: currentMove,
-          inserted: targets.at(-1)?.inserted ?? "",
-          fullOverwrite: true,
-        });
-    }
-    currentPath = null;
-    currentWhole = false;
-    currentMove = null;
-    currentSnippet = [];
-  };
   const close = (): void => {
     const { section } = unified;
     if (section) {
@@ -312,25 +376,12 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
       unified.old = 0;
       unified.new = 0;
     }
-    const match = /^\*\*\*\s+(Update|Add|Delete)\s+File:\s+(.+)$/.exec(line);
-    if (match?.[2]) {
-      flush();
+    if (trimPatchLine(line).startsWith("*** ")) {
+      // A unified diff can have a native fragment after its last counted hunk.
+      if (!section) return [];
       close();
-      currentPath = match[2].trim();
-      // Adding over an existing file or deleting one replaces all of its content.
-      currentWhole = match[1] !== "Update";
-      continue;
-    }
-    const moveMatch = /^\*\*\*\s+Move\s+to:\s+(.+)$/.exec(line);
-    if (moveMatch?.[1] && currentPath !== null) {
-      // The source loses its content and the destination receives all of it.
-      currentWhole = true;
-      currentMove = moveMatch[1].trim();
-      continue;
-    }
-    if (currentPath !== null) {
-      currentSnippet.push(line);
-      continue;
+      const tail = codexTargets(lines.slice(index));
+      return tail.length > 0 ? [...targets, ...tail] : [];
     }
     if (line.startsWith("diff --git ")) {
       const opened = open();
@@ -368,7 +419,6 @@ export function extractApplyPatchTargets(patchText: string): EditTarget[] {
       unified.new = Number(hunk[2] ?? 1);
     }
   }
-  flush();
   close();
   return targets;
 }

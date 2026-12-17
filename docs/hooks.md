@@ -373,6 +373,11 @@ later in an interactive editor or filled remotely is outside the pre-tool payloa
 
 Paths are normalized (POSIX `/` and Windows `\` separators, `.` and `..` resolution, case-insensitive comparison on `darwin` and `win32`) against realpath-resolved `repoRoot` and `cwd` supplied by the caller.
 
+For Codex `apply_patch`, the hook checks every file, including both ends of a move.
+It follows Codex 0.177.4 in accepting indented file headers at the start and after
+an addition or deletion. Inside an update, a leading space marks a context line.
+PreToolUse denies the whole call if the native patch is incomplete or malformed.
+
 ### D-class (denied through every channel: shell and edit tools)
 
 - Lint suppressions and the legacy size file remain protected from direct edits during migration. These paths are `oxlint-suppressions.json` and `.harness/size-baseline.json`.
