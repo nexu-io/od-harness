@@ -210,18 +210,22 @@ export interface PipeToInterpreter {
   readonly raw: string;
 }
 
+export interface WrapperDirectory {
+  cwdOverride?: string;
+  cwdUnknown?: boolean;
+}
+
 /** Mutable sinks a wrapper parser appends to while it strips a wrapper command. */
 export interface WrapperCollector {
   readonly extraAssignments: AnalyzedEnvAssignment[];
   readonly nestedScripts: { script: string | null; raw: string }[];
-  readonly extraCommands: { args: readonly ResolvedArg[]; raw: string }[];
+  readonly extraCommands: (WrapperDirectory & { args: readonly ResolvedArg[]; raw: string })[];
 }
 
 /** Result of stripping one wrapper: where the wrapped command starts in the wrapper's arguments. */
-export interface WrapperStep {
+export interface WrapperStep extends WrapperDirectory {
   readonly nextIndex: number;
   readonly queryOnly?: boolean;
-  readonly cwdOverride?: string;
   /** Command the wrapper runs when no command follows (`sudo -s` starts a shell reading stdin). */
   readonly impliedCommand?: string;
 }

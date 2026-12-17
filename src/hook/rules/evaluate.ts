@@ -143,7 +143,7 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
     ) {
       evaluatePackageManagerCommand(cmd, ctx, verdicts);
     } else if (cmd.name === "oxlint" || cmd.name === "od-harness") {
-      evaluateOxlintOrHarnessCommand(cmd, ctx, verdicts);
+      evaluateOxlintOrHarnessCommand(cmd, ctx, verdicts, analysis);
     } else if (
       cmd.name === "rm" ||
       cmd.name === "mv" ||

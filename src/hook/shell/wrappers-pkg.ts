@@ -2,7 +2,7 @@
 import { resolvePackageManagerCommand } from "../rules/pm-commands.ts";
 import { isLongOption } from "./options.ts";
 import { readPackageOption } from "./package-options.ts";
-import type { ResolvedArg, WrapperCollector, WrapperStep } from "./types.ts";
+import type { ResolvedArg, WrapperCollector, WrapperDirectory, WrapperStep } from "./types.ts";
 import { skipOptions } from "./wrapper-options.ts";
 
 /**
@@ -212,18 +212,43 @@ export function isImplicitPackageCommand(manager: string, command: string): bool
   );
 }
 
+function trackDirectory(
+  manager: string,
+  directory: WrapperDirectory,
+  option: NonNullable<ReturnType<typeof readPackageOption>>,
+) {
+  if (manager === "npm") {
+    // npm exec and npx use --prefix/-C for package lookup and run in the caller's cwd.
+    // Workspace selection can move execution. npm run resolves its own script directory.
+    if (option.filter || option.flag === "--workspaces" || option.flag === "-ws") {
+      directory.cwdUnknown = true;
+    }
+    return;
+  }
+  if (option.directory) {
+    if (option.operand) directory.cwdOverride = option.operand;
+    else directory.cwdUnknown = true;
+  }
+  if (
+    option.filter ||
+    ["-r", "--recursive", "-w", "--workspace-root", "--workspaces", "-ws"].includes(option.flag)
+  ) {
+    directory.cwdUnknown = true;
+  }
+}
+
 function leadingPackageOptions(manager: string, rest: readonly ResolvedArg[], start = 0) {
   let nextIndex = start;
-  let cwdOverride: string | undefined;
+  const directory: WrapperDirectory = {};
   for (
     let option = readPackageOption(manager, rest, nextIndex);
     option;
     option = readPackageOption(manager, rest, nextIndex)
   ) {
-    if (option.directory) cwdOverride = option.operand ?? undefined;
+    trackDirectory(manager, directory, option);
     nextIndex = option.nextIndex;
   }
-  return { nextIndex, cwdOverride };
+  return { nextIndex, directory };
 }
 
 function staticScript(args: readonly ResolvedArg[]): { script: string | null; raw: string } {
@@ -234,7 +259,7 @@ function staticScript(args: readonly ResolvedArg[]): { script: string | null; ra
   };
 }
 
-/** `npx`, `bunx` and `uvx`: options, `-c`/`--call <script>`, then the binary. */
+/** `bunx` and `uvx`: options, `-c`/`--call <script>`, then the binary. */
 export function consumeNpxLike(rest: readonly ResolvedArg[], sink: WrapperCollector): WrapperStep {
   const valueFlags = new Set(["-p", "--package", "--from", "--with", "--python"]);
   return skipOptions(rest, valueFlags, {
@@ -287,6 +312,7 @@ function consumePnpmExec(
   rest: readonly ResolvedArg[],
   start: number,
   sink: WrapperCollector,
+  directory: WrapperDirectory,
 ): number {
   let next = start;
   while (next < rest.length) {
@@ -305,6 +331,7 @@ function consumePnpmExec(
     }
     const option = readPackageOption("pnpm", rest, next);
     if (!option) return next;
+    trackDirectory("pnpm", directory, option);
     next = option.nextIndex;
   }
   return next;
@@ -314,13 +341,13 @@ export function consumePnpm(
   rest: readonly ResolvedArg[],
   sink: WrapperCollector,
 ): WrapperStep | null {
-  const { nextIndex, cwdOverride } = leadingPackageOptions("pnpm", rest);
-  const withCwd = cwdOverride ? { cwdOverride } : {};
+  const { nextIndex, directory } = leadingPackageOptions("pnpm", rest);
   let k = nextIndex;
   let sub = rest[k]?.value;
   if (sub === null || sub === undefined) return null;
   // `pnpm recursive exec ...` (also `pnpm m`, `pnpm multi`) runs the next command in every project.
   if (resolvePackageManagerCommand("pnpm", sub) === "recursive") {
+    directory.cwdUnknown = true;
     k = leadingPackageOptions("pnpm", rest, k + 1).nextIndex;
     sub = rest[k]?.value;
     if (sub === null || sub === undefined) return null;
@@ -330,13 +357,14 @@ export function consumePnpm(
     return { nextIndex: rest.length, queryOnly: true };
   }
   if (command === "exec" || command === "dlx") {
-    return { nextIndex: consumePnpmExec(rest, k + 1, sink), ...withCwd };
+    const next = consumePnpmExec(rest, k + 1, sink, directory);
+    return { nextIndex: next, ...directory };
   }
   if (isImplicitPackageCommand("pnpm", sub)) {
     // Implicit exec: `pnpm <bin> ...` runs the binary (or a package script of the same name).
     // pnpm stays the analyzed command too, so a builtin missing from the list keeps its rules.
     const args = rest.slice(k);
-    sink.extraCommands.push({ args, raw: args.map((a) => a.raw).join(" ") });
+    sink.extraCommands.push({ ...directory, args, raw: args.map((a) => a.raw).join(" ") });
   }
   return null;
 }
@@ -370,14 +398,24 @@ export function consumeNpm(
   rest: readonly ResolvedArg[],
   sink: WrapperCollector,
 ): WrapperStep | null {
-  const { nextIndex: k } = leadingPackageOptions("npm", rest);
+  const { nextIndex: k, directory } = leadingPackageOptions("npm", rest);
   const sub = rest[k]?.value;
   if (requestsPackageHelp("npm", rest)) {
     return { nextIndex: rest.length, queryOnly: true };
   }
   // npm resolves abbreviations and aliases (`npm exe`, `npm x`) before running the command.
   if (!sub || resolvePackageManagerCommand("npm", sub) !== "exec") return null;
-  let next = k + 1;
+  return consumeNpmExec(rest, sink, k + 1, directory);
+}
+
+/** npx shares npm exec's prefix and workspace selection. */
+export function consumeNpmExec(
+  rest: readonly ResolvedArg[],
+  sink: WrapperCollector,
+  start = 0,
+  directory: WrapperDirectory = {},
+): WrapperStep {
+  let next = start;
   while (next < rest.length) {
     const v = rest[next]?.value;
     if (v === "--") {
@@ -387,27 +425,25 @@ export function consumeNpm(
     if (v === "-c" || isLongOption(v, "--call")) {
       const s = rest[next + 1];
       sink.nestedScripts.push({ script: s?.isStatic ? s.value : null, raw: s?.raw ?? "" });
-      return { nextIndex: rest.length };
+      return { nextIndex: rest.length, ...directory };
     }
     if (v === "-p" || v === "--package") {
       next += 2;
       continue;
     }
-    if (v?.startsWith("-")) {
-      next++;
-      continue;
-    }
-    break;
+    const option = readPackageOption("npm", rest, next);
+    if (!option) break;
+    trackDirectory("npm", directory, option);
+    next = option.nextIndex;
   }
-  return { nextIndex: next };
+  return { nextIndex: next, ...directory };
 }
 
 export function consumeYarn(
   rest: readonly ResolvedArg[],
   sink: WrapperCollector,
 ): WrapperStep | null {
-  const { nextIndex: k, cwdOverride } = leadingPackageOptions("yarn", rest);
-  const withCwd = cwdOverride ? { cwdOverride } : {};
+  const { nextIndex: k, directory } = leadingPackageOptions("yarn", rest);
   const sub = rest[k]?.value;
   if (sub === null || sub === undefined) return null;
   if (sub === "dlx" || sub === "exec") {
@@ -423,12 +459,12 @@ export function consumeYarn(
       }
       next++;
     }
-    return { nextIndex: next, ...withCwd };
+    return { nextIndex: next, ...directory };
   }
   if (isImplicitPackageCommand("yarn", sub)) {
     // Implicit run: `yarn <bin> ...` runs a package script or binary of that name.
     const args = rest.slice(k);
-    sink.extraCommands.push({ args, raw: args.map((a) => a.raw).join(" ") });
+    sink.extraCommands.push({ ...directory, args, raw: args.map((a) => a.raw).join(" ") });
   }
   return null;
 }

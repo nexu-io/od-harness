@@ -1,13 +1,20 @@
 // Wrapper stripping: commands that run another command (Plan 2.1.6).
-import { joinPaths, pathBasename } from "../paths.ts";
+import { isAbsolutePath, joinPaths, pathBasename } from "../paths.ts";
 import { collectGitNestedScripts } from "./git-argv.ts";
 import { isLongOption } from "./options.ts";
-import type { AnalyzedEnvAssignment, ResolvedArg, WrapperCollector, WrapperStep } from "./types.ts";
+import type {
+  AnalyzedEnvAssignment,
+  ResolvedArg,
+  WrapperCollector,
+  WrapperDirectory,
+  WrapperStep,
+} from "./types.ts";
 import { consumeScript, scanOptions, type OptionSpec } from "./wrapper-options.ts";
 import { collectFindCommands } from "./wrappers-find.ts";
 import {
   consumeCorepack,
   consumeNpm,
+  consumeNpmExec,
   consumeNpxLike,
   consumePnpm,
   consumeUv,
@@ -42,7 +49,13 @@ const GNU_PREFIXED: ReadonlySet<string> = new Set([
  * Windows resolve `GIT` to `git`; no Linux system ships an upper-case `GIT`), no `.exe`, and
  * GNU `g`-prefixed tools mapped to their plain names.
  */
-function commandBasename(rawName: string): string {
+function commandBasename(rawName: string, runner: string | undefined): string {
+  if (
+    runner &&
+    ["npx", "npm", "pnpm", "yarn", "bunx"].includes(runner) &&
+    /^@opendesignai\/harness(?:@.+)?$/i.test(rawName)
+  )
+    return "od-harness";
   const base = pathBasename(rawName).toLowerCase();
   const name = base.endsWith(".exe") ? base.slice(0, -4) : base;
   return GNU_PREFIXED.has(name) ? name.slice(1) : name;
@@ -54,13 +67,15 @@ export interface UnwrapResult {
   readonly args: readonly ResolvedArg[];
   readonly wrappers: readonly string[];
   readonly extraAssignments: readonly AnalyzedEnvAssignment[];
-  readonly cwdOverride?: string;
+  readonly cwd: { cwd: string; unknown: boolean };
   /** Additional shell scripts to parse recursively (e.g. `env -S`, `flock -c`, `watch`, `npx -c`). */
   readonly nestedScripts: readonly { readonly script: string | null; readonly raw: string }[];
   /** Additional sub-commands to analyze (e.g. `find ... -exec <cmd> \;`). */
   readonly extraCommands: readonly {
     readonly args: readonly ResolvedArg[];
     readonly raw: string;
+    readonly cwd: string;
+    readonly cwdUnknown: boolean;
   }[];
   /** True when the command is a read-only query like `command -v git` and should not be treated as execution. */
   readonly queryOnly: boolean;
@@ -95,10 +110,10 @@ const ENV_SHORT_VALUE_OPTIONS = "uCSP";
 
 /** `env [options] [NAME=value ...] [command]`, including `-S`/`--split-string` scripts. */
 function consumeEnv(rest: readonly ResolvedArg[], sink: WrapperCollector): WrapperStep {
-  let cwdOverride: string | undefined;
+  const directory: WrapperDirectory = {};
   const done = (nextIndex: number): WrapperStep => ({
     nextIndex,
-    ...(cwdOverride ? { cwdOverride } : {}),
+    ...directory,
   });
   const splitString = (text: string | null, raw: string): WrapperStep => {
     sink.nestedScripts.push({ script: text, raw });
@@ -131,7 +146,9 @@ function consumeEnv(rest: readonly ResolvedArg[], sink: WrapperCollector): Wrapp
         return splitString(next?.isStatic ? next.value : null, next?.raw ?? "");
       }
       if (isLongOption(v, "--chdir")) {
-        cwdOverride = inline ?? next?.value ?? undefined;
+        const target = inline ?? next?.value;
+        if (target) directory.cwdOverride = target;
+        else directory.cwdUnknown = true;
         i += inline === null ? 2 : 1;
         continue;
       }
@@ -153,7 +170,10 @@ function consumeEnv(rest: readonly ResolvedArg[], sink: WrapperCollector): Wrapp
             ? splitString(value, a.raw)
             : splitString(next?.isStatic ? value : null, next?.raw ?? "");
         }
-        if (ch === "C" && value !== null) cwdOverride = value;
+        if (ch === "C") {
+          if (value) directory.cwdOverride = value;
+          else directory.cwdUnknown = true;
+        }
         break;
       }
       i += consumedNext ? 2 : 1;
@@ -479,6 +499,8 @@ function consumeWrapper(
       return consumeArch(rest, sink);
 
     case "npx":
+      return consumeNpmExec(rest, sink);
+
     case "bunx":
     case "uvx":
       return consumeNpxLike(rest, sink);
@@ -503,12 +525,25 @@ function consumeWrapper(
   }
 }
 
-export function unwrapCommand(resolvedArgs: readonly ResolvedArg[], baseCwd: string): UnwrapResult {
+// A relative option cannot recover a directory lost in an outer wrapper or cd.
+function wrapperCwd(parent: UnwrapResult["cwd"], step: WrapperDirectory) {
+  const target = step.cwdOverride;
+  return {
+    cwd: target ? joinPaths(parent.cwd, target) : parent.cwd,
+    unknown: !!step.cwdUnknown || (parent.unknown && !(target && isAbsolutePath(target))),
+  };
+}
+
+export function unwrapCommand(
+  resolvedArgs: readonly ResolvedArg[],
+  baseCwd: string,
+  unknown = false,
+): UnwrapResult {
   const wrappers: string[] = [];
   const sink: WrapperCollector = { extraAssignments: [], nestedScripts: [], extraCommands: [] };
   const opaqueReasons: string[] = [];
   let current = resolvedArgs;
-  let cwdOverride: string | undefined;
+  let cwd = { cwd: baseCwd, unknown };
 
   const result = (
     cmdName: string | null,
@@ -522,9 +557,12 @@ export function unwrapCommand(resolvedArgs: readonly ResolvedArg[], baseCwd: str
     args,
     wrappers,
     extraAssignments: sink.extraAssignments,
-    ...(cwdOverride ? { cwdOverride } : {}),
+    cwd,
     nestedScripts: sink.nestedScripts,
-    extraCommands: sink.extraCommands,
+    extraCommands: sink.extraCommands.map((extra) => {
+      const target = wrapperCwd(cwd, extra);
+      return { args: extra.args, raw: extra.raw, cwd: target.cwd, cwdUnknown: target.unknown };
+    }),
     queryOnly,
     opaqueReasons,
     overflow,
@@ -555,7 +593,7 @@ export function unwrapCommand(resolvedArgs: readonly ResolvedArg[], baseCwd: str
       continue;
     }
 
-    const base = commandBasename(first.value);
+    const base = commandBasename(first.value, wrappers.at(-1));
     const consumed = consumeWrapper(base, current.slice(1), sink, opaqueReasons);
     if (consumed === null) {
       return result(base, first.value, current.slice(1));
@@ -563,9 +601,7 @@ export function unwrapCommand(resolvedArgs: readonly ResolvedArg[], baseCwd: str
 
     if (wrappers.length >= MAX_WRAPPER_LAYERS) return result(null, null, [], false, true);
     wrappers.push(base);
-    if (consumed.cwdOverride) {
-      cwdOverride = joinPaths(cwdOverride ?? baseCwd, consumed.cwdOverride);
-    }
+    cwd = wrapperCwd(cwd, consumed);
     if (consumed.queryOnly) {
       return result(null, null, [], true);
     }

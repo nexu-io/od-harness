@@ -52,18 +52,24 @@ export function evaluateOpaqueKeywordFallback(
   if (evaluatePowerShellIdioms(rawText, ctx, verdicts)) return null;
 
   const lower = rawText.toLowerCase();
-  for (const kw of DENY_KEYWORDS) {
-    if (lower.includes(kw.toLowerCase())) {
-      verdicts.push(
-        makeVerdict(
-          "opaque-deny",
-          ctx,
-          `Unresolvable shell command (${reason}) matched deny keyword '${kw}' and was denied.`,
-          { opaqueFallback: true },
-        ),
-      );
-      return null;
-    }
+  // Opaque shells can quote either word or run the single-bin package by name.
+  const adoption =
+    /(?:^|[^\w@.-])(?:od-harness(?:\.(?:cmd|exe|ps1))?|@opendesignai\/harness(?:@\S+)?)\s+adopt(?:$|[^\w.-])/.test(
+      lower.replace(/\\?["'`^]/g, ""),
+    );
+  const keyword = adoption
+    ? "od-harness adopt"
+    : DENY_KEYWORDS.find((kw) => lower.includes(kw.toLowerCase()));
+  if (keyword) {
+    verdicts.push(
+      makeVerdict(
+        "opaque-deny",
+        ctx,
+        `Unresolvable shell command (${reason}) matched deny keyword '${keyword}' and was denied.`,
+        { opaqueFallback: true },
+      ),
+    );
+    return null;
   }
 
   for (const kw of ASK_KEYWORDS) {

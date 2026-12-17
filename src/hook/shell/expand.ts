@@ -508,7 +508,7 @@ export function analyzeShellCommand(
       return;
     }
 
-    const unwrapped = unwrapCommand(resolvedArgs, state.cwd);
+    const unwrapped = unwrapCommand(resolvedArgs, state.cwd, state.cwdUnknown);
     if (unwrapped.overflow) {
       opaqueSegments.push({
         raw: rawCommand,
@@ -520,10 +520,7 @@ export function analyzeShellCommand(
     for (const reason of unwrapped.opaqueReasons) opaqueSegments.push({ raw: rawCommand, reason });
     for (const a of unwrapped.extraAssignments) envAssignments.push(a);
 
-    const cwd = {
-      cwd: unwrapped.cwdOverride ?? state.cwd,
-      unknown: state.cwdUnknown && !unwrapped.cwdOverride,
-    };
+    const { cwd } = unwrapped;
 
     for (const ns of unwrapped.nestedScripts) {
       if (ns.script !== null) {
@@ -534,7 +531,10 @@ export function analyzeShellCommand(
     }
 
     for (const extra of unwrapped.extraCommands) {
-      analyzeResolvedInvocation(extra.args, state, [], [], extra.raw);
+      const nested = cloneState(state);
+      nested.cwd = extra.cwd;
+      nested.cwdUnknown = extra.cwdUnknown;
+      analyzeResolvedInvocation(extra.args, nested, [], [], extra.raw);
     }
 
     if (unwrapped.queryOnly) return;
