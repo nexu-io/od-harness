@@ -8,18 +8,47 @@ import { makeVerdict } from "./verdict.ts";
 
 const FALSE_BOOL_VALUES: ReadonlySet<string> = new Set(["false", "f", "0"]);
 
-/**
- * True when a boolean flag is set: `--admin`, or `--admin=<value>` with any value Go's
- * `strconv.ParseBool` does not read as false (gh's flag parser does not accept abbreviations).
- */
+// The shell resolver coalesces adjacent literal pieces, even across quotes. An unknown
+// suffix makes the whole value null, but the literal option name remains usable.
+function literalPrefix(arg: ResolvedArg | undefined): string {
+  return arg?.value ?? arg?.segments?.[0] ?? "";
+}
+
 function hasBoolFlag(args: readonly ResolvedArg[], long: string, short?: string): boolean {
-  return args.some((a) => {
-    const v = a.value;
-    if (v === null) return false;
-    if (v === long || (short !== undefined && v === short)) return true;
-    if (!v.startsWith(`${long}=`)) return false;
-    return !FALSE_BOOL_VALUES.has(v.slice(long.length + 1).toLowerCase());
+  return args.some((arg) => {
+    if (arg.value === long || (short !== undefined && arg.value === short)) return true;
+    const prefix = literalPrefix(arg);
+    const flag = [long, short].find((name) => name && prefix.startsWith(`${name}=`));
+    if (!flag) return false;
+    // Only a fully resolved false value can opt out of the flag's policy.
+    return (
+      arg.value === null || !FALSE_BOOL_VALUES.has(arg.value.slice(flag.length + 1).toLowerCase())
+    );
   });
+}
+
+// A bare static flag consumes the next word. In -X"$METHOD" the prefix alone
+// looks bare, but consuming the next word would hide the endpoint.
+function readOption(args: readonly ResolvedArg[], index: number, flags: ReadonlySet<string>) {
+  const arg = args[index];
+  const prefix = literalPrefix(arg);
+  if (!arg || !prefix.startsWith("-")) return null;
+  const long = prefix.startsWith("--");
+  const eq = prefix.indexOf("=");
+  const flag = long ? prefix.slice(0, eq < 0 ? prefix.length : eq) : prefix.slice(0, 2);
+  if (!flags.has(flag)) return null;
+
+  const detached = arg.value === flag;
+  if (long && !detached && eq < 0) return null;
+  const last = detached ? index + 1 : index;
+  const operand = args[last];
+  const offset = detached ? 0 : eq === flag.length ? eq + 1 : flag.length;
+  return {
+    flag,
+    last,
+    value: operand?.value?.slice(offset) ?? null,
+    prefix: literalPrefix(operand).slice(offset),
+  };
 }
 
 const RELEASE_VALUE_FLAGS: ReadonlySet<string> = new Set([
@@ -37,11 +66,30 @@ const RELEASE_VALUE_FLAGS: ReadonlySet<string> = new Set([
 ]);
 
 function stripGraphqlComments(query: string): string {
-  return query.replace(/#[^\n]*/g, "");
+  let quote: '"' | '"""' | null = null;
+  let start = 0;
+  let clean = "";
+  for (let i = 0; i < query.length; i++) {
+    if (quote !== null) {
+      if (quote === '"' && query[i] === "\\") i++;
+      else if (quote === '"""' && query.startsWith('\\"""', i)) i += 3;
+      else if (query.startsWith(quote, i)) {
+        i += quote.length - 1;
+        quote = null;
+      }
+    } else if (query[i] === '"') {
+      quote = query.startsWith('"""', i) ? '"""' : '"';
+      i += quote.length - 1;
+    } else if (query[i] === "#") {
+      clean += query.slice(start, i);
+      while (i < query.length && query[i] !== "\n" && query[i] !== "\r") i++;
+      start = i;
+    }
+  }
+  return clean + query.slice(start);
 }
 
-function isSensitiveGraphqlMutation(queryText: string): boolean {
-  const clean = stripGraphqlComments(queryText);
+function isSensitiveGraphqlMutation(clean: string): boolean {
   for (const re of SENSITIVE_GRAPHQL_MUTATIONS) {
     if (re.test(clean)) return true;
   }
@@ -57,6 +105,26 @@ function isSensitiveRestEndpoint(endpoint: string): boolean {
   return SENSITIVE_REST_ENDPOINTS.some((re) => re.test(clean));
 }
 
+const API_VALUE_FLAGS = new Set([
+  "-X",
+  "--method",
+  "--input",
+  "-f",
+  "-F",
+  "--field",
+  "--raw-field",
+  "-H",
+  "--header",
+  "--hostname",
+  "--cache",
+  "-q",
+  "--jq",
+  "-t",
+  "--template",
+  "--preview",
+  "-p",
+]);
+
 function evaluateGhApi(
   args: readonly ResolvedArg[],
   ctx: HookEvalContext,
@@ -70,95 +138,36 @@ function evaluateGhApi(
   let hasBypassParam = false;
   const positionals: ResolvedArg[] = [];
 
-  const valueFlags = new Set([
-    "-H",
-    "--header",
-    "--hostname",
-    "--cache",
-    "-q",
-    "--jq",
-    "-t",
-    "--template",
-    "--preview",
-    "-p",
-  ]);
-
   for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    const v = a?.value;
-    if (!a) continue;
+    const arg = args[i];
+    if (!arg) continue;
+    const option = readOption(args, i, API_VALUE_FLAGS);
+    if (!option) {
+      const prefix = literalPrefix(arg);
+      if (!prefix.startsWith("-")) positionals.push(arg);
+      else if (/bypass/i.test(prefix)) hasBypassParam = true;
+      continue;
+    }
 
-    if (v === "-X" || v === "--method") {
-      method = args[i + 1]?.value?.toUpperCase() ?? "UNKNOWN";
-      i++;
-      continue;
-    }
-    if (v?.startsWith("-X") && v.length > 2) {
-      method = v.slice(2).toUpperCase();
-      continue;
-    }
-    if (v?.startsWith("--method=")) {
-      method = v.slice("--method=".length).toUpperCase();
-      continue;
-    }
-    if (v === "--input") {
+    const { flag, value } = option;
+    i = option.last;
+    if (flag === "-X" || flag === "--method") {
+      method = value?.toUpperCase() ?? "UNKNOWN";
+    } else if (flag === "--input") {
       hasInput = true;
       graphqlQueryUnreadable = true;
-      i++;
-      continue;
-    }
-    if (v?.startsWith("--input=")) {
-      hasInput = true;
-      graphqlQueryUnreadable = true;
-      continue;
-    }
-    if (v === "-f" || v === "-F" || v === "--field" || v === "--raw-field") {
+    } else if (flag === "-f" || flag === "-F" || flag === "--field" || flag === "--raw-field") {
       hasWriteField = true;
-      const fieldArg = args[i + 1];
-      if (fieldArg) {
-        const text = fieldArg.value ?? fieldArg.raw;
-        if (/\bbypass/i.test(text)) hasBypassParam = true;
-        if (text.startsWith("query=")) {
-          const val = fieldArg.isStatic && fieldArg.value !== null ? fieldArg.value.slice(6) : null;
-          if (val === null || val.startsWith("@")) {
-            graphqlQueryUnreadable = true;
-          } else {
-            graphqlQuery = val;
-          }
-        }
+      const field = option.prefix;
+      if (/\bbypass/i.test(field) || (value === null && /\bbypass/i.test(args[i]?.raw ?? ""))) {
+        hasBypassParam = true;
       }
-      i++;
-      continue;
-    }
-    if (
-      v?.startsWith("--field=") ||
-      v?.startsWith("--raw-field=") ||
-      (v?.startsWith("-f") && v.length > 2) ||
-      (v?.startsWith("-F") && v.length > 2)
-    ) {
-      hasWriteField = true;
-      const eq = v.indexOf("=");
-      const text = v.startsWith("--") ? v.slice(eq + 1) : v.slice(2);
-      if (/\bbypass/i.test(text)) hasBypassParam = true;
-      if (text.startsWith("query=")) {
-        const val = a.isStatic ? text.slice(6) : null;
-        if (val === null || val.startsWith("@")) {
-          graphqlQueryUnreadable = true;
-        } else {
-          graphqlQuery = val;
-        }
+      if (field.startsWith("query=")) {
+        const query = value?.slice(6);
+        if (query === undefined || query.startsWith("@")) graphqlQueryUnreadable = true;
+        else graphqlQuery = query;
       }
-      continue;
     }
-    if (v && valueFlags.has(v)) {
-      i++;
-      continue;
-    }
-    if (v?.startsWith("-")) {
-      if (/bypass/i.test(v)) hasBypassParam = true;
-      continue;
-    }
-    positionals.push(a);
   }
 
   const endpointArg = positionals[0];
@@ -250,20 +259,22 @@ const GH_TOP_VALUE_FLAGS = new Set([
 
 function extractGhSubAndAction(
   args: readonly ResolvedArg[],
-): { sub: string; subIdx: number; action: string | null } | "dynamic" | null {
+): { sub: string; subIdx: number; action: string | null; actionIdx: number } | "dynamic" | null {
   let sub: string | null = null;
   let subIdx = -1;
   let action: string | null = null;
+  let actionIdx = -1;
 
   for (let i = 0; i < args.length; i++) {
+    const option = readOption(args, i, GH_TOP_VALUE_FLAGS);
+    if (option) {
+      i = option.last;
+      continue;
+    }
     const v = args[i]?.value;
     if (v === null || v === undefined) return "dynamic";
     if (!v) continue;
     if (v === "--") break;
-    if (GH_TOP_VALUE_FLAGS.has(v)) {
-      i++;
-      continue;
-    }
     if (v.startsWith("-")) continue;
     if (sub === null) {
       sub = v;
@@ -271,11 +282,12 @@ function extractGhSubAndAction(
       if (sub === "api") break;
     } else {
       action = v;
+      actionIdx = i;
       break;
     }
   }
 
-  return sub === null ? null : { sub, subIdx, action };
+  return sub === null ? null : { sub, subIdx, action, actionIdx };
 }
 
 export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): RuleVerdict[] {
@@ -290,7 +302,7 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
   const { sub, subIdx, action } = parsed;
 
   // Global check for explicit bypass flags on any `gh` command (Row 11)
-  if (args.some((a) => a.value !== null && /^--bypass/i.test(a.value))) {
+  if (args.some((a) => /^--bypass/i.test(literalPrefix(a)))) {
     verdicts.push(
       makeVerdict("gh-bypass-rules", ctx, "Using a `--bypass*` flag with `gh` is denied."),
     );
@@ -350,13 +362,14 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
 
   if (sub === "release" && action === "create") {
     // The first operand is the tag; `gh release create` creates it on the remote when missing (row 9).
-    for (let i = subIdx + 2; i < args.length; i++) {
-      const v = args[i]?.value;
-      if (v === null || v === undefined) break;
-      if (RELEASE_VALUE_FLAGS.has(v)) {
-        i++;
+    for (let i = parsed.actionIdx + 1; i < args.length; i++) {
+      const option = readOption(args, i, RELEASE_VALUE_FLAGS);
+      if (option) {
+        i = option.last;
         continue;
       }
+      const v = args[i]?.value;
+      if (v === null || v === undefined) break;
       if (v.startsWith("-")) continue;
       if (isProtectedTag(v, true)) {
         verdicts.push(
