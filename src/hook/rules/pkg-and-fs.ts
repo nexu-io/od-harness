@@ -1,4 +1,7 @@
 // Baseline/harness commands, destructive `rm`, bulk writes, and write-target rules (Plan 2.1.2 rows 14, 15, 16, 20, 23).
+import { lstatSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
+import { SUPPRESSIONS } from "../../cli/suppressions.ts";
 import { classifyProtectedGlob, globMeetsPattern } from "../path-globs.ts";
 import {
   classifyProtectedPath,
@@ -10,14 +13,44 @@ import {
   resolveRepoRelative,
 } from "../paths.ts";
 import { inlineCodeWrites, literalInlineWriteTargets } from "../shell/inline-code.ts";
-import type { AnalyzedCommand, AnalyzedWriteTarget, ResolvedArg } from "../shell/types.ts";
+import type {
+  AnalyzedCommand,
+  AnalyzedWriteTarget,
+  ResolvedArg,
+  ShellAnalysis,
+} from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
 import { makeVerdict } from "./verdict.ts";
+
+// Adopt runs from the Git root even when a wrapper selects a subdirectory.
+// A nested checkout or linked worktree can have a different baseline.
+function hasAdoptBaseline(cmd: AnalyzedCommand, analysis: ShellAnalysis): boolean {
+  // A preceding command could replace the checkout or remove its baseline.
+  if (
+    analysis.commands[0] !== cmd ||
+    analysis.writeTargets.length ||
+    analysis.opaqueSegments.length
+  )
+    return false;
+  if (cmd.cwdUnknown || !isAbsolute(cmd.cwd)) return false;
+  try {
+    for (let dir = realpathSync.native(cmd.cwd); ; dir = dirname(dir)) {
+      if (lstatSync(join(dir, ".git"), { throwIfNoEntry: false })) {
+        return lstatSync(join(dir, SUPPRESSIONS), { throwIfNoEntry: false })?.isFile() === true;
+      }
+      if (dirname(dir) === dir) return false;
+    }
+  } catch {
+    // fail-open: Skip the config-only exception when the baseline cannot be confirmed.
+    return false;
+  }
+}
 
 export function evaluateOxlintOrHarnessCommand(
   cmd: AnalyzedCommand,
   ctx: HookEvalContext,
   verdicts: RuleVerdict[],
+  analysis: ShellAnalysis,
 ): void {
   if (cmd.name === "oxlint") {
     const hasSuppress = cmd.args.some((a) => a.value !== null && a.value.startsWith("--suppress"));
@@ -37,6 +70,22 @@ export function evaluateOxlintOrHarnessCommand(
     const sub = cmd.args[0]?.value;
     const second = cmd.args[1]?.value;
     const isCheckOnly = cmd.args.some((a) => a.value === "--check");
+    if (sub === "adopt") {
+      verdicts.push(
+        hasAdoptBaseline(cmd, analysis)
+          ? makeVerdict(
+              "harness-regen",
+              ctx,
+              "`od-harness adopt` can write lint, harness and workflow configuration.",
+            )
+          : makeVerdict(
+              "write-baseline",
+              ctx,
+              `\`od-harness adopt\` can create ${SUPPRESSIONS} with \`oxlint --suppress-all\`. Ask a maintainer to review and run adoption manually.`,
+            ),
+      );
+      return;
+    }
     if (sub === "init" && !isCheckOnly) {
       verdicts.push(
         makeVerdict(
