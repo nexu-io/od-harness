@@ -91,7 +91,7 @@ Run from the repository root.`;
 }
 
 const VERIFY_USAGE =
-  "Usage: od-harness verify [--quick | --ci] [--evidence] [--base <ref>] [--skip lint-scope] [--no-slot] [--json | --format text|json|github]";
+  "Usage: od-harness verify [--quick | --ci [--strict-checks [--require-checks <ids>]]] [--evidence] [--base <ref>] [--skip lint-scope] [--no-slot] [--json | --format text|json|github]";
 
 /** An option's value, which must not be empty. */
 function nonEmpty(option: string, value: string): string {

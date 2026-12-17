@@ -8,6 +8,8 @@ interface VerifyArgs {
   quick?: boolean;
   evidence?: boolean;
   ci?: boolean;
+  "strict-checks"?: boolean;
+  "require-checks"?: string[];
   base?: string;
   skip?: string;
   "no-slot"?: boolean;
@@ -20,6 +22,8 @@ export type VerifyOptions = {
   format: Format;
   evidence?: boolean;
   skipLintScope: boolean;
+  strictChecks?: boolean;
+  requireChecks?: string[];
   noSlot: boolean;
 } & ({ mode: "ci"; base: string } | { mode: LocalVerifyMode; base: string | undefined });
 
@@ -30,6 +34,8 @@ export function parseVerifyArgs(args: string[]): VerifyArgs {
       quick: { type: "boolean" },
       evidence: { type: "boolean" },
       ci: { type: "boolean" },
+      "strict-checks": { type: "boolean" },
+      "require-checks": { type: "string", multiple: true },
       base: { type: "string" },
       skip: { type: "string" },
       "no-slot": { type: "boolean" },
@@ -53,7 +59,16 @@ export function verifyOptions(values: VerifyArgs): VerifyOptions {
   if (values.json && values.format !== undefined && requested !== "json") {
     throw new UsageError(`--json conflicts with --format ${requested}`);
   }
+  const strictChecks = values["strict-checks"] ?? false;
+  if (strictChecks && !values.ci) throw new UsageError("--strict-checks requires --ci");
+  if (values["require-checks"] && !strictChecks)
+    throw new UsageError("--require-checks requires --strict-checks");
+  const requireChecks =
+    values["require-checks"]?.flatMap((list) => list.split(",").map((id) => id.trim())) ?? [];
+  if (requireChecks.includes("")) throw new UsageError("--require-checks contains an empty ID");
   const options = {
+    strictChecks,
+    requireChecks,
     format: values.json ? ("json" as const) : requested,
     evidence: values.evidence ?? false,
     skipLintScope: values.skip === "lint-scope",

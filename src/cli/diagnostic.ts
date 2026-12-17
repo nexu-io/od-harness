@@ -21,6 +21,7 @@ export interface DiagnosticReport {
 }
 
 export interface VerifyCheck extends DiagnosticReport {
+  rawExit?: number | null;
   id: string;
   status: "passed" | "failed" | "error" | "skipped";
   durationMs: number;

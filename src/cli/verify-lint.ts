@@ -122,6 +122,7 @@ export async function lintChanged(
   ci: boolean,
   annotate: boolean,
   runProcess: VerifyInvoke,
+  strict = false,
 ): Promise<DiagnosticReport & { annotations?: string[] }> {
   const scripts = files.filter((file) => SCRIPT.test(file));
   if (!ci && scripts.length === 0) return { ok: true, diagnostics: [] };
@@ -137,6 +138,22 @@ export async function lintChanged(
       args.push("--no-error-on-unmatched-pattern", "--", ...batch);
     }
     const output = await runProcess(process.execPath, [bin, ...args]);
+    if (strict) {
+      let diagnostics: unknown;
+      try {
+        diagnostics = JSON.parse(output.stdout).diagnostics;
+      } catch {
+        throw new EnvironmentError(
+          `Oxlint produced no readable report: ${commandOutput(output) || output.problem || output.code}`,
+        );
+      }
+      if (
+        !Array.isArray(diagnostics) ||
+        output.code !== (diagnostics.length ? 1 : 0) ||
+        diagnostics.some((row) => typeof row?.message !== "string" || !row.message.trim())
+      )
+        throw new EnvironmentError(`Invalid Oxlint report for exit ${output.code}.`);
+    }
     if (output.code === 0) continue;
     const rows = oxlintFailures(
       output.stdout,
@@ -161,7 +178,8 @@ export async function lintChanged(
     (rows.length ? rows : raw).map((item) => lintDiagnostic(item, cwd)),
   );
   const prefix = repositoryPrefix(cwd);
-  const annotations = ci && annotate ? await nativeAnnotations(runProcess, bin, prefix) : undefined;
+  const annotations =
+    ci && annotate && !strict ? await nativeAnnotations(runProcess, bin, prefix) : undefined;
   return {
     ok: false,
     diagnostics: diagnostics.map((item) => ({
