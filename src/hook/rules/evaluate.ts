@@ -179,7 +179,7 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
       );
       continue;
     }
-    const notice = evaluateOpaqueKeywordFallback(seg.raw, seg.reason, ctx, verdicts);
+    const notice = evaluateOpaqueKeywordFallback(seg.raw, seg.reason, ctx, verdicts, command);
     if (notice && !logNotice) logNotice = notice;
   }
 
