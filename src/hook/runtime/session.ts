@@ -11,17 +11,26 @@ import { consumeNotice } from "../../perf/notice.ts";
 import { stopEvidence } from "./evidence.ts";
 import { verifyBase } from "../../cli/verify-config.ts";
 import type { HookOutcome, NormalizedHookInput, PlatformKind } from "../types.ts";
+import { isTrackedTool } from "../adapters/normalize.ts";
 import { analyzeShellCommand } from "../shell/expand.ts";
 import {
   changesFingerprint,
-  shellReviewPaths,
   untrackedFiles,
   worktreeSnapshot,
   worktreeStatus,
 } from "./fingerprints.ts";
+import {
+  editSnapshot,
+  markDirty,
+  pendingCalls,
+  preparePending,
+  remember,
+  trimPending,
+  worktreeWarning,
+} from "./pending.ts";
 import { HookIO, readOptional } from "./io.ts";
 import { lintEditedFile } from "./lint.ts";
-import { changedProtected, protectedSnapshot } from "./protected.ts";
+import { protectedSnapshot } from "./protected.ts";
 import { canReuseVerifyReceipt } from "./receipt.ts";
 import { eligibleReviewFile } from "./review-diff.ts";
 import { reviewVerifiedChange, settleInterruptedReview } from "./stop-review.ts";
@@ -43,13 +52,7 @@ export function advisory(notice: string): HookOutcome {
   return { decision: "allow-with-notice", notice, ruleId: "hook-runtime" };
 }
 
-function pendingKey(input: NormalizedHookInput): string {
-  return createHash("sha256")
-    .update(input.toolUseId ?? input.command ?? "")
-    .digest("hex");
-}
-
-export async function beforeShell(
+export async function beforeTool(
   io: HookIO,
   input: NormalizedHookInput,
   repos: readonly Repository[],
@@ -58,22 +61,28 @@ export async function beforeShell(
   if (!input.sessionId) return;
   try {
     const managed = input.command?.includes("refresh") ? managedBaselineCommand(input) : undefined;
-    await updateState(io, input.agent, input.sessionId, (state) => {
-      state.pending[pendingKey(input)] = repos.map((repo) => {
-        const status = worktreeStatus(io, repo.root);
-        const files = protectedSnapshot(io, repo, platform, untrackedFiles(status));
-        const refresh =
-          managed?.refreshRoot === repo.root
-            ? refreshSnapshot(repo.root, files[SUPPRESSIONS]?.hash)
-            : undefined;
-        return {
-          root: repo.root,
-          ...worktreeSnapshot(io, repo.root, repo.config.independentReview, status),
-          files,
-          ...(refresh ? { refresh } : {}),
-        };
-      });
+    const created = Date.now();
+    const snapshots = repos.map((repo) => {
+      const projectRoot = repo.projectRoot;
+      if (input.command === null) return { ...editSnapshot(io, input, repo), projectRoot, created };
+      const status = worktreeStatus(io, repo.root);
+      const files = protectedSnapshot(io, repo, platform, untrackedFiles(status));
+      const refresh =
+        managed?.refreshRoot === repo.root
+          ? refreshSnapshot(repo.root, files[SUPPRESSIONS]?.hash)
+          : undefined;
+      return {
+        root: repo.root,
+        projectRoot,
+        created,
+        ...worktreeSnapshot(io, repo.root, repo.config.independentReview, status),
+        files,
+        ...(refresh ? { refresh } : {}),
+      };
     });
+    await updateState(io, input.agent, input.sessionId, (state) =>
+      remember(state, input, snapshots),
+    );
   } catch (error) {
     if (!(error instanceof UnsafeTempDirectoryError)) throw error;
   }
@@ -168,23 +177,11 @@ function shrank(
 }
 
 function protectedNotice(files: readonly string[]): string {
-  return `A shell command changed protected files:\n${files.map((file) => `- ${file}`).join("\n")}\nRestore tracked files from the index with git restore -- <file> (equivalent to git checkout -- <file>). Ask a maintainer to restore installed harness files or Git metadata.`;
+  return `This worktree has changed protected files:\n${files.map((file) => `- ${file}`).join("\n")}\nRestore tracked files from the index with git restore -- <file> (equivalent to git checkout -- <file>). Ask a maintainer to restore installed harness files or Git metadata.`;
 }
 
 function isPostToolError(input: NormalizedHookInput): boolean {
   return input.toolError !== null && input.toolError.length > 0;
-}
-
-function markDirty(entry: RepositoryState, paths: string[] | undefined): void {
-  if (!paths) delete entry.reviewPaths;
-  else if (!entry.dirty) entry.reviewPaths = paths;
-  else if (entry.reviewPaths) entry.reviewPaths = [...new Set([...entry.reviewPaths, ...paths])];
-  entry.dirty = true;
-}
-
-function worktreeWarning(root: string, error: unknown): string {
-  const detail = error instanceof Error ? error.message : String(error);
-  return `NOT VERIFIED: ${root}: ${detail.replace(/^NOT VERIFIED: /, "")}`;
 }
 
 export async function afterTool(
@@ -195,77 +192,58 @@ export async function afterTool(
   platform: PlatformKind,
   notice: string | undefined,
 ): Promise<HookOutcome> {
-  if (input.command === null && input.editTargets.length === 0)
+  if (input.command === null && input.editTargets.length === 0) {
+    if (input.sessionId && isTrackedTool(input))
+      return advisory(
+        [
+          notice,
+          "NOT VERIFIED: PostToolUse is missing its command or edit target. Stop will check pending snapshots.",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
     return notice ? advisory(notice) : ALLOW;
+  }
   if (!input.sessionId) throw new Error("PostToolUse payload is missing the session identifier");
   const messages = notice ? [notice] : [];
   const lintTargets: { root: string; file: string }[] = [];
+  const project = repos.find((repo) => repo.root === active.projectRoot) ?? active;
+  const prior =
+    input.command !== null
+      ? await updateState(io, input.agent, input.sessionId, (state) => state, true)
+      : undefined;
+  const command = managedBaselineCommand(input);
+  const apply =
+    prior &&
+    preparePending(
+      io,
+      input,
+      project,
+      repos,
+      platform,
+      prior,
+      (before, after) =>
+        !!command &&
+        (command.refreshRoot === undefined ||
+          (command.refreshRoot === before.root &&
+            !isPostToolError(input) &&
+            shrank(before.refresh, refreshSnapshot(before.root, after[SUPPRESSIONS]?.hash)))),
+    );
   await updateState(io, input.agent, input.sessionId, (state) => {
-    const key = pendingKey(input);
-    const pending = Object.hasOwn(state.pending, key) ? state.pending[key] : undefined;
-    delete state.pending[key];
-    if (input.command !== null && pending) {
-      const command = managedBaselineCommand(input);
-      const touched: string[] = [];
-      const project = repos.find(({ root }) => root === active.projectRoot);
-      for (const before of pending) {
-        try {
-          const repo =
-            repos.find(({ root }) => root === before.root) ??
-            (input.agent === "cc" && project
-              ? knownWorktree(io, project, before.root, "post-tool")
-              : undefined);
-          if (!repo) continue;
-          const entry = repoState(state, repo.root, repo.projectRoot);
-          const status = worktreeStatus(io, repo.root);
-          const after = protectedSnapshot(io, repo, platform, untrackedFiles(status));
-          const changed = changedProtected(before.files, after);
-          const managed =
-            command &&
-            (command.refreshRoot === undefined ||
-              (command.refreshRoot === repo.root &&
-                !isPostToolError(input) &&
-                shrank(before.refresh, refreshSnapshot(repo.root, after[SUPPRESSIONS]?.hash))));
-          const unexpected = changed.filter((file) => !managed || file !== SUPPRESSIONS);
-          for (const file of unexpected) {
-            if (!Object.hasOwn(entry.protectedChanges, file)) {
-              Object.defineProperty(entry.protectedChanges, file, {
-                enumerable: true,
-                configurable: true,
-                writable: true,
-                value: before.files[file] ?? null,
-              });
-            }
-          }
-          for (const [file, original] of Object.entries(entry.protectedChanges)) {
-            if (after[file]?.hash === original?.hash) delete entry.protectedChanges[file];
-          }
-          touched.push(...changed.filter((file) => Object.hasOwn(entry.protectedChanges, file)));
-          if (Object.keys(entry.protectedChanges).length === 0) entry.protectionBlocked = false;
-          const current = worktreeSnapshot(io, repo.root, repo.config.independentReview, status);
-          const dirty = before.worktree !== current.worktree;
-          if (dirty)
-            markDirty(
-              entry,
-              shellReviewPaths(io, repo.root, before.reviewSnapshot, current.reviewSnapshot),
-            );
-          if (dirty || unexpected.length) {
-            entry.revision = (entry.revision ?? 0) + 1;
-          }
-        } catch (error) {
-          // A failed read must not roll back the other snapshots. Compare the
-          // original protected files once this checkout can be read again.
-          const entry = repoState(state, before.root, active.projectRoot);
-          markDirty(entry, undefined);
-          entry.revision = (entry.revision ?? 0) + 1;
-          entry.protectedChanges = { ...before.files, ...entry.protectedChanges };
-          messages.push(worktreeWarning(before.root, error));
-        }
-      }
-      if (touched.length > 0) messages.push(protectedNotice([...new Set(touched)]));
+    const pending = apply?.(state);
+    if (pending) {
+      messages.push(...pending.failures.values());
+      if (pending.touched.length) messages.push(protectedNotice([...new Set(pending.touched)]));
     }
 
     if (input.editTargets.length > 0 && !isPostToolError(input)) {
+      const matches = pendingCalls(state, input, project.root);
+      if (
+        matches.length === 1 &&
+        input.toolUseId &&
+        matches[0]?.[1].every((s) => repos.some((repo) => repo.root === s.root))
+      )
+        delete state.pending[matches[0][0]];
       for (const repo of repos) {
         const files = new Set(
           input.editTargets.flatMap(({ path: file }) => {
@@ -300,7 +278,7 @@ export async function afterTool(
         }
       }
     }
-    if (input.command !== null && !pending) {
+    if (input.command !== null && !pending?.matched) {
       messages.push(
         "Shell pre-tool snapshot is missing. Protected file changes could not be checked.",
       );
@@ -440,12 +418,27 @@ export async function stop(
         progress.round = round;
         progress.blocks = 0;
       }
-      return { repositories: state.repositories, round: progress.round, blocks: progress.blocks };
+      trimPending(state);
+      return {
+        state,
+        repositories: state.repositories,
+        round: progress.round,
+        blocks: progress.blocks,
+      };
     },
     true,
   );
   if (!snapshot) return initial;
 
+  if (pendingCalls(snapshot.state, input, project.root).length) {
+    const apply = preparePending(io, input, project, repos, platform, snapshot.state);
+    const updated = await updateState(io, input.agent, session, (state) => {
+      const result = apply(state);
+      for (const [root, warning] of result.failures) failures.set(root, warning);
+      return state.repositories;
+    });
+    if (updated) snapshot.repositories = updated;
+  }
   const candidates = repos.filter((repo) => !repo.stopError);
   if (input.agent === "cc" && !project.stopError) {
     for (const [root, entry] of Object.entries(snapshot.repositories)) {
@@ -465,6 +458,17 @@ export async function stop(
     }
   }
 
+  const unreadable = new Set(failures.keys());
+  for (const repo of candidates) {
+    if (!unreadable.has(repo.root) && snapshot.repositories[repo.root]?.lostSnapshot)
+      failures.set(
+        repo.root,
+        worktreeWarning(
+          repo.root,
+          "A pre-tool snapshot expired or the pending limit was exceeded. Check this worktree manually.",
+        ),
+      );
+  }
   if (failures.size) {
     await updateState(io, input.agent, session, (state) => {
       if (state.stopProgress[project.root]?.round !== snapshot.round) return;
@@ -478,7 +482,8 @@ export async function stop(
           !isDeepStrictEqual(entry.checked, prior.checked)
         )
           continue;
-        entry.checked = { fingerprint: null, status: 2, notice };
+        if (!unreadable.has(root)) delete entry.lostSnapshot;
+        else entry.checked = { fingerprint: null, status: 2, notice };
         try {
           setStopUnverified(root, true);
         } catch {
@@ -526,7 +531,11 @@ export async function stop(
       if (repo.config.independentReview)
         messages.push("NOT VERIFIED: Independent review requires a configured hooks.stopCommand.");
       if (!repo.config.evidence) {
-        if (original.checked?.status === 2 && !repo.config.independentReview) {
+        if (
+          !failures.has(repo.root) &&
+          original.checked?.status === 2 &&
+          !repo.config.independentReview
+        ) {
           await updateState(io, input.agent, session, (state) => {
             const entry = state.repositories[repo.root];
             if (
@@ -570,7 +579,7 @@ export async function stop(
       }
       if (entry.revision !== original.revision) return ALLOW;
       if (fingerprint === null && !checked) {
-        setStopUnverified(repo.root, false);
+        setStopUnverified(repo.root, failures.has(repo.root));
         entry.dirty = false;
         delete entry.checked;
         return ALLOW;
@@ -580,7 +589,7 @@ export async function stop(
         const notice = failure.status === 2 ? `NOT VERIFIED: ${failure.notice}` : failure.notice;
         if (failure.status === 2) setStopUnverified(repo.root, true);
         else if (repo.config.mode === "advisory" && stillCurrent)
-          setStopUnverified(repo.root, !!evidence);
+          setStopUnverified(repo.root, !!evidence || failures.has(repo.root));
         if (repo.config.mode === "advisory" && evidence)
           return advisory(`${notice}\nNOT VERIFIED: ${evidence.notice}`);
         return advisory(notice);
@@ -590,7 +599,7 @@ export async function stop(
         if (evidence?.block && takeStopBlock(progress, repo)) {
           return { decision: "block", reason: evidence.notice };
         }
-        setStopUnverified(repo.root, !!evidence);
+        setStopUnverified(repo.root, !!evidence || failures.has(repo.root));
         if (evidence) messages.push(`NOT VERIFIED: ${evidence.notice}`);
         return reused ? "reused-receipt" : "verified";
       };
@@ -607,7 +616,7 @@ export async function stop(
       if (stillCurrent) {
         entry.checked = checked;
         if (checked.status !== 2 && repo.config.mode !== "advisory")
-          setStopUnverified(repo.root, false);
+          setStopUnverified(repo.root, failures.has(repo.root));
       }
       if (checked.status === 0) return verified();
       if (takeStopBlock(progress, repo)) {

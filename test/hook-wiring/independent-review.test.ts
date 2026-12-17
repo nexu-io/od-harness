@@ -10,7 +10,7 @@ import { HookIO } from "../../src/hook/runtime/io.ts";
 import { reviewPatches } from "../../src/hook/runtime/review-diff.ts";
 import { snapshotForVerifyReceipt, writeVerifyReceipt } from "../../src/hook/runtime/receipt.ts";
 import * as reviewer from "../../src/hook/runtime/reviewer.ts";
-import { afterTool, beforeShell, stop } from "../../src/hook/runtime/session.ts";
+import { afterTool, beforeTool, stop } from "../../src/hook/runtime/session.ts";
 import {
   hasUnverifiedStop,
   repoState,
@@ -377,7 +377,7 @@ it("reviews only session-touched paths on a branch with an existing risky diff",
     tool_input: { command: "update documentation" },
   };
   const shellUpdate = async (edit: () => void) => {
-    await beforeShell(io, normalizeHookPayload("cc", "pre-bash", payload), [project], "linux");
+    await beforeTool(io, normalizeHookPayload("cc", "pre-bash", payload), [project], "linux");
     edit();
     await afterTool(
       io,

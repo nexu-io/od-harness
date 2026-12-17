@@ -22,7 +22,10 @@ import type { AgentKind } from "../types.ts";
 import type { FileStamp, ShellReviewSnapshot } from "./fingerprints.ts";
 import { missing, readOptional, type HookIO } from "./io.ts";
 
-interface Snapshot {
+export interface Snapshot {
+  readonly projectRoot?: string;
+  readonly created?: number;
+  readonly targets?: Record<string, string | null>;
   readonly root: string;
   readonly worktree: string;
   readonly reviewSnapshot?: ShellReviewSnapshot;
@@ -33,6 +36,7 @@ interface Snapshot {
 export interface RepositoryState {
   readonly projectRoot: string;
   dirty: boolean;
+  lostSnapshot?: boolean;
   reviewPaths?: string[];
   revision?: number;
   notifiedDirectories: string[];
@@ -71,6 +75,7 @@ export interface SessionState {
   repositories: Record<string, RepositoryState>;
   pending: Record<string, Snapshot[]>;
   stopProgress: Record<string, StopProgress>;
+  sequence?: number;
   pendingNotice?: string;
   injectedNotice?: string;
 }

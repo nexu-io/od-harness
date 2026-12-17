@@ -155,6 +155,15 @@ For all three agents, a missing `.harness/config.json` that Git lists in the ind
 or `HEAD` blocks PreToolUse and produces a Stop warning. Ask a maintainer to
 restore the file. Projects without a tracked configuration can still omit it.
 
+If PostToolUse is missing, incomplete or too large, Stop compares outstanding
+shell snapshots and edit target hashes for the same agent, session and verified
+worktree. It checks protected files even without a Stop command. A missing Post
+cannot authorize a baseline refresh. Unchanged files do not trigger a check.
+Overlapping calls without an unambiguous ID remain pending until Stop. The hook
+keeps up to 64 pending calls per session for an hour. If a snapshot expires or
+is evicted, Stop reports the verification gap and runs any configured check.
+A failed read leaves the snapshot available for a retry.
+
 After a shell call, the hook compares protected files against the pre-tool
 snapshot. Git configuration snapshots compare security-sensitive settings such
 as aliases, hooks, includes and push configuration. Ordinary updates to branch

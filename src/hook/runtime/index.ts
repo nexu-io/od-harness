@@ -22,14 +22,7 @@ import { canonicalAlias, HookIO } from "./io.ts";
 import { followedTags, pushReads, pushTargets } from "./push.ts";
 import { readMessage } from "./message.ts";
 import { repositories, worktreePolicy } from "./repository.ts";
-import {
-  advisory,
-  afterTool,
-  beforeShell,
-  checkInstalled,
-  preInvocation,
-  stop,
-} from "./session.ts";
+import { advisory, afterTool, beforeTool, checkInstalled, preInvocation, stop } from "./session.ts";
 
 export { hookCommand } from "./launcher.ts";
 
@@ -131,8 +124,11 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
             warning = warning ? `${warning}\n${outcome.notice}` : outcome.notice;
           }
         }
-        if (normalized.command !== null && !input.toolTargetIsRemote)
-          await beforeShell(io, normalized, repos, platform);
+        if (
+          !input.toolTargetIsRemote &&
+          (normalized.command !== null || normalized.editTargets.length)
+        )
+          await beforeTool(io, normalized, repos, platform);
         io.remaining();
         if (ask?.decision === "ask" && warning)
           return { ...ask, reason: `${ask.reason}\n${warning}` };
