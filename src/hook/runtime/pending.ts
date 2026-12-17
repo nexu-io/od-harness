@@ -52,6 +52,27 @@ export function remember(
   input: NormalizedHookInput,
   snapshots: Snapshot[],
 ): void {
+  // An ID-less Post keeps a guard until Stop. Hand off the guard to the
+  // next Pre only if it covers exactly the same roots and fingerprints.
+  const last = Object.entries(state.pending).at(-1);
+  if (
+    last &&
+    !input.toolUseId &&
+    input.command !== null &&
+    last[1].length === snapshots.length &&
+    last[1].every((previous, i) => {
+      const next = snapshots[i]!;
+      return (
+        previous.completed &&
+        !previous.refresh &&
+        previous.root === next.root &&
+        previous.projectRoot === next.projectRoot &&
+        previous.worktree === next.worktree &&
+        !changedProtected(previous.files, next.files).length
+      );
+    })
+  )
+    delete state.pending[last[0]];
   state.sequence = (state.sequence ?? 0) + 1;
   state.pending[prefix(input) + state.sequence] = snapshots;
   trimPending(state);
@@ -80,14 +101,50 @@ export function pendingCalls(
   project: string,
 ): [string, Snapshot[]][] {
   const match = prefix(input);
-  return Object.entries(state.pending).filter(
+  // Before sequence keys, v1 only identified shell snapshots by ID or
+  // command. A match permits comparison, never a maintenance exemption.
+  const legacy =
+    input.command === null
+      ? undefined
+      : createHash("sha256")
+          .update(input.toolUseId ?? input.command)
+          .digest("hex");
+  const matches = Object.entries(state.pending).filter(
     ([key, snapshots]) =>
-      (input.event === "stop" || key.startsWith(match)) &&
+      (input.event === "stop" ||
+        key.startsWith(match) ||
+        (key === legacy && snapshots.every((s) => !s.targets && !s.projectRoot && !s.created))) &&
       (snapshots[0]?.projectRoot ?? snapshots.at(-1)?.root) === project,
+  );
+  if (input.event === "stop") return matches;
+  // Completed guards still catch a replay, but only outstanding calls
+  // compete for a Post when another Pre has arrived.
+  const outstanding = matches.filter(([, list]) => list.some((s) => !s.completed));
+  return outstanding.length ? outstanding : matches;
+}
+
+function projectShellSnapshots(state: SessionState, project: string, root: string): Snapshot[] {
+  return Object.values(state.pending).flatMap((list) =>
+    (list[0]?.projectRoot ?? list.at(-1)?.root) === project
+      ? list.filter((s) => s.root === root && !s.targets)
+      : [],
   );
 }
 
-type Apply = (entry: RepositoryState) => string[];
+// Only advance a contiguous chain. An unresolved reader or a different
+// baseline at any earlier Pre must still be checked against its own stamp.
+function canAdvance(history: Snapshot[], call: Snapshot): boolean {
+  return (
+    history.at(-1) === call &&
+    history.every(
+      (s) =>
+        s === call ||
+        (s.completed && s.files[SUPPRESSIONS]?.hash === call.files[SUPPRESSIONS]?.hash),
+    )
+  );
+}
+
+type Apply = (entry: RepositoryState, guards: Snapshot[]) => string[];
 type Managed = (before: Snapshot, after: Snapshot["files"]) => boolean;
 
 function compare(
@@ -131,12 +188,20 @@ function compare(
       };
     }
     const changed = before === earliest ? changedProtected(before.files, after) : [];
-    const unexpected = changed.filter((file) => file !== SUPPRESSIONS || !managed?.(before, after));
+    const accepted =
+      !before.completed && changed.includes(SUPPRESSIONS) && managed?.(before, after);
+    const unexpected = changed.filter((file) => file !== SUPPRESSIONS || !accepted);
     const dirty = before.worktree !== current?.worktree;
     const paths = dirty
       ? shellReviewPaths(io, root, before.reviewSnapshot, current?.reviewSnapshot)
       : undefined;
-    return (entry) => {
+    return (entry, guards) => {
+      // Stop uses the earliest shell stamp. Advance the whole verified
+      // chain together, including guards left by earlier commands.
+      const result = after[SUPPRESSIONS];
+      if (accepted && before.refresh && result) {
+        for (const guard of guards) guard.files[SUPPRESSIONS] = result;
+      }
       for (const file of unexpected) {
         if (!Object.hasOwn(entry.protectedChanges, file)) {
           Object.defineProperty(entry.protectedChanges, file, {
@@ -170,17 +235,13 @@ export function preparePending(
   managed?: Managed,
 ): (state: SessionState) => { matched: boolean; failures: Map<string, string>; touched: string[] } {
   const calls = pendingCalls(prior, input, project.root);
+  const unique = calls.length === 1 && calls[0]![0].startsWith(prefix(input));
+  const retain = input.event !== "stop" && (!unique || !input.toolUseId);
   const groups = Map.groupBy(
     calls.flatMap(([key, list]) => list.map((before) => ({ key, before }))),
     (item) => item.before.root,
   );
-  // A later Post can arrive first. Preserve the original stamp from the
-  // earliest outstanding shell call in this project, even across different IDs.
-  const originals = new Map<string, Snapshot["files"]>();
-  for (const list of Object.values(prior.pending)) {
-    if ((list[0]?.projectRoot ?? list.at(-1)?.root) !== project.root) continue;
-    for (const s of list) if (!s.targets && !originals.has(s.root)) originals.set(s.root, s.files);
-  }
+  const advancing = new Set<string>();
   const failures = new Map<string, string>();
   const updates = new Map<string, Apply[]>();
   for (const [root, items] of groups) {
@@ -196,16 +257,12 @@ export function preparePending(
       }
       if (repo.stopError) throw new Error(repo.stopError);
       const snapshots = items.map((item) => item.before);
+      const history = projectShellSnapshots(prior, project.root, root);
+      const before = snapshots[0]!;
+      if (unique && before.refresh && canAdvance(history, before)) advancing.add(root);
       updates.set(
         root,
-        compare(
-          io,
-          repo,
-          platform,
-          snapshots,
-          originals.get(root),
-          calls.length === 1 ? managed : undefined,
-        ),
+        compare(io, repo, platform, snapshots, history[0]?.files, unique ? managed : undefined),
       );
     } catch (error) {
       failures.set(root, worktreeWarning(root, error));
@@ -217,7 +274,10 @@ export function preparePending(
       if (
         state.stopProgress[project.root]?.round !== prior.stopProgress[project.root]?.round ||
         state.repositories[root]?.revision !== prior.repositories[root]?.revision ||
-        items.some(({ key }) => !state.pending[key]?.some((s) => s.root === root))
+        items.some(
+          ({ key, before }) =>
+            !state.pending[key]?.some((s) => s.root === root && s.completed === before.completed),
+        )
       ) {
         failures.set(
           root,
@@ -231,9 +291,16 @@ export function preparePending(
         entry.revision = (entry.revision ?? 0) + 1;
         continue;
       }
+      const call =
+        calls.length === 1 ? state.pending[items[0]!.key]?.find((s) => s.root === root) : undefined;
+      // Recheck eligibility under the lock. A new Pre can arrive while
+      // fingerprinting without changing the worktree revision.
+      const guards = advancing.has(root) ? projectShellSnapshots(state, project.root, root) : [];
+      const advance = call && canAdvance(guards, call);
       for (const apply of updates.get(root) ?? [])
-        touched.push(...apply(repoState(state, root, project.root)));
-      if (input.event !== "stop" && (calls.length > 1 || !input.toolUseId)) continue;
+        touched.push(...apply(repoState(state, root, project.root), advance ? guards : []));
+      if (retain && call && updates.has(root)) call.completed = true;
+      if (retain) continue;
       for (const { key } of items) {
         state.pending[key] = state.pending[key]!.filter((s) => s.root !== root);
         if (!state.pending[key].length) delete state.pending[key];

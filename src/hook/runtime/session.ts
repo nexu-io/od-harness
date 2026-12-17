@@ -61,7 +61,11 @@ export async function beforeTool(
 ): Promise<void> {
   if (!input.sessionId) return;
   try {
-    const managed = input.command?.includes("refresh") ? managedBaselineCommand(input) : undefined;
+    const managed =
+      input.command?.includes("refresh") ||
+      (!input.toolUseId && input.command?.includes("--prune-suppressions"))
+        ? managedBaselineCommand(input)
+        : undefined;
     const created = Date.now();
     const snapshots = repos.map((repo) => {
       const projectRoot = repo.projectRoot;
@@ -113,7 +117,8 @@ function managedBaselineCommand(input: NormalizedHookInput): { refreshRoot?: str
     return undefined;
   const args = command.args.map((arg) => arg.value);
   if (command.name === "oxlint" && args.includes("--prune-suppressions")) {
-    return {};
+    if (args.some((arg) => arg?.startsWith("--suppress"))) return undefined;
+    return input.toolUseId ? {} : { refreshRoot: command.cwd };
   }
   if (command.name === "od-harness" && args[0] === "baseline" && args[1] === "move") {
     return {};
@@ -128,7 +133,7 @@ function managedBaselineCommand(input: NormalizedHookInput): { refreshRoot?: str
   return undefined;
 }
 
-// Only retain the baseline for a standalone refresh. Bind the comparison to the
+// Retain the baseline for refresh and ID-less prune. Bind the comparison to the
 // same regular file contents and mode that protectedSnapshot fingerprinted.
 function refreshSnapshot(root: string, hash: string | undefined) {
   if (!hash) return undefined;
@@ -239,12 +244,7 @@ export async function afterTool(
 
     if (input.editTargets.length > 0 && !isPostToolError(input)) {
       const matches = pendingCalls(state, input, project.root);
-      if (
-        matches.length === 1 &&
-        input.toolUseId &&
-        matches[0]?.[1].every((s) => repos.some((repo) => repo.root === s.root))
-      )
-        delete state.pending[matches[0][0]];
+      const covered = new Map<string, Set<string>>();
       for (const repo of repos) {
         const files = new Set(
           input.editTargets.flatMap(({ path: file }) => {
@@ -252,6 +252,7 @@ export async function afterTool(
             return rel === null ? [] : [rel];
           }),
         );
+        covered.set(repo.root, files);
         if (files.size === 0) continue;
         const entry = repoState(state, repo.root, repo.projectRoot);
         if (repo.config.history) messages.push(...hintsFor(repo.root, files, entry));
@@ -278,6 +279,16 @@ export async function afterTool(
           lintTargets.push({ root: repo.root, file });
         }
       }
+      // An edit Post already schedules its targets for Stop. Only retire
+      // an unambiguous Pre when every original target is accounted for.
+      if (
+        matches.length === 1 &&
+        matches[0]?.[1].every(({ root, targets }) => {
+          const files = covered.get(root);
+          return files && targets && Object.keys(targets).every((file) => files.has(file));
+        })
+      )
+        delete state.pending[matches[0][0]];
     }
     if (input.command !== null && !pending?.matched) {
       messages.push(
