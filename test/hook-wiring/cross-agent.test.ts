@@ -35,6 +35,7 @@ describe.each(["default", "advisory"])("cross-agent pre-tool corpus (%s)", (mode
     async (item, { onTestFinished }) => {
       const fixture = new Fixture(template);
       onTestFinished(() => fixture.dispose());
+      fixture.mode = mode;
       if (mode === "advisory")
         fixture.write(".harness/config.json", JSON.stringify({ hooks: { mode } }));
       const softened = mode === "advisory" && advisoryCases.has(item.id);
