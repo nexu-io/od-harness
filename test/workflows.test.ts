@@ -14,6 +14,7 @@ const load = (file: string): Record<string, unknown> =>
   parse(readWorkflow(file), { strict: true, uniqueKeys: true }) as Record<string, unknown>;
 
 interface Step {
+  id?: string;
   name?: string;
   uses?: string;
   run?: string;
@@ -30,9 +31,11 @@ interface Input {
 }
 
 const gates = load("gates.yml") as {
-  on: { workflow_call: { inputs: Record<string, Input> } };
+  on: {
+    workflow_call: { inputs: Record<string, Input>; outputs: Record<string, { value: string }> };
+  };
   permissions: Record<string, string>;
-  jobs: Record<string, { name: string; steps: Step[] }>;
+  jobs: Record<string, { name: string; steps: Step[]; outputs: Record<string, string> }>;
 };
 const job = gates.jobs["harness-gates"];
 const inputs = gates.on.workflow_call.inputs;
@@ -65,7 +68,7 @@ describe("gates.yml", () => {
     );
   });
 
-  it("keeps all prerequisites blocking and reports setup failures only in advisory mode", () => {
+  it("keeps all prerequisites blocking and reports setup failures in advisory or verdict mode", () => {
     expect(inputs.advisory).toMatchObject({ type: "boolean", default: false });
     const steps = job?.steps ?? [];
     for (const step of steps) {
@@ -76,7 +79,7 @@ describe("gates.yml", () => {
     }
     const report = steps.at(-2);
     expect(report?.name).toBe("Report unavailable gates");
-    expect(report?.if).toBe("failure() && inputs.advisory");
+    expect(report?.if).toBe("failure() && (inputs.advisory || inputs.report-verdict)");
     for (const id of ["checkout", "pm", "pnpm", "node", "harness-source", "install", "bin"]) {
       expect(report?.env?.FAILED_STEP).toContain(`steps.${id}.outcome == 'failure'`);
     }
@@ -249,7 +252,7 @@ describe("gates.yml gate script", () => {
       const report = job?.steps.find((item) => item.name === "Report unavailable gates");
       const summary = path.join(dir, `setup-${step}`);
       const result = spawnSync("bash", ["-e", "-c", report?.run ?? ""], {
-        env: { GITHUB_STEP_SUMMARY: summary, FAILED_STEP: step },
+        env: { HARNESS_ADVISORY: "true", GITHUB_STEP_SUMMARY: summary, FAILED_STEP: step },
         encoding: "utf8",
       });
       expect(result.status).toBe(0);
@@ -265,6 +268,9 @@ describe("gates.yml gate script", () => {
   // runs): log the command line, fail when it contains the word in $FAIL.
   const STUBS = `stub() {
   echo "$*" >> "$LOG"
+  if [ -n "$OX_OUTPUT" ] && [[ " $* " == *" oxlint "* ]]; then printf '%s' "$OX_OUTPUT"; return 1; fi
+  if [ -n "$VERIFY_LOG" ] && [[ " $* " == *" verify "* ]]; then echo "$VERIFY_LOG"; fi
+  if [ -n "$GATE_EXIT" ] && [[ " $* " == *" --format json "* ]]; then echo "$GATE_JSON"; return "$GATE_EXIT"; fi
   case " $* " in *" oxlint "*)
     if [ -n "$REAL_OXLINT" ]; then "$REAL_OXLINT" "\${@:4}"; return; fi
     if [ "$MISSING_OXLINT" = true ]; then echo 'Command "oxlint" not found' >&2; return 1; fi
@@ -286,10 +292,13 @@ export -f stub pnpm npx
     log: string[];
     summary: string;
     output: string;
+    outputs: string;
   } {
     const id = String(Math.random()).slice(2);
     const log = path.join(dir, `log-${id}`);
     const summary = path.join(dir, `summary-${id}`);
+    const outputs = path.join(dir, `outputs-${id}`);
+    writeFileSync(outputs, "");
     writeFileSync(log, "");
     writeFileSync(summary, "");
     const result = spawnSync("bash", ["-e", "-c", `${STUBS}${script}`], {
@@ -299,6 +308,7 @@ export -f stub pnpm npx
         PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
         TMPDIR: dir,
         LOG: log,
+        GITHUB_OUTPUT: outputs,
         FAIL: "no-such-tool",
         GITHUB_STEP_SUMMARY: summary,
         HARNESS_BASE_REF: "abc123",
@@ -318,10 +328,215 @@ export -f stub pnpm npx
       status: result.status ?? 1,
       log: readFileSync(log, "utf8").trim().split("\n").filter(Boolean),
       summary: readFileSync(summary, "utf8"),
+      outputs: readFileSync(outputs, "utf8"),
       output: result.stdout + result.stderr,
     };
   }
 
+  const sizeOnly = {
+    HARNESS_LINT_SCOPE: "false",
+    HARNESS_LINT: "false",
+    HARNESS_RATCHET: "false",
+    HARNESS_CLONES: "false",
+    HARNESS_UNUSED: "false",
+    HARNESS_ADVISORY: "true",
+  };
+  const strict = { ...sizeOnly, HARNESS_STRICT_RESULTS: "true" };
+  const report = { HARNESS_REPORT_VERDICT: "true" };
+  const finding = {
+    kind: "size-limit",
+    file: "a,b:c%20.ts",
+    line: 801,
+    message: "large\n::error::injected",
+    fix: "split",
+  };
+  const failure = JSON.stringify({ ok: false, diagnostics: [finding] });
+  const success = JSON.stringify({ ok: true, diagnostics: [] });
+
+  it("requires startup and a completed report only for strict standalone harness gates", () => {
+    expect(inputs["strict-results"]).toMatchObject({ type: "boolean", default: false });
+    expect(job?.steps.at(-1)?.env?.HARNESS_STRICT_RESULTS).toBe("${{ inputs.strict-results }}");
+    const broken = { FAIL: "--version", FAIL_STATUS: "1" };
+    const result = runGates({ ...strict, ...broken });
+    expect(result.status).toBe(2);
+    expect(result.log).toEqual(["pnpm exec od-harness --version"]);
+    expect(result.summary).toContain("Unverified");
+    expect(runGates({ ...strict, HARNESS_VERSION: "garbage" }).status).toBe(2);
+    expect(
+      runGates({ ...strict, ...broken, HARNESS_SIZE: "false", HARNESS_COMMANDS: "exit 1" }).status,
+    ).toBe(0);
+    expect(runGates({ ...sizeOnly, FAIL: "size", FAIL_STATUS: "1" }).status).toBe(0);
+    expect(runGates({ ...strict, HARNESS_USE_VERIFY: "true" }).status).toBe(0);
+  });
+
+  it.each(["pnpm", "npm"])(
+    "rejects a %s startup crash even after a successful version probe",
+    (manager) => {
+      const result = runGates({
+        ...strict,
+        MANAGER: manager,
+        FAIL: "size",
+        FAIL_STATUS: "1",
+        HARNESS_COMMANDS: "pnpm test",
+      });
+      expect(result.status).toBe(2);
+      expect(result.output).toContain("::error::Diagnostic");
+      expect(result.summary).toContain("Unverified");
+      expect(result.log.at(-1)).toBe("pnpm test");
+      expect(result.log.filter((c) => c.includes("size"))).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ["1", "not json"],
+    ["1", success],
+    ["1", '{"ok":false,"diagnostics":[]}'],
+    ["1", '{"ok":false,"diagnostics":[{}]}'],
+    ["1", JSON.stringify({ ok: false, diagnostics: [{ ...finding, severity: "notice" }] })],
+    ["0", failure],
+    ["0", ""],
+    ["0", JSON.stringify({ ok: true, diagnostics: [finding] })],
+    ["2", failure],
+  ])("rejects contradictory or missing gate evidence on exit %s (%s)", (code, json) => {
+    expect(runGates({ ...strict, GATE_JSON: json, GATE_EXIT: code }).status).toBe(2);
+  });
+
+  it("accepts consistent JSON, escapes annotations and preserves shadow notices", () => {
+    const result = runGates({ ...strict, GATE_JSON: failure, GATE_EXIT: "1" });
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toContain(
+      "::warning file=a%2Cb%3Ac%2520.ts,line=801::large%0A::error::injected",
+    );
+    expect(result.output).toContain("Fix: split");
+    expect(result.summary).toContain("Findings");
+    expect(runGates({ ...strict, GATE_JSON: success, GATE_EXIT: "0" }).status).toBe(0);
+    const shadow = runGates({
+      ...strict,
+      ...report,
+      HARNESS_OPENAPI_COMPAT: "true",
+      HARNESS_SIZE: "false",
+      GATE_JSON: JSON.stringify({ ok: true, diagnostics: [{ ...finding, severity: "notice" }] }),
+      GATE_EXIT: "0",
+    });
+    expect(shadow.status).toBe(0);
+    expect(shadow.output).toContain("::notice file=");
+    expect(shadow.summary).toContain("Clean");
+    expect(shadow.summary).toContain("Notices");
+    expect(shadow.outputs).toContain("has-notices=true");
+  });
+
+  it("exposes opt-in step, job and reusable workflow outputs, including setup failures", () => {
+    expect(inputs["report-verdict"]).toMatchObject({ type: "boolean", default: false });
+    expect(runGates({}).outputs).toBe("");
+    const setup = job?.steps.at(-2);
+    expect(job?.steps.at(-1)?.id).toBe("gates");
+    expect(setup?.id).toBe("unavailable");
+    for (const key of ["verdict", "raw-exit", "has-notices"]) {
+      expect(job?.outputs[key]).toContain(
+        `steps.gates.outputs.${key} || steps.unavailable.outputs.${key}`,
+      );
+      expect(gates.on.workflow_call.outputs[key]?.value).toContain(
+        `jobs.harness-gates.outputs.${key}`,
+      );
+    }
+    const summary = path.join(dir, "failed-setup");
+    const output = path.join(dir, "setup-outputs");
+    const result = spawnSync("bash", ["-e", "-c", setup?.run ?? ""], {
+      env: {
+        ...report,
+        GITHUB_STEP_SUMMARY: summary,
+        GITHUB_OUTPUT: output,
+        FAILED_STEP: "Install",
+      },
+    });
+    expect(result.status).toBe(0);
+    expect(readFileSync(summary, "utf8")).toContain("### harness-gates — Unverified");
+    expect(readFileSync(output, "utf8")).toContain("verdict=unverified\nraw-exit=2");
+    const early = runGates({ ...report, HARNESS_USE_VERIFY: "true", HARNESS_VERSION: "bad" });
+    expect(early.status).toBe(2);
+    expect(early.outputs).toContain("verdict=unverified");
+  });
+
+  it.each(["true", "false"])(
+    "reports three states for advisory=%s without hiding execution errors",
+    (advisory) => {
+      const env = {
+        ...report,
+        HARNESS_ADVISORY: advisory,
+        HARNESS_USE_VERIFY: "true",
+        FAIL: "verify",
+      };
+      for (const [code, verdict] of ["Clean", "Findings", "Unverified"].entries()) {
+        const run = runGates({ ...env, FAIL_STATUS: String(code), HARNESS_TIMINGS: "true" });
+        expect(run.status).toBe(code === 1 && advisory === "true" ? 0 : code);
+        expect(run.outputs).toContain(`verdict=${verdict.toLowerCase()}\nraw-exit=${code}`);
+        expect(run.summary).toContain(`— ${verdict}`);
+        expect(run.summary).toContain(`Execution completed: ${code === 2 ? "no" : "yes"}`);
+        expect(run.output).toContain(
+          code === 1 && advisory === "true" ? "::warning::Diagnostic" : "::error::Diagnostic",
+        );
+      }
+      const mixed = runGates({
+        ...env,
+        FAIL_STATUS: "1",
+        HARNESS_COMMANDS: "echo private && exit 127",
+        HARNESS_KNOWN_ISSUES: "true",
+        HARNESS_MASKING: "true",
+      });
+      expect(mixed.status).toBe(2);
+      expect(mixed.outputs).toContain("verdict=unverified");
+      expect(mixed.summary).not.toContain("private");
+      expect(mixed.summary).toContain("Known issues: unavailable");
+      expect(mixed.summary).toContain("Masking: unavailable");
+    },
+  );
+
+  const stale = "::error title=oxlint::There are suppressions that do not occur anymore.";
+  it.each([
+    ["\r\n", 0],
+    ["\n", 0],
+    ["!\r\n", 2],
+    ["\r\r\n", 2],
+  ])("only strips one terminal CR in %j", (ending, status) => {
+    const run = runGates({
+      ...sizeOnly,
+      HARNESS_LINT: "true",
+      HARNESS_SIZE: "false",
+      OX_OUTPUT: stale + ending,
+    });
+    expect(run.status).toBe(status);
+    expect(run.output).toContain("anymore." + ending);
+  });
+
+  it.each(["true", "false"])("separates maintenance from findings with advisory=%s", (advisory) => {
+    const env = {
+      ...sizeOnly,
+      ...report,
+      HARNESS_ADVISORY: advisory,
+      HARNESS_LINT: "true",
+      HARNESS_SIZE: "false",
+    };
+    const only = runGates({ ...env, OX_OUTPUT: stale + "\r\n" });
+    expect(only.status).toBe(0);
+    expect(only.outputs).toContain("verdict=clean");
+    expect(only.outputs).toContain("has-notices=true");
+    expect(only.summary).toContain("baseline refresh");
+    expect(only.output).toContain("::notice title=oxlint::");
+    const mixed = runGates({ ...env, OX_OUTPUT: stale + "\n::error file=b.ts,line=1::real\n" });
+    expect(mixed.status).toBe(advisory === "true" ? 0 : 1);
+    expect(mixed.outputs).toContain("verdict=findings");
+    expect(mixed.output).toContain("::notice title=oxlint::");
+    expect(mixed.output).toContain("file=b.ts,line=1::real");
+    expect(runGates({ ...env, OX_OUTPUT: stale + "\n::error::crash\n" }).status).toBe(2);
+    const verify = runGates({
+      ...env,
+      HARNESS_USE_VERIFY: "true",
+      VERIFY_LOG:
+        "::notice title=oxlint::Unused suppressions. Run `od-harness baseline refresh` in a clean working tree and review the diff.",
+    });
+    expect(verify.outputs).toContain("verdict=clean");
+    expect(verify.summary).toContain("baseline refresh");
+  });
   it.each(["false", "true"])(
     "preserves blocking output and advises on findings with use-verify=%s",
     (mode) => {
