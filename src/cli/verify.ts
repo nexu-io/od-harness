@@ -46,6 +46,7 @@ import {
   type VerifyInvoke,
   vitestBin,
 } from "./verify-process.ts";
+import type { VerifyRun } from "./verify-result.ts";
 import { acquireVerifySlot } from "./verify-slot.ts";
 import { selectTests, testCandidates } from "./verify-tests.ts";
 
@@ -54,7 +55,7 @@ const NO_TESTS = /^(?:\s*(?:ℹ|#) tests 0\s*$|\s*No (?:test files|tests) found\
 const MAX_TEXT_DIAGNOSTICS = 20;
 const MAX_LINT_LOCATIONS = 10;
 
-type Options = VerifyOptions & { cwd: string; cli: string };
+type Options = VerifyOptions & { cwd: string; cli: string; result?: VerifyRun };
 
 type Status = VerifyCheck["status"];
 
@@ -474,12 +475,18 @@ export async function runVerify(options: Options): Promise<number> {
       "NOT VERIFIED: the previous Stop check could not verify changes in this worktree.",
     );
   }
+  if (options.result) options.result.phase = "config";
   const config = readVerifyConfig(cwd, options.strictChecks);
+  if (options.result) options.result.phase = "base";
   const resolveCiBase = config.size ? resolveSizeRef : comparisonBase;
   const base =
     options.mode === "ci"
       ? resolveCiBase(cwd, options.base)
       : verifyBase(cwd, options.base, config.base);
+  if (options.result) {
+    options.result.base = base;
+    options.result.phase = "checks";
+  }
   const snapshot =
     options.mode === "ci"
       ? undefined
@@ -549,7 +556,9 @@ async function verifyChecks(
       ? 1
       : 0;
   const durationMs = Math.round(performance.now() - start);
-  if (format === "json" && exitCode !== 2) {
+  if (options.result) {
+    Object.assign(options.result, { checks, changedFiles: present, durationMs });
+  } else if (format === "json" && exitCode !== 2) {
     const report: VerifyReport = {
       ok: exitCode === 0,
       diagnostics: checks.flatMap((check) => check.diagnostics),

@@ -8,6 +8,8 @@ interface VerifyArgs {
   quick?: boolean;
   evidence?: boolean;
   ci?: boolean;
+  advisory?: boolean;
+  "result-file"?: string;
   "strict-checks"?: boolean;
   "require-checks"?: string[];
   base?: string;
@@ -34,6 +36,8 @@ export function parseVerifyArgs(args: string[]): VerifyArgs {
       quick: { type: "boolean" },
       evidence: { type: "boolean" },
       ci: { type: "boolean" },
+      advisory: { type: "boolean" },
+      "result-file": { type: "string" },
       "strict-checks": { type: "boolean" },
       "require-checks": { type: "string", multiple: true },
       base: { type: "string" },
@@ -59,7 +63,12 @@ export function verifyOptions(values: VerifyArgs): VerifyOptions {
   if (values.json && values.format !== undefined && requested !== "json") {
     throw new UsageError(`--json conflicts with --format ${requested}`);
   }
-  const strictChecks = values["strict-checks"] ?? false;
+  if (values.advisory && !values.ci) throw new UsageError("--advisory requires --ci");
+  if (values["result-file"] !== undefined) {
+    if (!values.ci) throw new UsageError("--result-file requires --ci");
+    if (!values["result-file"].trim()) throw new UsageError("--result-file needs a value");
+  }
+  const strictChecks = Boolean(values["strict-checks"] || values.advisory || values["result-file"]);
   if (strictChecks && !values.ci) throw new UsageError("--strict-checks requires --ci");
   if (values["require-checks"] && !strictChecks)
     throw new UsageError("--require-checks requires --strict-checks");
