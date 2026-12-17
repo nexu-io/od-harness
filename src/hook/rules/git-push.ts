@@ -7,6 +7,7 @@ import {
   isIntegrationBranch,
   isPilotBranch,
   isProtectedTag,
+  mayBeReleaseTag,
   tagNameOf,
 } from "./data.ts";
 import { makeVerdict } from "./verdict.ts";
@@ -147,11 +148,7 @@ function escapeRegExp(text: string): string {
  * True when the static fragments of a partly dynamic destination name a protected branch:
  * `pilot/`, a `release/`-style prefix, or an integration branch as a whole path component.
  */
-function fragmentsNameProtectedBranch(
-  segments: readonly (string | null)[],
-  ctx: HookEvalContext,
-): boolean {
-  const text = segments.map((seg) => seg ?? "\0").join("");
+function fragmentsNameProtectedBranch(text: string, ctx: HookEvalContext): boolean {
   if (text.includes("pilot/")) return true;
   for (const pattern of getIntegrationBranchPatterns(ctx.config)) {
     if (pattern.endsWith("/*")) {
@@ -176,21 +173,35 @@ function evaluateDynamicRefspec(
   verdicts: RuleVerdict[],
 ): void {
   const segments = refArg.segments ?? [null];
-  let colonSeg = -1;
-  for (let k = segments.length - 1; k >= 0; k--) {
-    if (segments[k]?.includes(":")) {
-      colonSeg = k;
-      break;
-    }
+  // Preserve unknown pieces as separators. Only a literal colon proves a destination.
+  const text = segments
+    .map((seg) => seg ?? "\0")
+    .join("")
+    .replace(/^\+/, "");
+  const colon = text.lastIndexOf(":");
+  const destination = text.slice(colon + 1);
+  const src = colon === -1 ? text : text.slice(0, colon);
+  const tagSource = /^(?:refs\/)?tags\//.test(src);
+  const explicitTag = /^(?:refs\/)?tags\//.test(destination);
+  const tagDestination = explicitTag || (tagSource && !destination.startsWith("refs/"));
+  const dynamic = destination.includes("\0");
+  if (
+    dynamic &&
+    (tagDestination || /^v\d/.test(destination)) &&
+    mayBeReleaseTag(null, destination.split("\0")[0])
+  ) {
+    verdicts.push(
+      makeVerdict(
+        "publish-or-tag",
+        ctx,
+        "A dynamic tag destination may write a release tag. Specify a non-release tag explicitly.",
+      ),
+    );
+    return;
   }
-  const head = colonSeg === -1 ? null : (segments[colonSeg] ?? "");
-  const dstSegments =
-    colonSeg === -1
-      ? segments
-      : [head?.slice(head.lastIndexOf(":") + 1) ?? "", ...segments.slice(colonSeg + 1)];
-  const dstStatic = colonSeg !== -1 && dstSegments.every((seg) => seg !== null);
+  const dstStatic = colon !== -1 && !dynamic;
   if (dstStatic) {
-    const dst = dstSegments.join("");
+    const dst = destination;
     if (ctx.toolTargetIsRemote && (dst === "HEAD" || dst === "@")) {
       verdicts.push(remotePushDenial(ctx));
       return;
@@ -208,7 +219,7 @@ function evaluateDynamicRefspec(
     }
     const target = {
       dstBranch: dst,
-      isTag: tagNameOf(dst) !== null || (!dst.includes("/") && isProtectedTag(dst)),
+      isTag: tagNameOf(dst) !== null || (!dst.includes("/") && isProtectedTag(dst, tagDestination)),
       isForce: force || srcForced,
       isDelete,
     };
@@ -230,7 +241,7 @@ function evaluateDynamicRefspec(
   } else if (ctx.toolTargetIsRemote) {
     verdicts.push(remotePushDenial(ctx));
     return;
-  } else if (fragmentsNameProtectedBranch(dstSegments, ctx)) {
+  } else if (fragmentsNameProtectedBranch(destination, ctx)) {
     verdicts.push(
       makeVerdict(
         "git-push-integration",
@@ -279,6 +290,16 @@ export function evaluateGitPush(
     if (!afterDashDash && v === "--") {
       afterDashDash = true;
       continue;
+    }
+    const prefix = a.segments?.[0] ?? "";
+    if (!afterDashDash && v === null && prefix.startsWith("--") && prefix.includes("=")) {
+      const option = resolveLongOption(prefix, PUSH_LONG_VALUE_OPTIONS);
+      if (option === "--repo") optionRemote = a;
+      if (option) continue;
+      if (resolveLongOption(prefix, PUSH_LONG_OPTIONS)?.startsWith("--force")) {
+        hasForceFlag = true;
+        continue;
+      }
     }
     if (!afterDashDash && v?.startsWith("--")) {
       const option = resolveLongOption(v, PUSH_LONG_OPTIONS);
@@ -353,21 +374,24 @@ export function evaluateGitPush(
     if (cwd === null || (remote && (!remote.isStatic || remote.value === null))) return undefined;
     return ctx.resolvePushTargets(cwd, remote?.value ?? null, implicit);
   };
-  if (
-    ctx.resolveFollowedTags &&
-    cwd !== null &&
-    (!remote || (remote.isStatic && remote.value !== null)) &&
-    !hasAllOrMirrorOrTags &&
-    !hasPrune &&
-    !skipFollowTags
-  ) {
+  function checkFollowedTags(): void {
+    if (
+      !ctx.resolveFollowedTags ||
+      hasAllOrMirrorOrTags ||
+      hasPrune ||
+      skipFollowTags ||
+      verdicts.some((verdict) => verdict.decision === "deny")
+    )
+      return;
     const sources: (string | null)[] = [];
     for (let i = 0; i < refspecArgs.length; i++) {
       const ref = refspecArgs[i];
       if (hasDeleteFlag) {
         sources.push("");
       } else if (!ref?.isStatic || ref.value === null) {
-        sources.push(null);
+        // A dynamic destination can still have a known source.
+        const prefix = ref?.segments?.[0];
+        sources.push(prefix?.includes(":") ? prefix.slice(0, prefix.indexOf(":") + 1) : null);
       } else if (ref.value === "tag" && i + 1 < refspecArgs.length) {
         const name = refspecArgs[++i];
         sources.push(name?.isStatic && name.value !== null ? `refs/tags/${name.value}` : null);
@@ -375,17 +399,22 @@ export function evaluateGitPush(
         sources.push(ref.value);
       }
     }
-    const tags = ctx.resolveFollowedTags(
-      cwd,
-      remote?.value ?? null,
-      sources.length ? sources : null,
-    );
+    const tags =
+      cwd === null
+        ? null
+        : ctx.resolveFollowedTags(
+            cwd,
+            remote && (!remote.isStatic || remote.value === null)
+              ? undefined
+              : (remote?.value ?? null),
+            sources.length ? sources : null,
+          );
     if (tags === null) {
       verdicts.push(
         makeVerdict(
-          "git-push-bare",
+          "publish-or-tag",
           ctx,
-          "Git push could not verify which release tags would be followed.",
+          "Git push cannot verify followed release tags. Specify the directory, remote and source explicitly or use --no-follow-tags for a branch push.",
         ),
       );
     } else {
@@ -418,6 +447,7 @@ export function evaluateGitPush(
         ),
       );
     }
+    checkFollowedTags();
     return;
   }
 
@@ -436,7 +466,9 @@ export function evaluateGitPush(
         }
         verdicts.push(
           makeVerdict(
-            "git-push-bare",
+            !tagArg || mayBeReleaseTag(tagArg.value, tagArg.segments?.[0])
+              ? "publish-or-tag"
+              : "git-push-bare",
             ctx,
             `Dynamic tag refspec '${tagArg?.raw ?? ""}' in git push cannot be verified statically.`,
           ),
@@ -517,4 +549,5 @@ export function evaluateGitPush(
       verdicts,
     );
   }
+  checkFollowedTags();
 }

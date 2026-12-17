@@ -50,6 +50,11 @@ export function parseGitArgv(args: readonly ResolvedArg[]): GitArgv {
     const a = args[i];
     if (!a) break;
     const v = a.value;
+    if (v === null && a.segments?.[0]?.startsWith("-C")) {
+      chdirs.push(a);
+      i++;
+      continue;
+    }
     if (v === null) {
       return { subIndex: -1, opaque: true, chdirs, configPairs, configEnvs, redirects };
     }

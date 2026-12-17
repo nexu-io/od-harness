@@ -8,7 +8,7 @@ import {
   GIT_C_ALLOWLIST,
   isGitCKeyAllowed,
   isGitConfigWriteKeyAllowed,
-  isProtectedTag,
+  mayBeReleaseTag,
 } from "./data.ts";
 import { evaluateGitCheckout, evaluateGitRestore, evaluateGitRmMv } from "./git-paths.ts";
 import { evaluateGitPush } from "./git-push.ts";
@@ -96,10 +96,11 @@ function hasShortFlag(
   valueFlags?: ReadonlySet<string>,
 ): boolean {
   for (let i = 0; i < args.length; i++) {
-    const v = args[i]?.value;
+    const word = args[i];
+    const v = word?.value ?? (valueFlags === TAG_VALUE_FLAGS ? word?.segments?.[0] : null);
     if (v === "--") break;
     if (!v) continue;
-    if (valueFlags?.has(v)) {
+    if (word?.value && valueFlags?.has(v)) {
       i++;
       continue;
     }
@@ -155,6 +156,13 @@ function collectPositionals(
       }
       if (v.startsWith("-")) continue;
     }
+    if (
+      !afterDashDash &&
+      valueFlags === TAG_VALUE_FLAGS &&
+      v === null &&
+      a.segments?.[0]?.startsWith("-")
+    )
+      continue;
     out.push(a);
   }
   return out;
@@ -438,13 +446,14 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
         hasShortFlag(subArgs, "d", TAG_VALUE_FLAGS);
       if (isForce || isDelete) {
         const tagNames = collectPositionals(subArgs, TAG_VALUE_FLAGS);
-        for (const t of tagNames) {
-          if (t.value && isProtectedTag(t.value, true)) {
+        // With --force the optional second operand is the target object.
+        for (const t of isDelete ? tagNames : tagNames.slice(0, 1)) {
+          if (mayBeReleaseTag(t.value, t.segments?.[0])) {
             verdicts.push(
               makeVerdict(
                 "publish-or-tag",
                 ctx,
-                `Force-moving or deleting release tag '${t.value}' is denied.`,
+                `Force-moving or deleting release tag '${t.value ?? t.raw}' is denied.`,
               ),
             );
           }

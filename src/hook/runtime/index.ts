@@ -100,7 +100,7 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
             resolvePath: canonicalAlias,
             readMessage: (directory, kind, source) => readMessage(io, directory, kind, source),
             resolveFollowedTags(directory, remote, sources) {
-              const key = JSON.stringify([directory, remote, sources]);
+              const key = JSON.stringify([directory, remote === undefined, remote, sources]);
               const existing = tagCache.get(key);
               if (existing !== undefined) return existing;
               const tags = followedTags(reads, directory, remote, sources);

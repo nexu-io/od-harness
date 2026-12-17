@@ -343,7 +343,8 @@ function reachableTags(
     );
     if (!validOid(commit)) invalid("rev-parse");
     tips.add(commit);
-    const name = dest || source;
+    if (dest === "") continue; // Unknown destination. Do not discard any old tip.
+    const name = dest ?? source;
     if (name.startsWith("refs/")) retained.delete(name);
     else if (dest) retained.delete(HEADS + dest);
     else {
@@ -373,15 +374,16 @@ function reachableTags(
 function checkTags(
   reads: PushReads,
   cwd: string,
-  explicitRemote: string | null,
+  explicitRemote: string | null | undefined,
   explicitSources: readonly (string | null)[] | null,
 ): readonly PushTargetInfo[] | null {
   checkRepository(reads, cwd);
-  const { branch, remote, upstream, specs, merges, mode } = pushConfig(reads, cwd, explicitRemote);
   if (!followsTags(reads, cwd)) return [];
   const tags = tagRefs(reads.io.git(cwd, ["for-each-ref", ...tagFormat], [], localRead));
   if (!tags.size) return [];
 
+  if (explicitRemote === undefined) return null;
+  const { branch, remote, upstream, specs, merges, mode } = pushConfig(reads, cwd, explicitRemote);
   let sources = explicitSources;
   if (sources === null) {
     if (specs) {
@@ -409,19 +411,20 @@ function checkTags(
     const refs = remoteRefs(reads, cwd, url);
     const candidates = [...tags].filter((tag) => !refs.has(tag));
     if (!candidates.length) continue;
+    if (sources.includes(null)) return null;
     const reachable = reachableTags(reads, cwd, refs, sources);
     for (const tag of candidates) {
       if (reachable.has(tag)) missing.add(tag);
     }
   }
   if (missing.size > 0) return [...missing].map((tag) => target(tag));
-  return sources.includes(null) ? null : [];
+  return [];
 }
 
 export function followedTags(
   reads: PushReads,
   cwd: string,
-  explicitRemote: string | null,
+  explicitRemote: string | null | undefined,
   explicitSources: readonly (string | null)[] | null,
 ): readonly PushTargetInfo[] | null {
   try {

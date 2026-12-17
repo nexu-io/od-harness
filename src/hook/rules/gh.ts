@@ -1,7 +1,7 @@
 // Structured `gh` CLI policy evaluator (Plan 2.1.2 rows 9, 10, 11, 12, 13 & 2.1.4(d)).
 import type { AnalyzedCommand, ResolvedArg } from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
-import { SENSITIVE_GRAPHQL_MUTATIONS, SENSITIVE_REST_ENDPOINTS, isProtectedTag } from "./data.ts";
+import { SENSITIVE_GRAPHQL_MUTATIONS, SENSITIVE_REST_ENDPOINTS, mayBeReleaseTag } from "./data.ts";
 import { checkMessage } from "./attribution.ts";
 import { evaluateOpaqueKeywordFallback } from "./opaque.ts";
 import { makeVerdict } from "./verdict.ts";
@@ -368,15 +368,14 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
         i = option.last;
         continue;
       }
-      const v = args[i]?.value;
-      if (v === null || v === undefined) break;
-      if (v.startsWith("-")) continue;
-      if (isProtectedTag(v, true)) {
+      const tag = args[i];
+      if (!tag || literalPrefix(tag).startsWith("-")) continue;
+      if (mayBeReleaseTag(tag.value, tag.segments?.[0])) {
         verdicts.push(
           makeVerdict(
             "publish-or-tag",
             ctx,
-            `Creating release tag '${v}' with \`gh release create\` publishes a release and is denied.`,
+            `Creating release tag '${tag.value ?? tag.raw}' with \`gh release create\` publishes a release and is denied.`,
           ),
         );
       }
