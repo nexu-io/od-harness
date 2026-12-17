@@ -279,6 +279,12 @@ function normalizeCodexPayload(event: HookEventKind, payload: JsonRecord): Norma
     const patchCmd = asString(toolInput["command"]);
     if (patchCmd !== null) {
       editTargets = extractApplyPatchTargets(patchCmd);
+      if (isPreToolEvent(event) && editTargets.length === 0) {
+        throw new HookPayloadError(
+          "INVALID_PAYLOAD",
+          "Codex apply_patch requires a complete patch with at least one target file",
+        );
+      }
     } else {
       const filePath = asString(toolInput["file_path"]);
       if (filePath) editTargets = [{ path: filePath }];
