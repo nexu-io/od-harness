@@ -256,7 +256,7 @@ function planSandbox(
 
 export function runInit(
   cwd: string,
-  check: boolean,
+  check: boolean | "drift",
 ): { ok: boolean; errors: string[]; notes: string[] } {
   const root = projectRoot(cwd);
   const notes: string[] = [];
@@ -342,6 +342,9 @@ export function runInit(
             ? "is no longer generated"
             : "differs from generated configuration";
       errors.push(`${file} ${state}. Run od-harness init.`);
+      if (check === "drift" && file === CODEX_HOOKS) {
+        notes.push("After regeneration, review and trust changed Codex hooks again in /hooks.");
+      }
     } else if (
       files.some((entry) => entry.file === file && readProjectFile(root, file) !== entry.existing)
     ) {
@@ -367,7 +370,7 @@ export function runInit(
   if (claude && parseProjectJson(claude, CLAUDE_SETTINGS)["disableAllHooks"] === true) {
     errors.push(`Remove disableAllHooks from ${CLAUDE_SETTINGS} to enable Claude Code hooks.`);
   }
-  if (check) {
+  if (check === true) {
     const generated = generatedFiles
       .filter(({ expected }) => expected !== undefined)
       .map(({ file }) => file);

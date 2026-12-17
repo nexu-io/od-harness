@@ -113,6 +113,17 @@ it("reports trusted project hooks without writing to the repository or changing 
   expect(readFileSync(path.join(repo.dir, HOOKS), "utf8")).toBe('{"hooks":{}}\n');
 });
 
+it.each(["enforce", "advisory"])(
+  "reports the launch project's %s mode without changing trust checks",
+  async (mode) => {
+    server();
+    repo.write(".harness/config.json", JSON.stringify({ hooks: { mode } }));
+    const result = await runDoctor(repo.dir);
+    expect(result.ok).toBe(true);
+    expect(result.notes).toContainEqual(expect.stringContaining("hooks.mode: " + mode));
+  },
+);
+
 it("finds disabled project configuration separately from untrusted hooks", async () => {
   server({ projectTrusted: false });
   const result = await runDoctor(repo.dir);

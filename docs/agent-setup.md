@@ -22,7 +22,9 @@ If either command reports `disableAllHooks`, remove the setting from `.claude/se
 
 `od-harness doctor` checks the package under the repository's `node_modules` against the declared version. It reads project configuration and hook trust from the local Codex app-server. It starts no agent session and changes no trust settings.
 
-It then lists each guardrail in three states, `configured / active / exercised`:
+Doctor reports the repository's `hooks.mode` (default `enforce`). The project where the session starts determines the mode. For a read-only migration check without a Codex trust requirement, including adopt-only repositories, see [doctor --upgrade](upgrading.md).
+
+Ordinary doctor then lists each guardrail in three states, `configured / active / exercised`:
 
 - **configured**: the repository asks for it. A hook set counts when every hook `init` generates is in the agent's settings file unchanged, in its event and with its matcher; otherwise doctor says how many match.
 - **active**: it will run on this machine. Hooks need the package installed at the declared version, Codex hooks also need trust, and Claude Code hooks are off when `disableAllHooks` is set. Stop-based guardrails need an active Stop hook. `unknown` means doctor cannot tell, for example when Codex cannot be inspected; the OS sandbox is always `unknown` here (`init --check` verifies its settings).

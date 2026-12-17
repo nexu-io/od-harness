@@ -67,6 +67,17 @@ function readManifest(root: string): Record<string, unknown> {
   return parseProjectJson(content, "package.json");
 }
 
+export function declaredDevTools(root: string): Record<string, unknown> {
+  const [workspace] = yamlDocuments(root, "pnpm-workspace.yaml");
+  const deps = record(readManifest(root)["devDependencies"]) ?? {};
+  return Object.fromEntries(
+    Object.entries(deps).map(([name, value]) => [
+      name,
+      resolveSpecifier(record(workspace), name, value),
+    ]),
+  );
+}
+
 export function declaredHarnessVersions(root: string): (string | undefined)[] {
   const [workspace] = yamlDocuments(root, "pnpm-workspace.yaml");
   return dependencyEntries(readManifest(root))
