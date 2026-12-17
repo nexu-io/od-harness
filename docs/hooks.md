@@ -131,6 +131,9 @@ a `NOT VERIFIED:` warning and records the status for the worktree. Later Stop
 calls retry the check until it can reach a result. Local `od-harness verify`
 reports the saved warning on stderr and runs its own checks with the usual exit
 codes. The warning clears when Stop reaches a result or finds no changes.
+If a successful command changes the worktree fingerprint, Stop discards that
+result and rechecks on the next Stop. This uses the same two-block limit.
+Advisory mode reports `NOT VERIFIED:` immediately if the fingerprint changes.
 In a remote-free sandbox, set `OD_HARNESS_BASE` to the initial snapshot SHA
 before starting the agent.
 Stop keeps a combined 64 KiB tail of the check's stdout and stderr for feedback.
@@ -411,6 +414,7 @@ committed files during staging or text assembled across multiple edits.
 
 - `oxlint --prune-suppressions` (unless combined with `--suppress*`)
 - `od-harness baseline move`
+- Standalone `od-harness baseline refresh` when it only removes entries or reduces counts in the existing `oxlint-suppressions.json`. Other protected files remain checked.
 - `npm ci`
 - `pnpm install --frozen-lockfile` / `pnpm i --frozen-lockfile`
 
