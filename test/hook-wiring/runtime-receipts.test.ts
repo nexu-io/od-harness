@@ -31,6 +31,7 @@ describe("post-tool feedback and Stop gate", () => {
       const checks = path.join(root, "node_modules/checks");
       expect(readFileSync(checks, "utf8")).toBe("checked\n");
 
+      expect(existsSync(receiptPath()), "standalone verify wrote its receipt").toBe(true);
       const reused = invoke("cc", "stop", stop("cc"));
       expect(reused.status).toBe(0);
       expect(decision(reused)).toBe("allow");

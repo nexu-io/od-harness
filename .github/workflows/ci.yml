@@ -47,8 +47,11 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Limit concurrent Git and shell launches while exercising real hook deadlines.
-      - run: pnpm exec vitest run --maxWorkers=2 test/hook test/cli/init.test.ts test/cli/doctor.test.ts
+      # Two files can run together, but avoid launching five corpus cases per file.
+      # Git setup can exceed Vitest's 10 s hook timeout. Keep real hook deadlines intact.
+      - run: >-
+          pnpm exec vitest run --maxWorkers=2 --maxConcurrency=1 --hookTimeout=30000
+          test/hook test/cli/init.test.ts test/cli/doctor.test.ts
 
   consumer-versions:
     runs-on: ${{ matrix.os }}

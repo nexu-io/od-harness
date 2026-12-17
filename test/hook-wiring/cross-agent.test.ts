@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ALL_AGENTS, type AgentKind } from "../../src/hook/types.ts";
 import { CORPUS, type CorpusCase } from "./cross-agent-corpus.ts";
 import { type Feedback, Fixture } from "./cross-agent-harness.ts";
+import { reasonCategory } from "./hook-timing.ts";
 
 const AUDIT_DECISION = {
   allow: "allow",
@@ -41,9 +42,13 @@ describe.each(["default", "advisory"])("cross-agent pre-tool corpus (%s)", (mode
       const softened = mode === "advisory" && advisoryCases.has(item.id);
       const seen = [];
       for (const agent of ALL_AGENTS) seen.push({ agent, ...(await fixture.observe(agent, item)) });
-      for (const { agent, decision, audit } of seen) {
+      for (const { agent, decision, audit, text } of seen) {
         const expected = softened ? "notice" : item.expect[agent];
-        expect({ agent, decision }).toEqual({ agent, decision: expected });
+        const rule = audit["ruleId"];
+        expect({ agent, decision }, `${String(rule)} (${reasonCategory(text, rule)})`).toEqual({
+          agent,
+          decision: expected,
+        });
         expect(audit).toMatchObject({ ruleId: item.rule, decision: AUDIT_DECISION[expected] });
       }
       const [first, ...rest] = seen;

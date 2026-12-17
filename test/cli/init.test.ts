@@ -522,11 +522,11 @@ function shellRun(command: string, shell: "sh" | "cmd" | "powershell") {
       windowsVerbatimArguments: true,
     });
   }
-  // The first real command took over 10 s on Windows even after warming with exit 0.
-  // This checks argument parsing, so include cold startup in the fixture budget.
+  // Running the generated command through PowerShell has exceeded 20 s on hosted runners.
+  // These fixtures check generated command parsing and exit status.
   const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "-"], {
     ...options,
-    timeout: 20_000,
+    timeout: 45_000,
     input: `${command}\r\nexit $LASTEXITCODE\r\n`,
   });
   if (result.error) throw result.error;

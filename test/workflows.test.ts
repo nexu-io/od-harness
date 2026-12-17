@@ -1125,6 +1125,23 @@ describe("ci.yml", () => {
     expect(ci.concurrency["cancel-in-progress"]).toBe("${{ github.event_name == 'pull_request' }}");
   });
 
+  it("bounds concurrent Windows hook launches and budgets Git fixture setup separately", () => {
+    const ci = load("ci.yml") as { jobs: { "windows-hooks": { steps: Step[] } } };
+    const run = ci.jobs["windows-hooks"].steps.find((step) =>
+      step.run?.includes("vitest run"),
+    )?.run;
+    expect(run?.split(/\s+/)).toEqual(
+      expect.arrayContaining([
+        "--maxWorkers=2",
+        "--maxConcurrency=1",
+        "--hookTimeout=30000",
+        "test/hook",
+        "test/cli/init.test.ts",
+        "test/cli/doctor.test.ts",
+      ]),
+    );
+  });
+
   it("runs this repository through its own gate", () => {
     const ci = load("ci.yml") as {
       jobs: Record<string, { uses: string; with: Record<string, unknown> & { commands: string } }>;
