@@ -161,7 +161,13 @@ it("uses the workflow's default gate annotations in CI and keeps JSON free of an
   const size = run(["size", "--base", base], true);
   const ratchet = run(["ratchet", "--base", base], true);
   expect([scope.status, size.status, ratchet.status]).toEqual([1, 1, 1]);
-  const expected = [scope.stderr, oxlint.stdout, size.stderr, ratchet.stderr].flatMap(annotations);
+  const expected = [scope.stderr, oxlint.stdout, size.stderr, ratchet.stderr]
+    .flatMap(annotations)
+    .map((line) =>
+      line === "::error title=oxlint::There are suppressions that do not occur anymore."
+        ? "::warning title=oxlint::Warning: Baseline slack remains. Run `od-harness baseline refresh` in a clean working tree and review the diff."
+        : line,
+    );
   expect(expected).toHaveLength(8);
 
   const args = ["verify", "--ci", "--base", base];

@@ -358,7 +358,8 @@ function checkRegistry(
   if (config.lint && (ci || present.length > 0)) {
     tasks.push({
       id: "lint",
-      run: () => lintChanged(cwd, base, present, ci, annotate, runProcess, strict, options.baselineSlack),
+      run: () =>
+        lintChanged(cwd, base, present, ci, annotate, runProcess, strict, options.baselineSlack),
     });
   }
   for (const gate of ["size", "ratchet", "clones", "unused"] as const) {

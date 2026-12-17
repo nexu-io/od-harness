@@ -132,7 +132,7 @@ export async function lintChanged(
   if (!bin)
     throw new EnvironmentError("Install the repository dependencies to make Oxlint available.");
   const raw: OxlintDiagnostic[] = [];
-  let stale = false;
+  let stale: string | undefined;
   for (const batch of batches(ci ? [] : scripts)) {
     const args = ["--deny-warnings", "--format", "json"];
     if (!ci) {
@@ -162,7 +162,7 @@ export async function lintChanged(
       commandOutput(output) || output.problem || String(output.code),
     );
     for (const row of rows) {
-      if (output.code === 1 && staleSuppression(row)) stale = true;
+      if (output.code === 1 && staleSuppression(row)) stale = row.message;
       else raw.push(row);
     }
   }
@@ -189,10 +189,10 @@ export async function lintChanged(
     base,
     (rows.length ? rows : raw).map((item) => lintDiagnostic(item, cwd)),
   );
-  // In mixed reports render the real findings ourselves so Oxlint's native
-  // fileless suppression error cannot override the chosen severity.
   const annotations =
-    ci && annotate && !stale ? await nativeAnnotations(runProcess, bin, prefix) : undefined;
+    ci && annotate && !strict && !block
+      ? await nativeAnnotations(runProcess, bin, prefix, stale)
+      : undefined;
   return {
     ok: false,
     diagnostics: [
@@ -212,12 +212,15 @@ async function nativeAnnotations(
   runProcess: VerifyInvoke,
   bin: string,
   prefix: string,
+  stale: string | undefined,
 ): Promise<string[] | undefined> {
   const output = await runProcess(process.execPath, [bin, "--deny-warnings", "--format", "github"]);
   const property = escapeAnnotationProperty(prefix);
   const annotations = output.stdout
     .split(/\r?\n/)
     .filter((line) => /^::(?:error|warning|notice) (?:file|title)=/.test(line))
+    // Only replace the exact fileless error already identified in JSON.
+    .filter((line) => !stale || line !== `::error title=oxlint::${stale}`)
     .map((line) => line.replace(/^::(?:error|warning|notice) file=/, (start) => start + property));
   return annotations.length > 0 ? annotations : undefined;
 }

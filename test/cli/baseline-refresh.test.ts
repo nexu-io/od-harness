@@ -127,7 +127,11 @@ it("rejects source aliases and unknown flags", () => {
 
 it("blocks unused capacity on the fixing PR before a second PR can refill it", () => {
   drift();
-  const args = ["--ci", "--base", "main^", "--json", "--baseline-slack", "error"];
+  const ci = ["--ci", "--base", "main^", "--json"];
+  const args = [...ci, "--baseline-slack", "error"];
+  const strict = ["--strict-checks", "--require-checks=lint"];
+  expect(verify([...args, ...strict], 1).diagnostics[0]?.kind).toBe("baseline-slack");
+  expect(verify([...ci, ...strict], 0).ok).toBe(true);
   const lint = verify(args, 1).checks.find((check) => check.id === "lint");
   expect(lint?.status).toBe("failed");
   expect(lint?.diagnostics).toContainEqual(
