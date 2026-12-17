@@ -182,6 +182,11 @@ function markDirty(entry: RepositoryState, paths: string[] | undefined): void {
   entry.dirty = true;
 }
 
+function worktreeWarning(root: string, error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  return `NOT VERIFIED: ${root}: ${detail.replace(/^NOT VERIFIED: /, "")}`;
+}
+
 export async function afterTool(
   io: HookIO,
   input: NormalizedHookInput,
@@ -202,47 +207,59 @@ export async function afterTool(
     if (input.command !== null && pending) {
       const command = managedBaselineCommand(input);
       const touched: string[] = [];
+      const project = repos.find(({ root }) => root === active.projectRoot);
       for (const before of pending) {
-        const project = repos.find(({ root }) => root === active.projectRoot);
-        const repo =
-          repos.find(({ root }) => root === before.root) ??
-          (input.agent === "cc" && project ? knownWorktree(io, project, before.root) : undefined);
-        if (!repo) continue;
-        const entry = repoState(state, repo.root, repo.projectRoot);
-        const status = worktreeStatus(io, repo.root);
-        const after = protectedSnapshot(io, repo, platform, untrackedFiles(status));
-        const changed = changedProtected(before.files, after);
-        const managed =
-          command &&
-          (command.refreshRoot === undefined ||
-            (command.refreshRoot === repo.root &&
-              !isPostToolError(input) &&
-              shrank(before.refresh, refreshSnapshot(repo.root, after[SUPPRESSIONS]?.hash))));
-        const unexpected = changed.filter((file) => !managed || file !== SUPPRESSIONS);
-        for (const file of unexpected) {
-          if (!Object.hasOwn(entry.protectedChanges, file)) {
-            Object.defineProperty(entry.protectedChanges, file, {
-              enumerable: true,
-              configurable: true,
-              writable: true,
-              value: before.files[file] ?? null,
-            });
+        try {
+          const repo =
+            repos.find(({ root }) => root === before.root) ??
+            (input.agent === "cc" && project
+              ? knownWorktree(io, project, before.root, "post-tool")
+              : undefined);
+          if (!repo) continue;
+          const entry = repoState(state, repo.root, repo.projectRoot);
+          const status = worktreeStatus(io, repo.root);
+          const after = protectedSnapshot(io, repo, platform, untrackedFiles(status));
+          const changed = changedProtected(before.files, after);
+          const managed =
+            command &&
+            (command.refreshRoot === undefined ||
+              (command.refreshRoot === repo.root &&
+                !isPostToolError(input) &&
+                shrank(before.refresh, refreshSnapshot(repo.root, after[SUPPRESSIONS]?.hash))));
+          const unexpected = changed.filter((file) => !managed || file !== SUPPRESSIONS);
+          for (const file of unexpected) {
+            if (!Object.hasOwn(entry.protectedChanges, file)) {
+              Object.defineProperty(entry.protectedChanges, file, {
+                enumerable: true,
+                configurable: true,
+                writable: true,
+                value: before.files[file] ?? null,
+              });
+            }
           }
-        }
-        for (const [file, original] of Object.entries(entry.protectedChanges)) {
-          if (after[file]?.hash === original?.hash) delete entry.protectedChanges[file];
-        }
-        touched.push(...changed.filter((file) => Object.hasOwn(entry.protectedChanges, file)));
-        if (Object.keys(entry.protectedChanges).length === 0) entry.protectionBlocked = false;
-        const current = worktreeSnapshot(io, repo.root, repo.config.independentReview, status);
-        const dirty = before.worktree !== current.worktree;
-        if (dirty)
-          markDirty(
-            entry,
-            shellReviewPaths(io, repo.root, before.reviewSnapshot, current.reviewSnapshot),
-          );
-        if (dirty || unexpected.length) {
+          for (const [file, original] of Object.entries(entry.protectedChanges)) {
+            if (after[file]?.hash === original?.hash) delete entry.protectedChanges[file];
+          }
+          touched.push(...changed.filter((file) => Object.hasOwn(entry.protectedChanges, file)));
+          if (Object.keys(entry.protectedChanges).length === 0) entry.protectionBlocked = false;
+          const current = worktreeSnapshot(io, repo.root, repo.config.independentReview, status);
+          const dirty = before.worktree !== current.worktree;
+          if (dirty)
+            markDirty(
+              entry,
+              shellReviewPaths(io, repo.root, before.reviewSnapshot, current.reviewSnapshot),
+            );
+          if (dirty || unexpected.length) {
+            entry.revision = (entry.revision ?? 0) + 1;
+          }
+        } catch (error) {
+          // A failed read must not roll back the other snapshots. Compare the
+          // original protected files once this checkout can be read again.
+          const entry = repoState(state, before.root, active.projectRoot);
+          markDirty(entry, undefined);
           entry.revision = (entry.revision ?? 0) + 1;
+          entry.protectedChanges = { ...before.files, ...entry.protectedChanges };
+          messages.push(worktreeWarning(before.root, error));
         }
       }
       if (touched.length > 0) messages.push(protectedNotice([...new Set(touched)]));
@@ -393,13 +410,18 @@ export async function stop(
   repos: readonly Repository[],
   platform: PlatformKind,
 ): Promise<HookOutcome> {
+  const failures = new Map<string, string>();
+  for (const repo of repos) {
+    if (repo.stopError) failures.set(repo.root, worktreeWarning(repo.root, repo.stopError));
+  }
+  const initial = failures.size ? advisory([...failures.values()].join("\n")) : ALLOW;
   const session = input.sessionId;
-  if (!session) return ALLOW;
+  if (!session) return initial;
   if (
     input.agent === "agy" &&
     (input.terminationReason !== "NO_TOOL_CALL" || input.fullyIdle !== true)
   ) {
-    return ALLOW;
+    return initial;
   }
 
   const round = input.stopRound
@@ -422,24 +444,53 @@ export async function stop(
     },
     true,
   );
-  if (!snapshot) return ALLOW;
+  if (!snapshot) return initial;
 
-  const candidates = [...repos];
-  if (input.agent === "cc") {
+  const candidates = repos.filter((repo) => !repo.stopError);
+  if (input.agent === "cc" && !project.stopError) {
     for (const [root, entry] of Object.entries(snapshot.repositories)) {
       if (
         entry.projectRoot !== project.root ||
         (!entry.dirty && Object.keys(entry.protectedChanges).length === 0) ||
-        candidates.some((repo) => repo.root === root) ||
+        repos.some((repo) => repo.root === root) ||
         !existsSync(root)
       )
         continue;
-      const linked = knownWorktree(io, project, root);
-      if (linked) candidates.push(linked);
+      try {
+        const linked = knownWorktree(io, project, root, "stop");
+        if (linked) candidates.push(linked);
+      } catch (error) {
+        failures.set(root, worktreeWarning(root, error));
+      }
     }
   }
 
-  const messages: string[] = [];
+  if (failures.size) {
+    await updateState(io, input.agent, session, (state) => {
+      if (state.stopProgress[project.root]?.round !== snapshot.round) return;
+      for (const [root, notice] of failures) {
+        const entry = state.repositories[root];
+        const prior = snapshot.repositories[root];
+        if (
+          !entry?.dirty ||
+          !prior ||
+          entry.revision !== prior.revision ||
+          !isDeepStrictEqual(entry.checked, prior.checked)
+        )
+          continue;
+        entry.checked = { fingerprint: null, status: 2, notice };
+        try {
+          setStopUnverified(root, true);
+        } catch {
+          // A marker write failure must not suppress another worktree's Stop check.
+          failures.set(root, `${notice} Could not save the verification warning.`);
+        }
+      }
+    });
+  }
+  const messages = [...failures.values()];
+  const withWarnings = (block: Extract<HookOutcome, { decision: "block" }>): HookOutcome =>
+    failures.size ? { ...block, reason: [block.reason, ...failures.values()].join("\n") } : block;
   let reusedReceipt = false;
   for (const repo of candidates) {
     const original = snapshot.repositories[repo.root];
@@ -466,7 +517,7 @@ export async function stop(
         }
         return advisory(reason);
       });
-      if (protection?.decision === "block") return protection;
+      if (protection?.decision === "block") return withWarnings(protection);
       if (protection?.decision === "allow-with-notice") messages.push(protection.notice);
     }
     const command = repo.config.stopCommand;
@@ -474,7 +525,23 @@ export async function stop(
     if (!command) {
       if (repo.config.independentReview)
         messages.push("NOT VERIFIED: Independent review requires a configured hooks.stopCommand.");
-      if (!repo.config.evidence) continue;
+      if (!repo.config.evidence) {
+        if (original.checked?.status === 2 && !repo.config.independentReview) {
+          await updateState(io, input.agent, session, (state) => {
+            const entry = state.repositories[repo.root];
+            if (
+              !entry ||
+              entry.revision !== original.revision ||
+              state.stopProgress[project.root]?.round !== snapshot.round ||
+              !isDeepStrictEqual(entry.checked, original.checked)
+            )
+              return;
+            delete entry.checked;
+            setStopUnverified(repo.root, false);
+          });
+        }
+        continue;
+      }
     }
 
     const { base, fingerprint, checked, stillCurrent, reused, evidence } =
@@ -563,7 +630,7 @@ export async function stop(
         fingerprint,
       });
     }
-    if (result?.decision === "block") return result;
+    if (result?.decision === "block") return withWarnings(result);
     if (result?.decision === "allow-with-notice") messages.push(result.notice);
   }
   if (messages.length === 0) {

@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { hookEnv } from "../../cli/child-env.ts";
-import { readHarnessHooks, type HarnessHooks } from "../../cli/config.ts";
+import { HARNESS_CONFIG, readHarnessHooks, type HarnessHooks } from "../../cli/config.ts";
 import { DEFAULT_CONFIG_INTEGRATION_BRANCHES } from "../rules/data.ts";
 import type { HookConfig, NormalizedHookInput } from "../types.ts";
 import { canonicalPath, type HookIO } from "./io.ts";
@@ -10,6 +10,8 @@ export interface Repository {
   readonly root: string;
   readonly projectRoot: string;
   readonly config: HarnessHooks;
+  /** A Stop candidate whose policy could not be resolved. Never run its commands. */
+  readonly stopError?: string;
 }
 
 export function worktreePolicy(project: HookConfig, worktree: HookConfig): HookConfig {
@@ -45,7 +47,62 @@ interface Repositories {
 
 function top(io: HookIO, cwd: string): string | null {
   const root = io.git(cwd, ["rev-parse", "--show-toplevel"], 128);
-  return root === null ? null : realpathSync.native(root.trimEnd());
+  if (root === null) return null;
+  const directory = root.replace(/\r?\n$/, "");
+  if (!path.isAbsolute(directory)) throw new Error("Git returned an invalid repository root");
+  return realpathSync.native(directory);
+}
+
+// Git can exit 128 or walk up to an enclosing checkout when a worktree loses
+// its .git pointer. Look for the innermost registered checkout containing cwd.
+function registeredWorktree(io: HookIO, project: string, cwd: string): string | undefined {
+  const list = io.git(project, ["worktree", "list", "--porcelain", "-z"]);
+  if (!list?.startsWith("worktree ") || !list.endsWith("\0\0")) {
+    throw new Error("Git worktrees could not be resolved");
+  }
+  let match: string | undefined;
+  for (const entry of list.slice(0, -2).split("\0\0")) {
+    const [line, ...attributes] = entry.split("\0");
+    const directory = line?.slice("worktree ".length);
+    if (!line?.startsWith("worktree ") || !directory || !path.isAbsolute(directory)) {
+      throw new Error("Git returned an invalid worktree path");
+    }
+    if (attributes.includes("bare")) continue;
+    // Git may list a Windows short path even though cwd has already been expanded.
+    const root = canonicalPath(directory);
+    if (path.relative(root, cwd) === "") return root;
+    if (inside(root, cwd) !== null && (!match || root.length > match.length)) match = root;
+  }
+  return match;
+}
+
+const UNRESOLVED = "NOT VERIFIED: Git could not resolve the linked worktree root";
+
+function unresolvedRoot(io: HookIO, project: string, cwd: string, topLevel: string | null) {
+  if (cwd === topLevel) return;
+  const registered = registeredWorktree(io, project, cwd);
+  if (!registered || registered === topLevel) return;
+  if (topLevel) return inside(topLevel, registered) !== null ? registered : undefined;
+  // A nested bare fixture and .git itself have no working tree. A bare
+  // ancestor of a damaged checkout must not exempt the checkout.
+  if (registered !== cwd) {
+    const gitDir = io.git(cwd, ["rev-parse", "--absolute-git-dir"], 128);
+    if (gitDir) {
+      const dir = realpathSync.native(gitDir.trimEnd());
+      if (inside(registered, dir) !== null && (dir === cwd || inside(dir, cwd) !== null)) return;
+    }
+  }
+  return registered;
+}
+
+function hookConfig(io: HookIO, root: string): HarnessHooks {
+  return readHarnessHooks(root, () => {
+    // The index alone misses staged deletions. An unborn branch has only an index.
+    const head = io.git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], 1);
+    const tree = head === null ? [] : [`--with-tree=${head.trim()}`];
+    const files = io.git(root, ["ls-files", "-z", ...tree, "--", HARNESS_CONFIG]);
+    return files !== "";
+  });
 }
 
 function commonGitDir(io: HookIO, cwd: string): string {
@@ -65,6 +122,7 @@ export function repositories(
   const cwdRoot = cwdExists ? top(io, cwd) : null;
   let root: string;
   let linked: string | null = null;
+  let failedRoot: string | undefined;
   let notice: string | undefined;
   if (input.agent === "cc") {
     const { claudeProjectDir: projectDir } = hookEnv();
@@ -75,7 +133,15 @@ export function repositories(
     // The session usually runs at the project root; that Git process already answered then.
     const rootTop = cwdExists && cwd === root ? cwdRoot : top(io, root);
     if (rootTop !== root) throw new Error("Start Claude Code from the repository root");
-    if (cwdRoot && cwdRoot !== root && commonGitDir(io, cwdRoot) === commonGitDir(io, root)) {
+    if (cwdExists) failedRoot = unresolvedRoot(io, root, cwd, cwdRoot);
+    if (failedRoot) {
+      if (input.event !== "stop" && input.event !== "post-tool") throw new Error(UNRESOLVED);
+      notice = UNRESOLVED;
+    } else if (
+      cwdRoot &&
+      cwdRoot !== root &&
+      commonGitDir(io, cwdRoot) === commonGitDir(io, root)
+    ) {
       linked = cwdRoot;
       notice =
         "Claude Code is using a linked worktree. Its harness version may differ from the project installation.";
@@ -95,10 +161,23 @@ export function repositories(
         "Antigravity's hook directory and session directory refer to different roots. Using the hook directory's repository.";
     }
   }
-  const project = { root, projectRoot: root, config: readHarnessHooks(root) };
-  const active = linked
-    ? { root: linked, projectRoot: root, config: readHarnessHooks(linked) }
-    : project;
+  function load(dir: string): Repository {
+    try {
+      // PostToolUse must still record edits when the tool itself removed the config.
+      const config = input.event === "post-tool" ? readHarnessHooks(dir) : hookConfig(io, dir);
+      return { root: dir, projectRoot: root, config };
+    } catch (error) {
+      if (input.event !== "stop" || !(error instanceof Error)) throw error;
+      return { root: dir, projectRoot: root, config: {}, stopError: error.message };
+    }
+  }
+  const project = load(root);
+  let active = project;
+  if (failedRoot && input.event === "stop") {
+    active = { ...project, root: failedRoot, stopError: UNRESOLVED };
+  } else if (linked && !project.stopError) {
+    active = load(linked);
+  }
   return { cwd, project, active, notice };
 }
 
@@ -106,10 +185,15 @@ export function knownWorktree(
   io: HookIO,
   project: Repository,
   root: string,
+  event: "post-tool" | "stop",
 ): Repository | undefined {
-  if (top(io, root) !== root || commonGitDir(io, root) !== commonGitDir(io, project.root))
+  const resolved = top(io, root);
+  if (resolved !== root) {
+    if (registeredWorktree(io, project.root, root) === root) throw new Error(UNRESOLVED);
     return undefined;
-  const config = readHarnessHooks(root);
+  }
+  if (commonGitDir(io, root) !== commonGitDir(io, project.root)) return undefined;
+  const config = event === "post-tool" ? readHarnessHooks(root) : hookConfig(io, root);
   return {
     root,
     projectRoot: project.root,

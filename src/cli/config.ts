@@ -82,7 +82,10 @@ function patterns(config: Record<string, unknown>, section: string): string[] | 
   return ignore as string[];
 }
 
-export function readHarnessSettings(cwd: string): Record<string, unknown> {
+export function readHarnessSettings(
+  cwd: string,
+  isTracked?: () => boolean,
+): Record<string, unknown> {
   const file = path.join(cwd, HARNESS_CONFIG);
   let config: unknown;
   try {
@@ -95,8 +98,14 @@ export function readHarnessSettings(cwd: string): Record<string, unknown> {
     if (
       (error as NodeJS.ErrnoException).code === "ENOENT" &&
       !lstatSync(file, { throwIfNoEntry: false })
-    )
+    ) {
+      if (isTracked?.()) {
+        throw new HarnessConfigError(
+          `Tracked ${HARNESS_CONFIG} is missing. Ask a maintainer to restore it`,
+        );
+      }
       return {};
+    }
     if (error instanceof HarnessConfigError) throw error;
     const reason = String(error).replace(/[\r\n]+/g, " ");
     throw new HarnessConfigError(
@@ -187,8 +196,8 @@ export function evidenceRules(verify: unknown): EvidenceRule[] {
   });
 }
 
-export function readHarnessHooks(cwd: string): HarnessHooks {
-  const { hooks, verify } = readHarnessSettings(cwd);
+export function readHarnessHooks(cwd: string, isTracked?: () => boolean): HarnessHooks {
+  const { hooks, verify } = readHarnessSettings(cwd, isTracked);
   const result: {
     mode?: NonNullable<HookConfig["mode"]>;
     evidence?: EvidenceRule[];
