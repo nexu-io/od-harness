@@ -491,6 +491,180 @@ describe("external $ref handling and recursive allOf cycles", () => {
   });
 });
 
+function compareSpecs(before: string, after: string, file = "spec.yaml") {
+  const repo = makeRepo();
+  repo.write(file, before);
+  const base = repo.commit("base");
+  repo.write(file, after);
+  return (...args: string[]) => runCli(["--base", base, "--spec", file, ...args], repo.dir);
+}
+
+describe("OpenAPI diagnostic locations", () => {
+  const spec = `openapi: 3.0.3
+info: {title: demo, version: "1"}
+paths:
+  /items:
+    get:
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer}
+      responses:
+        '200': {description: ok}
+`;
+
+  it("reports the changed required field in enforce and shadow modes", () => {
+    const run = compareSpecs(spec, spec.replace("required: false", "required: true"));
+    for (const [mode, code, severity] of [
+      ["enforce", 1, "error"],
+      ["shadow", 0, "notice"],
+    ] as const) {
+      const result = run("--mode", mode, "--format", "json");
+      expect(result.code).toBe(code);
+      expect(JSON.parse(result.stdout).diagnostics).toMatchObject([
+        { line: 9, rule: "openapi-compat/param-became-required", severity },
+      ]);
+    }
+    expect(run().stderr).toContain("spec.yaml:9:");
+    expect(run("--format", "github").stderr).toContain("file=spec.yaml,line=9::");
+  });
+
+  it("selects the effective parameter by route, operation and in, including quoted flow YAML and CRLF", () => {
+    const before = `openapi: 3.1.0
+paths:
+  /other:
+    post: {parameters: [{name: "limit", in: query}]}
+  '/items':
+    parameters:
+      - {name: limit, in: query}
+    get: {parameters: [{name: limit, in: query}]}
+    'post':
+      parameters:
+        - {name: limit, in: header}
+        - {name: 'limit', in: query, "required": false}
+`.replaceAll("\n", "\r\n");
+    const run = compareSpecs(before, before.replace("false", "true"), "spec.yml");
+    expect(JSON.parse(run("--format", "json").stdout).diagnostics).toMatchObject([
+      { line: 12, rule: "openapi-compat/param-became-required" },
+    ]);
+  });
+
+  it("uses inherited parameters and follows chained local references to their definitions", () => {
+    const before = `openapi: 3.1.0
+paths:
+  /items:
+    parameters:
+      - $ref: '#/components/parameters/P'
+    get: {}
+    post: {parameters: [{name: LIMIT, in: header}]}
+components:
+  parameters:
+    P: {$ref: '#/components/parameters/a~1b~0c'}
+    a/b~c:
+      name: Limit
+      in: header
+      required: false
+`;
+    const run = compareSpecs(before, before.replace("false", "true"));
+    expect(JSON.parse(run("--format", "json").stdout).diagnostics).toMatchObject([
+      { line: 14, message: expect.stringContaining("GET /items") },
+    ]);
+  });
+
+  it("uses the parameter name when required is implicit and the operation for an alias", () => {
+    const before = `openapi: 3.1.0
+components:
+  parameters:
+    P: &p {name: limit, in: query, required: true}
+paths:
+  /items:
+    get: {}
+    post: {}
+`;
+    const run = compareSpecs(
+      before,
+      before.replace(
+        "    get: {}\n    post: {}",
+        `    get:
+      parameters:
+        - in: path
+          name: id
+    post:
+      parameters: [*p]`,
+      ),
+    );
+    expect(JSON.parse(run("--format", "json").stdout).diagnostics).toMatchObject([
+      { line: 10, rule: "openapi-compat/added-required-param" },
+      { line: 11, rule: "openapi-compat/added-required-param" },
+    ]);
+  });
+
+  it("uses surviving parents for removals and labels file-only diagnostics without a paths key", () => {
+    const removed = compareSpecs(spec, "openapi: 3.0.3\npaths: {}\n");
+    expect(removed().stderr).toContain("spec.yaml:2:");
+    const operation = compareSpecs(spec, "openapi: 3.0.3\npaths:\n  /items: {}\n");
+    expect(operation().stderr).toContain("spec.yaml:3:");
+    const file = compareSpecs(spec, "openapi: 3.0.3\n");
+    expect(file().stderr).toContain("spec.yaml: [file only]");
+    expect(file().stderr).not.toContain("spec.yaml:1:");
+    expect(JSON.parse(file("--format", "json").stdout).diagnostics).toMatchObject([
+      { line: 1, message: expect.stringContaining("[file only]") },
+    ]);
+  });
+
+  it.each(["new", "unchanged", "changed"])(
+    "locates open enum schema checks in a %s spec",
+    (state) => {
+      const repo = makeRepo();
+      const head = spec.replace("type: integer", "type: integer, enum: [10, 20]");
+      repo.write(
+        ".harness/config.json",
+        JSON.stringify({
+          openapiCompat: { specs: ["spec.yaml"], openEnumFields: ["limit"] },
+        }),
+      );
+      if (state !== "new") repo.write("spec.yaml", state === "changed" ? spec : head);
+      const base = repo.commit("base");
+      repo.write("spec.yaml", head);
+      const result = runOpenApiCompat({ cwd: repo.dir, base });
+      expect(result.diagnostics).toContainEqual(
+        expect.objectContaining({
+          line: 10,
+          rule: "openapi-compat/closed-enum-on-open-field",
+        }),
+      );
+      expect(result.diagnostics.every((item) => item.line === 10)).toBe(true);
+    },
+  );
+
+  it("labels a deleted YAML file without suggesting a precise line", () => {
+    const repo = makeRepo();
+    repo.write("spec.yaml", spec);
+    const base = repo.commit("base");
+    repo.remove("spec.yaml");
+    const result = runCli(["--base", base, "--spec", "spec.yaml"], repo.dir);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("spec.yaml: [file only]");
+  });
+
+  it("keeps the existing JSON search and exit code", () => {
+    const before = `{
+  "openapi": "3.0.3",
+  "paths": {"/items": {"get": {"parameters": [
+    {"name": "limit", "in": "query",
+     "required": false}
+  ]}}}
+}`;
+    const run = compareSpecs(before, before.replace("false", "true"), "spec.json");
+    const result = run("--format", "json");
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.stdout).diagnostics).toMatchObject([
+      { line: 4, rule: "openapi-compat/param-became-required" },
+    ]);
+  });
+});
+
 describe("YAML specs, forward notices, renames and verify integration", () => {
   it("reports forward rollout notices with exit 0 and follows git renames", () => {
     const repo = makeRepo();

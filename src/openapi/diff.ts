@@ -1,6 +1,7 @@
+import { isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 import { type OpenApiDocument, isRecord, resolveNode, stableSerialize } from "./schema.ts";
 import {
-  type OpenApiFinding,
+  type OpenApiFinding as SchemaFinding,
   diffSchemas,
   inspectOpenEnumSchema,
   reportUnresolved,
@@ -8,9 +9,31 @@ import {
 } from "./schema-diff.ts";
 
 export { parseOpenApiDocument } from "./schema.ts";
-export type { OpenApiFinding } from "./schema-diff.ts";
+
+// Record the winning (in, name) entry before discarding the other candidates.
+interface ParameterSlot {
+  scope: "path" | "operation";
+  index: number;
+}
+
+interface FindingSource {
+  routePath: string;
+  method?: string;
+  parameter?: ParameterSlot & { field: "required" | "name" | "schema" };
+}
+
+export interface OpenApiFinding extends SchemaFinding {
+  source?: FindingSource;
+}
+
+// Nested schema checks emit their own findings. Keep the most specific
+// enclosing source for each, independently of the human-readable labels.
+function locateSince(findings: OpenApiFinding[], start: number, source: FindingSource): void {
+  for (let i = start; i < findings.length; i++) findings[i]!.source ??= source;
+}
 
 interface ParameterSpec {
+  slot: ParameterSlot;
   name: string;
   location: string;
   required: boolean;
@@ -46,9 +69,9 @@ function collectParameters(
 ): { params: Map<string, ParameterSpec>; unresolved: { ref: string; raw: unknown }[] } {
   const params = new Map<string, ParameterSpec>();
   const unresolved: { ref: string; raw: unknown }[] = [];
-  const addList = (list: unknown): void => {
+  const addList = (list: unknown, scope: ParameterSlot["scope"]): void => {
     if (!Array.isArray(list)) return;
-    for (const raw of list) {
+    for (const [index, raw] of list.entries()) {
       const node = resolveNode(doc, raw);
       if (node.status === "unresolved") {
         unresolved.push({ ref: node.ref, raw });
@@ -60,6 +83,7 @@ function collectParameters(
       const name = param.in === "header" ? param.name.toLowerCase() : param.name;
       const key = `${param.in}:${name}`;
       params.set(key, {
+        slot: { scope, index },
         name: param.name,
         location: param.in,
         required: param.required === true || param.in === "path",
@@ -67,8 +91,8 @@ function collectParameters(
       });
     }
   };
-  addList(pathItem.parameters);
-  addList(operation.parameters);
+  addList(pathItem.parameters, "path");
+  addList(operation.parameters, "operation");
   return { params, unresolved };
 }
 
@@ -109,8 +133,10 @@ export function scanOpenEnumFields(
       const op = pathItem[method];
       if (!isRecord(op)) continue;
       const opLabel = `${method.toUpperCase()} ${routePath}`;
+      const opStart = findings.length;
       for (const param of collectParameters(doc, pathItem, op).params.values()) {
         if (!param.schema) continue;
+        const start = findings.length;
         inspectOpenEnumSchema(
           doc,
           openEnumFields,
@@ -121,6 +147,11 @@ export function scanOpenEnumFields(
           new Set(),
           findings,
         );
+        locateSince(findings, start, {
+          routePath,
+          method,
+          parameter: { ...param.slot, field: "schema" },
+        });
       }
       const reqNode = resolveNode(doc, op.requestBody);
       if (reqNode.status === "resolved") {
@@ -139,6 +170,7 @@ export function scanOpenEnumFields(
           }
         }
       }
+      locateSince(findings, opStart, { routePath, method });
     }
   }
   return findings;
@@ -232,6 +264,7 @@ export function diffOpenApi(
       findings.push({
         direction: "backward",
         rule: "removed-path",
+        source: { routePath },
         location: routePath,
         searchKey: routePath,
         message: `Removed endpoint path ${JSON.stringify(routePath)}.`,
@@ -243,6 +276,7 @@ export function diffOpenApi(
       findings.push({
         direction: "forward",
         rule: "added-path",
+        source: { routePath },
         location: routePath,
         searchKey: routePath,
         message: `Added endpoint path ${JSON.stringify(routePath)}.`,
@@ -254,6 +288,7 @@ export function diffOpenApi(
     const basePathNode = resolveNode(baseDoc, basePathRaw);
     const headPathNode = resolveNode(headDoc, headPathRaw);
     if (basePathNode.status === "unresolved" || headPathNode.status === "unresolved") {
+      const start = findings.length;
       reportUnresolved(
         findings,
         routePath,
@@ -262,6 +297,7 @@ export function diffOpenApi(
           ? headPathNode.ref
           : (basePathNode as { ref: string }).ref,
       );
+      locateSince(findings, start, { routePath });
       continue;
     }
     if (basePathNode.status !== "resolved" || headPathNode.status !== "resolved") continue;
@@ -276,6 +312,7 @@ export function diffOpenApi(
         findings.push({
           direction: "backward",
           rule: "removed-operation",
+          source: { routePath, method },
           location: opLabel,
           searchKey: routePath,
           message: `Removed operation ${opLabel}.`,
@@ -287,6 +324,7 @@ export function diffOpenApi(
         findings.push({
           direction: "forward",
           rule: "added-operation",
+          source: { routePath, method },
           location: opLabel,
           searchKey: routePath,
           message: `Added operation ${opLabel}.`,
@@ -296,6 +334,7 @@ export function diffOpenApi(
       }
       if (!isRecord(baseOp) || !isRecord(headOp)) continue;
 
+      const opStart = findings.length;
       const baseParamInfo = collectParameters(baseDoc, basePath, baseOp);
       const headParamInfo = collectParameters(headDoc, headPath, headOp);
       const baseUnresolved = new Map(
@@ -320,6 +359,7 @@ export function diffOpenApi(
             findings.push({
               direction: "backward",
               rule: "added-required-param",
+              source: { routePath, method, parameter: { ...after.slot, field: "required" } },
               location: `${opLabel} param(${key})`,
               searchKey: after.name,
               message: `Operation ${opLabel} added required ${after.location} parameter ${JSON.stringify(after.name)}.`,
@@ -329,6 +369,7 @@ export function diffOpenApi(
             findings.push({
               direction: "forward",
               rule: "added-request-param",
+              source: { routePath, method, parameter: { ...after.slot, field: "name" } },
               location: `${opLabel} param(${key})`,
               searchKey: after.name,
               message: `Operation ${opLabel} added optional ${after.location} parameter ${JSON.stringify(after.name)}.`,
@@ -342,6 +383,7 @@ export function diffOpenApi(
           findings.push({
             direction: "backward",
             rule: "param-became-required",
+            source: { routePath, method, parameter: { ...after.slot, field: "required" } },
             location: `${opLabel} param(${key})`,
             searchKey: after.name,
             message: `Parameter ${JSON.stringify(after.name)} on ${opLabel} changed from optional to required.`,
@@ -349,11 +391,17 @@ export function diffOpenApi(
           });
         }
         if (before.schema || after.schema) {
+          const start = findings.length;
           diffSchemas(baseDoc, headDoc, before.schema ?? {}, after.schema ?? {}, {
             mode: "request",
             location: `${opLabel} param(${key})`,
             searchKey: after.name,
             findings,
+          });
+          locateSince(findings, start, {
+            routePath,
+            method,
+            parameter: { ...after.slot, field: "schema" },
           });
         }
       }
@@ -465,6 +513,7 @@ export function diffOpenApi(
           findings,
         );
       }
+      locateSince(findings, opStart, { routePath, method });
     }
   }
 
@@ -472,7 +521,65 @@ export function diffOpenApi(
   return findings;
 }
 
-export function findOpenApiLine(source: string, key: string): number {
+// The semantic parser has already validated the document. Read positions only
+// from the head syntax tree, without expanding YAML aliases or loading files.
+export function yamlLineFinder(
+  headSource: string,
+): (finding: OpenApiFinding) => number | undefined {
+  const lineCounter = new LineCounter();
+  const root = parseDocument(headSource, { strict: true, uniqueKeys: true, lineCounter }).contents;
+  type Field = { line: number; value: unknown };
+  const index = new WeakMap<object, Map<string, Field>>();
+  function field(node: unknown, key: string): Field | undefined {
+    if (!isMap(node)) return undefined;
+    let fields = index.get(node);
+    if (!fields) {
+      fields = new Map();
+      for (const pair of node.items) {
+        if (!isScalar(pair.key) || !pair.key.range || typeof pair.key.value !== "string") continue;
+        const { line } = lineCounter.linePos(pair.key.range[0]);
+        fields.set(pair.key.value, { line, value: pair.value });
+      }
+      index.set(node, fields);
+    }
+    return fields.get(key);
+  }
+
+  function definition(node: unknown): unknown {
+    const seen = new Set<string>();
+    while (isMap(node)) {
+      const ref = field(node, "$ref");
+      if (!ref) return node;
+      const target = isScalar(ref.value) ? ref.value.value : undefined;
+      if (typeof target !== "string" || !target.startsWith("#/") || seen.has(target)) return;
+      seen.add(target);
+      node = root;
+      for (const segment of target.slice(2).split("/")) {
+        node = field(node, segment.replaceAll("~1", "/").replaceAll("~0", "~"))?.value;
+      }
+    }
+    return undefined;
+  }
+
+  const paths = field(root, "paths");
+  return ({ source }) => {
+    if (!source) return undefined;
+    const route = field(paths?.value, source.routePath);
+    if (!route || !source.method) return route?.line ?? paths?.line;
+    const pathItem = definition(route.value);
+    const operation = field(pathItem, source.method);
+    const parent = operation?.line ?? route.line;
+    const param = source.parameter;
+    if (!param) return parent;
+    const owner = param.scope === "path" ? pathItem : operation?.value;
+    const list = field(owner, "parameters")?.value;
+    if (!isSeq(list)) return parent;
+    const item = definition(list.items[param.index]);
+    return field(item, param.field)?.line ?? field(item, "name")?.line ?? parent;
+  };
+}
+
+export function findJsonLine(source: string, key: string): number {
   const jsonNeedle = JSON.stringify(key);
   const yamlNeedle = `${key}:`;
   const lines = source.split(/\r?\n/);
