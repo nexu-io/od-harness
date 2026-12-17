@@ -276,8 +276,13 @@ export function readBlob(cwd: string, oid: string): string {
   return git(cwd, ["cat-file", "blob", oid]);
 }
 
-/** Renames git reports between `commit` and the working tree with `findRenames`, new → old path. */
-function renamePairs(cwd: string, commit: string, findRenames: string[]): Map<string, string> {
+/** Renames git reports between `commit` and the selected tree, new → old path. */
+function renamePairs(
+  cwd: string,
+  commit: string,
+  findRenames: string[],
+  head?: string,
+): Map<string, string> {
   const fields = git(cwd, [
     "diff",
     "--no-ext-diff",
@@ -287,6 +292,7 @@ function renamePairs(cwd: string, commit: string, findRenames: string[]): Map<st
     ...findRenames,
     "--relative",
     commit,
+    ...(head ? [head] : []),
     "--",
   ]).split("\0");
   const renames = new Map<string, string>();
@@ -305,11 +311,11 @@ function renamePairs(cwd: string, commit: string, findRenames: string[]): Map<st
 }
 
 /**
- * Files git sees as renamed between `commit` and the working tree (tracked and staged files;
- * untracked files are not compared), as new path → old path relative to `cwd`.
+ * Files Git sees as renamed between `commit` and `head` (defaulting to the working tree),
+ * as new path → old path relative to `cwd`.
  */
-export function renamesSince(cwd: string, commit: string): Map<string, string> {
-  return renamePairs(cwd, commit, ["--find-renames"]);
+export function renamesSince(cwd: string, commit: string, head?: string): Map<string, string> {
+  return renamePairs(cwd, commit, ["--find-renames"], head);
 }
 
 /**

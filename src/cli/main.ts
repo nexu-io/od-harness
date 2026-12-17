@@ -9,6 +9,7 @@ import { runBaselineMove } from "./baseline-move.ts";
 import { runBaselineRefresh } from "./baseline-refresh.ts";
 import { runClones } from "./clones.ts";
 import { runComments } from "./comments.ts";
+import { runCompare } from "./compare.ts";
 import { HarnessConfigError } from "./config.ts";
 import { diagnosticMessage } from "./diagnostic.ts";
 import { runDoctor, runUpgradeDoctor } from "./doctor.ts";
@@ -59,6 +60,9 @@ Commands:
                              --check  report drift without writing files
   agents docs [--json]       Check references in agent instruction files.
   agents size [--json]       Check expanded agent instruction sizes and AGENTS.md chains.
+  compare --base <ref> --base-report <file> --head-report <file>
+                             Block net lint growth per file and rule (Oxlint JSON).
+                             --side-by-side <verify.json>  shadow both policies without gating
   verify [--quick | --ci]    Run checks from the merge base. CI requires --base <ref>.
     --evidence               Capture runtime evidence for matching local changes.
                              --no-slot  bypass host verification slots
@@ -145,6 +149,7 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
     if (report) console.log(report);
     return 0;
   }
+  if (command === "compare") return runCompare(rest, cwd);
   if (command === "perf") return runPerf(rest, cwd);
   if (command === "hooks") {
     const [sub, ...args] = rest;
