@@ -11,7 +11,7 @@ import { runClones } from "./clones.ts";
 import { runComments } from "./comments.ts";
 import { HarnessConfigError } from "./config.ts";
 import { diagnosticMessage } from "./diagnostic.ts";
-import { runDoctor } from "./doctor.ts";
+import { runDoctor, runUpgradeDoctor } from "./doctor.ts";
 import { systemErrorLine } from "./fs-errors.ts";
 import { VERSION } from "../plugin/version.ts";
 import { formatOption, outputFormat, print, printGate } from "./gate-output.ts";
@@ -72,6 +72,8 @@ Commands:
   adopt [--preset <name>]    Generate advisory CI, configs and a lint baseline without agent hooks.
                              Extends base first. Repeat --preset to add presets in order.
   init [--check]             Generate repository agent configuration or check it without writing.
+  doctor --upgrade           Check installed gate tools and generated files without writing.
+    [--clones] [--unused]    Also check tools used outside verify.
   doctor                     Check the installed harness version and Codex hook trust, and
                              list each guardrail as configured, active and exercised.
   history [--known-only]     Review Actions history or the known issues list without gating.
@@ -221,7 +223,18 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
     return print(command, runInit(cwd, values.check ?? false), "");
   }
   if (command === "doctor") {
-    parseArgs({ args: rest, strict: true });
+    const { values } = parseArgs({
+      args: rest,
+      strict: true,
+      options: {
+        upgrade: { type: "boolean" },
+        clones: { type: "boolean" },
+        unused: { type: "boolean" },
+      },
+    });
+    if (values.upgrade) return print(command, runUpgradeDoctor(cwd, values), "");
+    if (values.clones || values.unused)
+      throw new UsageError("--clones and --unused require doctor --upgrade");
     return runDoctor(cwd).then((result) => print(command, result, ""));
   }
   if (command === "size") {

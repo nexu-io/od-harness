@@ -1,6 +1,7 @@
 import { existsSync, lstatSync } from "node:fs";
 import path from "node:path";
 import {
+  CODEX_HOOKS,
   HARNESS_PACKAGE,
   parseProjectJson,
   projectRoot,
@@ -10,6 +11,11 @@ import { checkCodexTrust } from "./codex-hooks.ts";
 import { readHarnessHooks } from "./config.ts";
 import { guardrailLines, guardrailStatus, type Guardrail } from "./guardrails.ts";
 import { declaredHarnessVersions } from "./harness-source.ts";
+import { checkGateTool } from "./gate-tools.ts";
+import { EnvironmentError } from "./git.ts";
+import { runInit } from "./init.ts";
+import { readVerifyConfig } from "./verify-config.ts";
+import type { TextOutcome } from "./diagnostic.ts";
 import { shellCommand } from "./verify-process.ts";
 
 function checkInstallation(root: string): string[] {
@@ -71,11 +77,66 @@ export async function runDoctor(
   if (advisory) notes.push(advisory);
   let guardrails: Guardrail[] = [];
   try {
-    guardrails = guardrailStatus(root, readHarnessHooks(root), installed, codexTrusted);
+    const hooks = readHarnessHooks(root);
+    notes.push(modeNote(hooks.mode));
+    guardrails = guardrailStatus(root, hooks, installed, codexTrusted);
     notes.push(...guardrailLines(guardrails));
   } catch (error) {
     // fail-open: The guardrail summary is advisory; doctor's checks above decide the exit code.
     notes.push(`Could not summarize guardrails (${(error as Error).message}).`);
   }
   return { ok: errors.length === 0, errors, notes, guardrails };
+}
+
+function modeNote(mode: string | undefined): string {
+  return `hooks.mode: ${mode ?? "enforce (default)"} (the project where the agent starts determines the mode).`;
+}
+
+export function runUpgradeDoctor(
+  cwd: string,
+  extra: { clones?: boolean; unused?: boolean },
+): TextOutcome {
+  const root = projectRoot(cwd);
+  const errors = checkInstallation(root);
+  const verify = readVerifyConfig(root);
+  const notes = [modeNote(readHarnessHooks(root).mode)];
+  if (!errors.length) notes.push(`${HARNESS_PACKAGE} is installed at the declared version.`);
+  for (const [gate, tool] of [
+    ["clones", "jscpd"],
+    ["unused", "knip"],
+  ] as const) {
+    if (!verify[gate] && !extra[gate]) continue;
+    try {
+      notes.push(checkGateTool(root, tool));
+    } catch (error) {
+      if (!(error instanceof EnvironmentError)) throw error;
+      errors.push(error.message);
+    }
+  }
+  const markers = [
+    ".codex/rules/od-harness.rules",
+    ".agents/skills/od-pre-pr-review",
+    ".claude/skills/od-pre-pr-review",
+  ];
+  const generated = markers.some((file) =>
+    lstatSync(path.join(root, file), { throwIfNoEntry: false }),
+  );
+  const hasLauncher = () =>
+    [CODEX_HOOKS, ".agents/hooks.json", ".claude/settings.json"].some(
+      (file) =>
+        lstatSync(path.join(root, file), { throwIfNoEntry: false })?.isFile() &&
+        readProjectFile(root, file)?.includes(HARNESS_PACKAGE),
+    );
+  if (generated || hasLauncher()) {
+    const drift = runInit(root, "drift");
+    errors.push(...drift.errors);
+    notes.push(...drift.notes);
+    if (drift.ok) notes.push("Generated agent files are current.");
+  } else {
+    notes.push("No generated agent files detected. Skipped agent configuration.");
+  }
+  notes.push(
+    "Codex trust was not checked. For agent installations, also run od-harness init --check and od-harness doctor.",
+  );
+  return { ok: errors.length === 0, errors, notes };
 }

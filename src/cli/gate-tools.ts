@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { declaredDevTools } from "./harness-source.ts";
 import { EnvironmentError } from "./git.ts";
 
 export const versions = { jscpd: "5.4.3", knip: "6.50.0" };
@@ -45,6 +46,21 @@ function locate(tool: keyof typeof versions, aliasFrom?: string): string {
     }
   } catch (error) {
     if (error instanceof EnvironmentError) throw error;
+    // Older CLI-only releases have no resolvable JS entry. Read metadata
+    // without importing code or accepting an unusable installation.
+    if (tool === "jscpd") {
+      let version: unknown;
+      try {
+        const file = requirePeer.resolve("jscpd/package.json");
+        const pkg = JSON.parse(readFileSync(file, "utf8"));
+        if (pkg.name === tool) version = pkg.version;
+      } catch {
+        throw unavailable(tool, "could not be resolved");
+      }
+      if (typeof version === "string" && version !== versions.jscpd) {
+        throw unavailable(tool, `requires version ${versions.jscpd} (found ${version})`);
+      }
+    }
     throw unavailable(tool, "could not be resolved", alias);
   }
   throw unavailable(tool, "has no matching package manifest", alias);
@@ -63,4 +79,18 @@ export function knipBin(cwd: string): string {
   };
   const alias = pkg.devDependencies?.["od-harness-knip"] !== undefined;
   return path.join(locate("knip", alias ? file : undefined), "bin/knip.js");
+}
+
+/** Check the same resolution paths as the gates, without executing either tool. */
+export function checkGateTool(root: string, tool: keyof typeof versions): string {
+  const deps = declaredDevTools(root);
+  const alias = tool === "knip" && Object.hasOwn(deps, "od-harness-knip");
+  const name = alias ? "od-harness-knip" : tool;
+  const expected = (alias ? "npm:knip@" : "") + versions[tool];
+  if (tool === "jscpd") locate(tool);
+  else if (!existsSync(knipBin(root))) throw unavailable(tool, "has no executable", alias);
+  if (deps[name] !== expected) {
+    throw unavailable(tool, `needs an exact devDependency on ${name}`, alias);
+  }
+  return `${name}@${expected} is installed.`;
 }
