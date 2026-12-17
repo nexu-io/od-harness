@@ -344,7 +344,7 @@ export function evaluateGitPush(
   const refspecArgs = positionals.slice(1);
   const remote = positionals[0] ?? optionRemote;
   // Codex supplies the host cwd. Neither its refs nor its push config describe the target.
-  if (ctx.toolTargetIsRemote && (refspecArgs.length === 0 || (!skipFollowTags && !hasDeleteFlag))) {
+  if (ctx.toolTargetIsRemote && (refspecArgs.length === 0 || !skipFollowTags)) {
     verdicts.push(remotePushDenial(ctx));
     return;
   }
@@ -359,19 +359,20 @@ export function evaluateGitPush(
     (!remote || (remote.isStatic && remote.value !== null)) &&
     !hasAllOrMirrorOrTags &&
     !hasPrune &&
-    !hasDeleteFlag &&
     !skipFollowTags
   ) {
     const sources: (string | null)[] = [];
     for (let i = 0; i < refspecArgs.length; i++) {
       const ref = refspecArgs[i];
-      if (!ref?.isStatic || ref.value === null) {
+      if (hasDeleteFlag) {
+        sources.push("");
+      } else if (!ref?.isStatic || ref.value === null) {
         sources.push(null);
       } else if (ref.value === "tag" && i + 1 < refspecArgs.length) {
         const name = refspecArgs[++i];
         sources.push(name?.isStatic && name.value !== null ? `refs/tags/${name.value}` : null);
       } else {
-        sources.push(parseRefspec(ref.value).src);
+        sources.push(ref.value);
       }
     }
     const tags = ctx.resolveFollowedTags(

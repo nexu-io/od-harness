@@ -54,7 +54,8 @@ it("reads the repository again for a new decision", () => {
   git("config", "push.followTags", "true");
   expect(pushTargets(pushReads(io), root, null, true)[0]?.dstBranch).toBe("feature");
   expect(followedTags(pushReads(io), root, null, null)).toEqual([]);
-  expect(calls.filter((call) => call.startsWith("config "))).toHaveLength(3);
+  expect(calls.filter((call) => call.startsWith("config --includes --null"))).toHaveLength(3);
+  expect(calls.filter((call) => call.includes("--type=bool"))).toHaveLength(1);
 });
 
 const oid = "a".repeat(40);
@@ -69,10 +70,12 @@ function tagReads(overrides: Record<string, string | null>) {
     "symbolic-ref": "refs/heads/feature\n",
     config: "push.followtags\ntrue\0core.fsmonitor\nfalse\0",
     "for-each-ref": annotated,
+    "--type=bool": "true\n",
+    "--is-shallow-repository": "false\n",
     "--verify": oid + "\n",
     "--merged": annotated,
     remote: "origin.git\n",
-    "ls-remote": advertised,
+    "ls-remote": "",
     ...overrides,
   };
   io.git = (_cwd, args) => {
@@ -80,7 +83,7 @@ function tagReads(overrides: Record<string, string | null>) {
     if (!key) throw new Error("Unexpected Git call");
     return output[key] ?? null;
   };
-  return followedTags(pushReads(io), root, null, ["HEAD"]);
+  return followedTags(pushReads(io), root, null, ["HEAD:refs/heads/new"]);
 }
 
 it.each([
@@ -105,7 +108,8 @@ it.each([
   ["remote", "origin.git\n\n"],
   ["ls-remote", `garbage\t${tag}\n`],
   ["ls-remote", advertised + `${oid}\trefs/tags/v2`],
-  ["ls-remote", advertised + `${oid}\trefs/heads/v2\n`],
+  ["ls-remote", advertised + advertised],
+  ["--type=bool", "yes\n"],
   ["ls-remote", advertised + `${oid}\trefs/tags/v2/../bad\n`],
 ])("H01 rejects malformed %s output %j", (key, value) => {
   expect(() => tagReads({ [key]: value })).toThrow(/invalid Git/i);
@@ -117,4 +121,24 @@ it("H01 accepts detached HEAD, empty tag lists and SHA-256, and treats an empty 
   const sha256 = "b".repeat(64);
   expect(tagReads({ "--verify": sha256 + "\n", "ls-remote": `${sha256}\t${tag}\n` })).toEqual([]);
   expect(tagReads({ "ls-remote": "" })).toMatchObject([{ dstBranch: tag }]);
+});
+
+it.each(["", `${oid} commit\n`, `${oid} tag\n${oid}^{} missing\n`, "bad\nbad\n"])(
+  "H02 rejects incomplete or malformed object reads %j",
+  (output) => {
+    expect(() =>
+      tagReads({ "ls-remote": `${oid}\trefs/heads/topic\n`, "cat-file": output }),
+    ).toThrow(/cat-file.*--no-follow-tags/);
+  },
+);
+
+it("H02 rejects incomplete histories only for outstanding candidates", () => {
+  const shallow = { "--is-shallow-repository": "true\n" };
+  expect(() => tagReads(shallow)).toThrow(/shallow.*--no-follow-tags/);
+  expect(tagReads({ ...shallow, "ls-remote": advertised })).toEqual([]);
+  expect(() =>
+    tagReads({
+      config: "push.followtags\ntrue\0core.fsmonitor\nfalse\0remote.origin.promisor\ntrue\0",
+    }),
+  ).toThrow(/partial.*--no-follow-tags/);
 });

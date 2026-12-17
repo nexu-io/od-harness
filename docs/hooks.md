@@ -555,7 +555,7 @@ the remote workspace's `push.followTags` setting. For example,
 the usual branch rules. Read-only commands such as `git status` still work. A missing, null or false
 flag keeps local behavior. Host snapshots, scripts and Stop checks cannot verify remote changes.
 
-When `push.followTags` is enabled and a protected annotated tag is reachable, the hook checks each push URL for that tag within the pre-tool deadline. A missing tag blocks the push. Failed Git reads, malformed records and timed-out lookups also block the push. Use `git push --no-follow-tags` to push the branch alone.
+Git interprets `push.followTags`, including numeric values such as `1k`. When enabled, the hook checks each push URL independently for missing protected annotated tags. Git can follow a tag reachable from the new sources or a locally available remote tip, even during a deletion or a push of unrelated history. A replaced tip no longer counts. A missing reachable tag blocks the push. The hook does not fetch objects. It skips absent remote tips in complete clones and blocks unverifiable checks with outstanding candidates in shallow or partial clones. Failed Git reads, malformed records and timed-out lookups also block the push. Use `git push --no-follow-tags` to push the branch alone.
 
 `git prune` can immediately delete unreachable objects and falls under row 15. Its `--dry-run` and `-n` previews are allowed. For `git clean`, `-e` consumes its exclude pattern even inside a short option cluster.
 

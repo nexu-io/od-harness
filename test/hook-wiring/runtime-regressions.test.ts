@@ -175,6 +175,9 @@ describe("wiring review regressions", () => {
       git("switch", "-qc", "feature");
       git("config", "push.followTags", "true");
       git("tag", "-am", "New release tag", "v1");
+      const empty = path.join(sandbox, "empty.git");
+      git("init", "-q", "--bare", empty);
+      git("remote", "add", "origin", empty);
     }
     const { executable, args, options } = invocation("cc", "pre-bash");
     write(
