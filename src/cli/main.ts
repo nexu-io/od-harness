@@ -69,7 +69,8 @@ Commands:
                              --suppressions <path>  default: oxlint-suppressions.json
                              --base <ref>           check the move against <ref>; default HEAD
                                                     (a pre-check: ratchet decides)
-  adopt [--preset <name>]    Generate advisory CI, configs and a lint baseline without agent hooks.
+  adopt [--preset <name>]    Generate advisory CI, configs and an eligible baseline without hooks.
+    [--base <ref>]           Check baseline eligibility at the merge base (default origin/main).
                              Extends base first. Repeat --preset to add presets in order.
   init [--check]             Generate repository agent configuration or check it without writing.
   doctor                     Check the installed harness version and Codex hook trust, and
@@ -207,10 +208,18 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
   if (command === "adopt") {
     const { values } = parseArgs({
       args: rest,
-      options: { preset: { type: "string", multiple: true } },
+      options: { preset: { type: "string", multiple: true }, base: { type: "string" } },
       strict: true,
     });
-    return print(command, runAdopt(cwd, values.preset ?? []), "");
+    return print(
+      command,
+      runAdopt(
+        cwd,
+        values.preset ?? [],
+        values.base === undefined ? undefined : nonEmpty("--base", values.base),
+      ),
+      "",
+    );
   }
   if (command === "init") {
     const { values } = parseArgs({

@@ -30,7 +30,11 @@ pnpm exec od-harness adopt --preset product
 
 Omit `--preset` for `base` alone. Repeat it to append presets in order. OpenTV used `product`. For a shared shell like OpenGame, choose `platform-boundary` and configure the shell and product paths in [step 2](#2-configure-oxlint). Install the backend first for [type-aware linting](#type-aware-linting).
 
-The command writes `.oxlintrc.json`, `.harness/config.json`, `oxlint-suppressions.json` and `.github/workflows/harness-advice.yml`. It runs Oxlint with `--suppress-all` once and prints the violation count. If Oxlint cannot generate a baseline, `adopt` removes the unchanged lint config it just created so you can retry with different presets. Repeating the same command preserves the baseline even if new violations appear. Different existing configs or caller content stop generation before any writes. Use the manual steps below to integrate custom files.
+Before writing, `adopt` checks the selected presets and requires `oxlint-tsgolint@7.0.2009` with its platform binary for `type-aware`, even with an existing baseline.
+
+When the baseline is absent, fetch the integration branch first. The command checks the merge base with `--base <ref>`, then `OD_HARNESS_BASE`, defaulting to `origin/main`. For example, use `adopt --base origin/trunk` when targeting trunk. A missing comparison stops generation. Restore any baseline deleted since that point. If the base already depends on the harness without a baseline, the command runs unsuppressed lint. Fix any reported violations and retry. A clean upgrade writes the configs and caller without adding a baseline, as required by [ratchet](ratchet.md).
+
+For first adoption that adds the harness dependency, the command writes `.oxlintrc.json`, `.harness/config.json`, `oxlint-suppressions.json` and `.github/workflows/harness-advice.yml`. It runs Oxlint with `--suppress-all` once and prints the violation count. If Oxlint cannot generate a baseline, `adopt` removes the unchanged lint config it just created so you can retry with different presets. Repeating the same command preserves the baseline even if new violations appear. Different existing configs or caller content stop generation before any writes. Use the manual steps below to integrate custom files.
 
 Review the following before opening the adoption PR.
 
