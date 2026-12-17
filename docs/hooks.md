@@ -144,9 +144,13 @@ directory. Antigravity prefers the parent of the hook's `.agents` directory and
 warns when it differs from the session's Git root. Static edit targets and shell
 writes also check symlink destinations.
 
-If Git cannot resolve a linked worktree root, Claude Code denies the tool call.
-Stop warns that verification is pending and retries the dirty worktree on a later
-Stop. An ordinary directory outside the checkout still uses the launch project.
+Claude Code denies a tool call if Git cannot resolve a registered worktree,
+including when a missing `.git` pointer makes Git report the enclosing checkout.
+Bare repositories and Git metadata directories still use the launch policy.
+A shell call that ends in a different directory keeps the original worktrees'
+snapshots. If a linked worktree cannot be checked, Stop warns, records the
+dirty worktree as unverified and retries after recovery. Other worktrees can
+still block completion. Stop skips worktrees Git has pruned.
 For all three agents, a missing `.harness/config.json` that Git lists in the index
 or `HEAD` blocks PreToolUse and produces a Stop warning. Ask a maintainer to
 restore the file. Projects without a tracked configuration can still omit it.
