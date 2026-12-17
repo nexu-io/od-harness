@@ -52,6 +52,27 @@ export function remember(
   input: NormalizedHookInput,
   snapshots: Snapshot[],
 ): void {
+  // An ID-less Post keeps a guard until Stop. Hand off the guard to the
+  // next Pre only if it covers exactly the same roots and fingerprints.
+  const last = Object.entries(state.pending).at(-1);
+  if (
+    last &&
+    !input.toolUseId &&
+    input.command !== null &&
+    last[1].length === snapshots.length &&
+    last[1].every((previous, i) => {
+      const next = snapshots[i]!;
+      return (
+        previous.completed &&
+        !previous.refresh &&
+        previous.root === next.root &&
+        previous.projectRoot === next.projectRoot &&
+        previous.worktree === next.worktree &&
+        !changedProtected(previous.files, next.files).length
+      );
+    })
+  )
+    delete state.pending[last[0]];
   state.sequence = (state.sequence ?? 0) + 1;
   state.pending[prefix(input) + state.sequence] = snapshots;
   trimPending(state);
@@ -80,14 +101,24 @@ export function pendingCalls(
   project: string,
 ): [string, Snapshot[]][] {
   const match = prefix(input);
+  // Before sequence keys, v1 only identified shell snapshots by ID or
+  // command. A match permits comparison, never a maintenance exemption.
+  const legacy =
+    input.command === null
+      ? undefined
+      : createHash("sha256")
+          .update(input.toolUseId ?? input.command)
+          .digest("hex");
   return Object.entries(state.pending).filter(
     ([key, snapshots]) =>
-      (input.event === "stop" || key.startsWith(match)) &&
+      (input.event === "stop" ||
+        key.startsWith(match) ||
+        (key === legacy && snapshots.every((s) => !s.targets && !s.projectRoot && !s.created))) &&
       (snapshots[0]?.projectRoot ?? snapshots.at(-1)?.root) === project,
   );
 }
 
-type Apply = (entry: RepositoryState) => string[];
+type Apply = (entry: RepositoryState, retained?: Snapshot) => string[];
 type Managed = (before: Snapshot, after: Snapshot["files"]) => boolean;
 
 function compare(
@@ -131,12 +162,18 @@ function compare(
       };
     }
     const changed = before === earliest ? changedProtected(before.files, after) : [];
-    const unexpected = changed.filter((file) => file !== SUPPRESSIONS || !managed?.(before, after));
+    const accepted =
+      !before.completed && changed.includes(SUPPRESSIONS) && managed?.(before, after);
+    const unexpected = changed.filter((file) => file !== SUPPRESSIONS || !accepted);
     const dirty = before.worktree !== current?.worktree;
     const paths = dirty
       ? shellReviewPaths(io, root, before.reviewSnapshot, current?.reviewSnapshot)
       : undefined;
-    return (entry) => {
+    return (entry, snapshot) => {
+      // Advance just the suppression stamp. Stop compares the exact result,
+      // and replaying the Post cannot authorize another shrink.
+      if (snapshot && accepted && before.refresh && after[SUPPRESSIONS])
+        snapshot.files[SUPPRESSIONS] = after[SUPPRESSIONS];
       for (const file of unexpected) {
         if (!Object.hasOwn(entry.protectedChanges, file)) {
           Object.defineProperty(entry.protectedChanges, file, {
@@ -170,6 +207,8 @@ export function preparePending(
   managed?: Managed,
 ): (state: SessionState) => { matched: boolean; failures: Map<string, string>; touched: string[] } {
   const calls = pendingCalls(prior, input, project.root);
+  const unique = calls.length === 1 && calls[0]![0].startsWith(prefix(input));
+  const retain = input.event !== "stop" && (!unique || !input.toolUseId);
   const groups = Map.groupBy(
     calls.flatMap(([key, list]) => list.map((before) => ({ key, before }))),
     (item) => item.before.root,
@@ -198,14 +237,7 @@ export function preparePending(
       const snapshots = items.map((item) => item.before);
       updates.set(
         root,
-        compare(
-          io,
-          repo,
-          platform,
-          snapshots,
-          originals.get(root),
-          calls.length === 1 ? managed : undefined,
-        ),
+        compare(io, repo, platform, snapshots, originals.get(root), unique ? managed : undefined),
       );
     } catch (error) {
       failures.set(root, worktreeWarning(root, error));
@@ -217,7 +249,10 @@ export function preparePending(
       if (
         state.stopProgress[project.root]?.round !== prior.stopProgress[project.root]?.round ||
         state.repositories[root]?.revision !== prior.repositories[root]?.revision ||
-        items.some(({ key }) => !state.pending[key]?.some((s) => s.root === root))
+        items.some(
+          ({ key, before }) =>
+            !state.pending[key]?.some((s) => s.root === root && s.completed === before.completed),
+        )
       ) {
         failures.set(
           root,
@@ -231,9 +266,12 @@ export function preparePending(
         entry.revision = (entry.revision ?? 0) + 1;
         continue;
       }
+      const guard =
+        retain && unique ? state.pending[items[0]!.key]?.find((s) => s.root === root) : undefined;
       for (const apply of updates.get(root) ?? [])
-        touched.push(...apply(repoState(state, root, project.root)));
-      if (input.event !== "stop" && (calls.length > 1 || !input.toolUseId)) continue;
+        touched.push(...apply(repoState(state, root, project.root), guard));
+      if (guard && updates.has(root)) guard.completed = true;
+      if (retain) continue;
       for (const { key } of items) {
         state.pending[key] = state.pending[key]!.filter((s) => s.root !== root);
         if (!state.pending[key].length) delete state.pending[key];

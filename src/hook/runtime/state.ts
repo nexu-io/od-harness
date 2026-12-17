@@ -26,6 +26,7 @@ export interface Snapshot {
   readonly projectRoot?: string;
   readonly created?: number;
   readonly targets?: Record<string, string | null>;
+  completed?: boolean;
   readonly root: string;
   readonly worktree: string;
   readonly reviewSnapshot?: ShellReviewSnapshot;

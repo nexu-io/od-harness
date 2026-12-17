@@ -61,7 +61,11 @@ export async function beforeTool(
 ): Promise<void> {
   if (!input.sessionId) return;
   try {
-    const managed = input.command?.includes("refresh") ? managedBaselineCommand(input) : undefined;
+    const managed =
+      input.command?.includes("refresh") ||
+      (!input.toolUseId && input.command?.includes("--prune-suppressions"))
+        ? managedBaselineCommand(input)
+        : undefined;
     const created = Date.now();
     const snapshots = repos.map((repo) => {
       const projectRoot = repo.projectRoot;
@@ -113,7 +117,8 @@ function managedBaselineCommand(input: NormalizedHookInput): { refreshRoot?: str
     return undefined;
   const args = command.args.map((arg) => arg.value);
   if (command.name === "oxlint" && args.includes("--prune-suppressions")) {
-    return {};
+    if (args.some((arg) => arg?.startsWith("--suppress"))) return undefined;
+    return input.toolUseId ? {} : { refreshRoot: command.cwd };
   }
   if (command.name === "od-harness" && args[0] === "baseline" && args[1] === "move") {
     return {};
@@ -128,7 +133,7 @@ function managedBaselineCommand(input: NormalizedHookInput): { refreshRoot?: str
   return undefined;
 }
 
-// Only retain the baseline for a standalone refresh. Bind the comparison to the
+// Retain the baseline for refresh and ID-less prune. Bind the comparison to the
 // same regular file contents and mode that protectedSnapshot fingerprinted.
 function refreshSnapshot(root: string, hash: string | undefined) {
   if (!hash) return undefined;
