@@ -23,10 +23,22 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return undefined;
 }
 
+// Keep I/O failures distinct from absent manifests and invalid syntax, even
+// when a different workspace member has a readable script.
+export class ManifestReadError extends Error {}
+
+function readManifestText(file: string): string | undefined {
+  try {
+    return readOptional(file);
+  } catch {
+    throw new ManifestReadError("Could not read package manifest");
+  }
+}
+
 function readManifest(cwd: string): PackageManifest | undefined {
-  const text = readOptional(path.join(cwd, "package.json"));
+  const text = readManifestText(path.join(cwd, "package.json"));
   if (text === undefined) return undefined;
-  const data = record(JSON.parse(text));
+  const data = record(JSON.parse(text.replace(/^\uFEFF/, "")));
   if (!data) throw new Error("Invalid package manifest");
   return {
     cwd,
@@ -60,7 +72,7 @@ function workspacePatterns(patterns: unknown): string[] {
 function workspace(manager: string, root: string, cwd: string) {
   if (manager === "pnpm") {
     for (let dir = cwd; ; dir = path.dirname(dir)) {
-      const text = readOptional(path.join(dir, "pnpm-workspace.yaml"));
+      const text = readManifestText(path.join(dir, "pnpm-workspace.yaml"));
       if (text !== undefined) {
         const config: unknown = parse(text, { logLevel: "silent" });
         if (config !== null && !record(config)) throw new Error("Invalid pnpm workspace manifest");
@@ -169,7 +181,8 @@ function selectedManifests(
       ) {
         packages.push(manifest);
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof ManifestReadError) throw error;
       opaque = true;
     }
   }
@@ -190,7 +203,8 @@ export function packageManifests(
         ? selectedManifests(manager, root, directory, selection)
         : { packages: nearestManifest(root, directory), opaque: false };
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof ManifestReadError) throw error;
     return { packages: [], opaque: true };
   }
   return { packages: [], opaque: true };

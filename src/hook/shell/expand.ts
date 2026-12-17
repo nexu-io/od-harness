@@ -19,6 +19,7 @@ import { MAX_BRACE_WORDS, braceExpandWord } from "./braces.ts";
 import { type BuiltinContext, updateStateForBuiltin } from "./builtins.ts";
 import { createGlobCollector, hasGlobSyntax } from "./globs.ts";
 import { scanEmbeddedCmdSubs } from "./lex-helpers.ts";
+import { ManifestReadError } from "./package-workspace.ts";
 import { readPackageScriptBodies } from "./package-scripts.ts";
 import { parseShell } from "./parser.ts";
 import { SHELL_INTERPRETERS, extractShellCScript } from "./shell-c.ts";
@@ -125,7 +126,14 @@ export function analyzeShellCommand(
     raw: string,
   ): boolean {
     if (!repoRoot) return false;
-    const scripts = readPackageScriptBodies(manager, args, cwd, repoRoot);
+    let scripts;
+    try {
+      scripts = readPackageScriptBodies(manager, args, cwd, repoRoot);
+    } catch (error) {
+      if (!(error instanceof ManifestReadError)) throw error;
+      opaqueSegments.push({ raw, reason: "could not read package manifest", deny: true });
+      return false;
+    }
     if (!scripts) return false;
     if (scripts.opaque) opaqueSegments.push({ raw, reason: "unresolved package script" });
     for (const script of scripts.bodies) {
