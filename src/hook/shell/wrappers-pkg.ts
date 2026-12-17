@@ -213,9 +213,18 @@ export function isImplicitPackageCommand(manager: string, command: string): bool
 }
 
 function trackDirectory(
+  manager: string,
   directory: WrapperDirectory,
   option: NonNullable<ReturnType<typeof readPackageOption>>,
 ) {
+  if (manager === "npm") {
+    // npm exec and npx use --prefix/-C for package lookup and run in the caller's cwd.
+    // Workspace selection can move execution. npm run resolves its own script directory.
+    if (option.filter || option.flag === "--workspaces" || option.flag === "-ws") {
+      directory.cwdUnknown = true;
+    }
+    return;
+  }
   if (option.directory) {
     if (option.operand) directory.cwdOverride = option.operand;
     else directory.cwdUnknown = true;
@@ -236,7 +245,7 @@ function leadingPackageOptions(manager: string, rest: readonly ResolvedArg[], st
     option;
     option = readPackageOption(manager, rest, nextIndex)
   ) {
-    trackDirectory(directory, option);
+    trackDirectory(manager, directory, option);
     nextIndex = option.nextIndex;
   }
   return { nextIndex, directory };
@@ -322,7 +331,7 @@ function consumePnpmExec(
     }
     const option = readPackageOption("pnpm", rest, next);
     if (!option) return next;
-    trackDirectory(directory, option);
+    trackDirectory("pnpm", directory, option);
     next = option.nextIndex;
   }
   return next;
@@ -424,7 +433,7 @@ export function consumeNpmExec(
     }
     const option = readPackageOption("npm", rest, next);
     if (!option) break;
-    trackDirectory(directory, option);
+    trackDirectory("npm", directory, option);
     next = option.nextIndex;
   }
   return { nextIndex: next, ...directory };

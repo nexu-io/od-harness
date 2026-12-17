@@ -489,7 +489,7 @@ The hook consumes required option arguments in the separate and attached forms d
 
 ## Shell parser and opaque fallback
 
-Package runners such as `npx`, `npm exec`, `pnpm dlx`, `yarn dlx` and `bunx` can invoke `od-harness` by its package name, `@opendesignai/harness`, with an optional version. The same hook rules apply to both names. For `adopt`, the hook checks the selected checkout, including implicit calls like `pnpm -C subrepo od-harness adopt`. A dynamic directory, a workspace filter or recursive execution can leave the target unknown, so the hook denies baseline creation under rule 14. Opaque commands containing either spelling of the adoption command are denied under rule 22.
+Package runners such as `npx`, `npm exec`, `pnpm dlx`, `yarn dlx` and `bunx` can invoke `od-harness` by its package name, `@opendesignai/harness`, with an optional version. The same hook rules apply to both names. For `adopt`, the hook checks the selected checkout, including implicit calls like `pnpm -C subrepo od-harness adopt`. For `npm exec` and `npx`, `--prefix` and `-C` affect package lookup. Commands still run in the caller's working directory. Selecting a workspace with `-w` or `--workspace` can change that directory. A dynamic directory, a workspace filter or recursive execution can leave the target unknown, so the hook denies baseline creation under rule 14. Opaque commands containing either spelling of the adoption command are denied under rule 22.
 
 `src/hook/shell/` implements a zero-dependency POSIX sh lexer, recursive-descent parser, and static analyzer that classifies commands without executing or evaluating them:
 

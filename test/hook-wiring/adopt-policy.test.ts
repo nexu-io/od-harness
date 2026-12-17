@@ -79,10 +79,12 @@ const redirected = [
   'pnpm -C"$DIR" od-harness adopt',
   'pnpm -F"$PKG" exec od-harness adopt',
   'pnpm --dir="$DIR" exec od-harness adopt',
-  "npm --prefix subrepo exec -- @opendesignai/harness adopt",
-  "npm exec --prefix subrepo -- od-harness adopt",
-  "npx --prefix subrepo @opendesignai/harness adopt",
   "npx --workspace subrepo @opendesignai/harness adopt",
+  "npm -w subrepo exec -- od-harness adopt",
+  "npm exec --workspaces -- od-harness adopt",
+  "npm -ws exec -- od-harness adopt",
+  "npx -w subrepo od-harness adopt",
+  "npm --prefix subrepo exec --workspace web -- od-harness adopt",
   "pnpm -C subrepo od-harness adopt",
   "yarn --cwd subrepo od-harness adopt",
   "env -C subrepo pnpm od-harness adopt",
@@ -136,5 +138,55 @@ describe.each(ALL_AGENTS)("%s wrapped adoption", (agent) => {
       expect(evaluate(command).decision).toBe("allow");
     }
     expect(evaluate("npm exec -- @opendesignai/harness init").ruleId).toBe("harness-regen");
+  });
+});
+
+describe.each(ALL_AGENTS)("%s npm exec and npx prefix", (agent) => {
+  const evaluate = (command: string) =>
+    evaluateShellCommand(command, { agent, repoRoot: root, cwd: root }).verdict;
+
+  it.each([
+    'npm --prefix src exec -c "echo PWNED > oxlint-suppressions.json"',
+    'npm --prefix src exec -c "> oxlint-suppressions.json"',
+    'npm --prefix src exec -c "rm -rf .git"',
+    'npm --prefix src exec -c "cp x .github/workflows/ci.yml"',
+    'npx --prefix src -c "> oxlint-suppressions.json"',
+    'npm -C src exec -c "rm -rf .git"',
+    "npm exec -C src -- cp x .github/workflows/ci.yml",
+    'npx -C src -c "rm -rf .git"',
+    'npm exec --prefix=src -c "rm -rf .git"',
+    'npx --prefix=src -c "rm -rf .git"',
+  ])("protects the caller's repository for %s", (command) => {
+    expect(evaluate(command).decision).toBe("deny");
+  });
+
+  it.each([
+    'npm --prefix /tmp exec -c "rm -rf ."',
+    'npm --prefix /tmp exec -c "rm -rf node_modules"',
+    'npm --prefix /tmp exec -c "tar -xf evil.tar"',
+    "npm --prefix /tmp exec -- rm -rf .",
+    "npm --prefix /tmp exec -- rm -rf node_modules",
+  ])("keeps destructive operations gated for %s", (command) => {
+    expect(evaluate(command).decision).toBe(agent === "cc" ? "ask" : "deny");
+  });
+
+  it.each([
+    "npm --prefix subrepo exec -- @opendesignai/harness adopt",
+    "npm exec --prefix subrepo -- od-harness adopt",
+    "npx --prefix subrepo @opendesignai/harness adopt",
+    "npm --prefix subrepo exec -- od-harness adopt",
+    "npx --no-install --prefix subrepo od-harness adopt",
+    "npm -C subrepo exec -- od-harness adopt",
+    "npm exec -C subrepo -- @opendesignai/harness adopt",
+    "npx -C subrepo od-harness adopt",
+  ])("checks the caller's baseline for %s", (command) => {
+    write("subrepo/package.json", "{}");
+    git("init", "-q", "subrepo");
+    write("subrepo/" + baseline, "{}");
+    expect(evaluate(command)).toMatchObject({ ruleId: "write-baseline", decision: "deny" });
+
+    rmSync(path.join(root, "subrepo", baseline));
+    write(baseline, "{}");
+    expect(evaluate(command).ruleId).toBe("harness-regen");
   });
 });
