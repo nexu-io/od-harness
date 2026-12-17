@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { evaluateShellCommand } from "../../src/hook/index.ts";
+import * as io from "../../src/hook/runtime/io.ts";
 
 let sandbox: string;
 let root: string;
@@ -432,11 +433,44 @@ describe("package script policy", () => {
     });
   });
 
-  it("uses opaque policy for a manifest the hook cannot read as a regular file", () => {
+  it("checks npm scripts in a manifest with a UTF-8 BOM", () => {
+    write("package.json", '\uFEFF{"scripts":{"ship":"git push origin main"}}');
+    expect(evaluate("npm run ship").verdict).toMatchObject({
+      decision: "deny",
+      ruleId: "git-push-integration",
+    });
+  });
+
+  it.each([
+    ["npm run ship", "package.json"],
+    ["pnpm -r run ship", "pkg/x/package.json"],
+    ["pnpm -r run ship", "pnpm-workspace.yaml"],
+  ])("denies %s on EIO reading %s", (command, file) => {
+    manifest(".", { ship: "git push origin main" });
+    manifest("pkg/x", { ship: "git push origin main" }, "x");
+    manifest("pkg/y", { ship: "echo ok" }, "y");
+    write("pnpm-workspace.yaml", "packages: [pkg/*]");
+    const read = io.readOptional;
+    const spy = vi.spyOn(io, "readOptional").mockImplementation((target) => {
+      if (target === path.join(root, file)) {
+        throw Object.assign(new Error("private diagnostic"), { code: "EIO" });
+      }
+      return read(target);
+    });
+    try {
+      const { verdict } = evaluate(command);
+      expect(verdict).toMatchObject({ decision: "deny", ruleId: "opaque-deny" });
+      expect(verdict.reason).not.toContain("private diagnostic");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("denies a manifest the hook cannot read as a regular file", () => {
     mkdirSync(path.join(root, "package.json"));
-    expect(evaluate("npm run lint")).toMatchObject({
-      verdict: { decision: "allow", logNotice: expect.stringContaining("opaque") },
-      opaque: true,
+    expect(evaluate("npm run lint").verdict).toMatchObject({
+      decision: "deny",
+      ruleId: "opaque-deny",
     });
   });
 
