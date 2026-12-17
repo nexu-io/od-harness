@@ -33,7 +33,11 @@ const optionFields = {
     trackAliases: "boolean",
     aliasPattern: "string",
   },
-  "no-process-env": { allowLauncherEnv: "boolean", registry: "string" },
+  "no-process-env": {
+    allowLauncherEnv: "boolean",
+    requireLauncherEnvParameter: "boolean",
+    registry: "string",
+  },
   "no-product-literal": { products: "stringArray", accessors: "stringArray" },
   "no-product-token": { products: "stringArray", allow: "stringArray" },
   "no-raw-fetch": { client: "string" },

@@ -58,14 +58,36 @@ spawn(binary, args, { env });
 
 The rule matches the final call name (`spawn`, `exec`, `execFile`, their synchronous variants or `fork`) and looks for an inline options object in argument two or three. A same-named helper can match. The rule checks direct reads only. A business variable like `process.env.PORT` still reports even inside a parameter default or a forwarded object. Review how the injected environment is used downstream.
 
+### Require a launcher parameter
+
+`requireLauncherEnvParameter` defaults to `false` and only affects the `const env = options.env ?? process.env` fallback when `allowLauncherEnv` is enabled. The `node-runtime` preset keeps the default. To opt in, add a later override with both options. Include any custom `registry` in that override too.
+
+```json
+{
+  "files": ["**/desktop/src/**", "**/electron/**", "**/launchers/**"],
+  "rules": {
+    "od/no-process-env": [
+      "error",
+      { "allowLauncherEnv": true, "requireLauncherEnvParameter": true }
+    ]
+  }
+}
+```
+
+The receiver of `.env` must be an identifier bound to a parameter of the nearest function. Arrow functions, defaulted parameters and destructured parameter bindings qualify. Expect new reports at `process.env` for top-level fallbacks, local objects (including ones that shadow a parameter), parameters captured from outer functions, nested properties and factory results such as `getConfig().env`. Pass the options into the launcher explicitly or use the registry. Parameter defaults, `PATH` handling and child process forwarding are unchanged.
+
+### Limits
+
 Keep this exemption scoped to launcher entry points. These downstream reads escape the direct check when `allowLauncherEnv` is enabled.
 
 ```ts
 function launch(env = process.env) {
   return env.PORT; // unchecked parameter
 }
-const env = options.env ?? process.env;
-const port = env.PORT; // unchecked alias
+function start(options = {}) {
+  const env = options.env ?? process.env;
+  return env.PORT; // unchecked alias even with requireLauncherEnvParameter
+}
 const direct = process.env.PORT; // reported
 ```
 

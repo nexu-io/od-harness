@@ -47,8 +47,30 @@ function keyName(property: TSESTree.Property): string | null {
   return staticString(property.key);
 }
 
+/** Only the nearest function can supply the launcher options for this fallback. */
+function isLauncherParameter(context: RuleContext, member: Node): boolean {
+  if (member.type !== "MemberExpression" || member.object.type !== "Identifier") return false;
+  const receiver = member.object;
+  const defs = findVariable(context, receiver, receiver.name)?.defs;
+  if (defs?.length !== 1 || defs[0]?.type !== "Parameter") return false;
+  for (let node: Node | undefined = member.parent; node; node = node.parent) {
+    if (
+      node.type === "FunctionDeclaration" ||
+      node.type === "FunctionExpression" ||
+      node.type === "ArrowFunctionExpression"
+    ) {
+      return defs[0].node === node;
+    }
+  }
+  return false;
+}
+
 /** Parameter defaults may inject the whole environment or the executable search path. */
-function isLauncherDefault(env: TSESTree.MemberExpression): boolean {
+function isLauncherDefault(
+  context: RuleContext,
+  env: TSESTree.MemberExpression,
+  requireParameter: boolean,
+): boolean {
   let value: Node = env;
   const parent = env.parent;
   if (
@@ -62,7 +84,8 @@ function isLauncherDefault(env: TSESTree.MemberExpression): boolean {
       declaration?.type === "VariableDeclarator" &&
       declaration.id.type === "Identifier" &&
       declaration.parent?.kind === "const" &&
-      declaration.id.name === "env"
+      declaration.id.name === "env" &&
+      (!requireParameter || isLauncherParameter(context, parent.left))
     );
   }
   if (parent?.type === "MemberExpression" && propertyName(parent) === "PATH") {
@@ -174,7 +197,11 @@ export const noProcessEnv: RuleModule = {
     schema: [
       {
         type: "object",
-        properties: { allowLauncherEnv: { type: "boolean" }, registry: { type: "string" } },
+        properties: {
+          allowLauncherEnv: { type: "boolean" },
+          requireLauncherEnvParameter: { type: "boolean" },
+          registry: { type: "string" },
+        },
         additionalProperties: false,
       },
     ],
@@ -241,7 +268,9 @@ export const noProcessEnv: RuleModule = {
       MemberExpression(node: TSESTree.MemberExpression) {
         if (propertyName(node) !== "env" || !isProcess(node.object)) return;
         if (!options.allowLauncherEnv) report(node);
-        else if (!isLauncherDefault(node)) reads.add(node);
+        else if (!isLauncherDefault(context, node, options.requireLauncherEnvParameter === true)) {
+          reads.add(node);
+        }
       },
       VariableDeclarator(node: TSESTree.VariableDeclarator) {
         checkDestructuring(node.id, node.init);

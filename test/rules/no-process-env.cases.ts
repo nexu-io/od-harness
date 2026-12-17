@@ -4,11 +4,40 @@ const M = "processEnv";
 const generic = { registry: "the env registry module" };
 
 const launcher = { options: [{ allowLauncherEnv: true }] };
+const strict = { options: [{ allowLauncherEnv: true, requireLauncherEnvParameter: true }] };
+const configFallback =
+  "const cfg = {}; const env = cfg.env ?? process.env; export const port = env.PORT;";
+const factoryFallback = "const env = getConfig().env ?? process.env; export const port = env.PORT;";
 const forwarded =
   "const env = { ...process.env, PATH: process.env.PATH === '' ? '' : augmentDesktopPath(process.env.PATH) }; spawn(bin, args, { env });";
 
 export const cases: RuleCases = {
   valid: [
+    { code: configFallback, ...launcher },
+    { code: factoryFallback, ...launcher },
+    {
+      code: configFallback,
+      options: [{ allowLauncherEnv: true, requireLauncherEnvParameter: false }],
+    },
+    {
+      code: "function run(options = {}) { const env = options.env ?? process.env; return env.PORT; }",
+      ...strict,
+    },
+    { code: "const run = (cfg) => { const env = cfg.env ?? process.env; };", ...strict },
+    {
+      code: "const run = function({ cfg }) { const env = cfg['env'] ?? process.env; };",
+      ...strict,
+    },
+    {
+      code: "function run(cfg) { return (cfg) => { const env = cfg.env ?? process.env; }; }",
+      ...strict,
+    },
+    {
+      code: "function run({ env = process.env } = {}, path = process.env.PATH ?? '') {}",
+      ...strict,
+    },
+    { code: forwarded, ...strict },
+    { code: "spawn(bin, { env: process.env });", ...strict },
     { code: "function start({ env = process.env } = {}) {}", ...launcher },
     { code: forwarded, ...launcher },
     { code: "function start({ env = process.env }) {}", ...launcher },
@@ -33,6 +62,21 @@ export const cases: RuleCases = {
     "function g(process: { env: object }) { const { env } = process; return env; }",
   ],
   invalid: [
+    ...[
+      configFallback,
+      factoryFallback,
+      "const env = options.env ?? process.env;",
+      "function run() { const options = {}; const env = options.env ?? process.env; }",
+      "function run(options) { { const options = {}; const env = options.env ?? process.env; } }",
+      "function run(options) { return () => { const env = options.env ?? process.env; }; }",
+      "function run(options) { const env = options.config.env ?? process.env; }",
+      "function run(getConfig) { const env = getConfig().env ?? process.env; }",
+    ].map((code) => invalid(code, [["process.env", M, generic]], strict)),
+    invalid(
+      "function run(cfg) { const env = cfg.env ?? process.env; }",
+      [["process.env", M, generic]],
+      { options: [{ requireLauncherEnvParameter: true }] },
+    ),
     invalid(forwarded, [
       ["process.env", M, generic],
       ["process.env", M, generic, 2],
