@@ -227,6 +227,60 @@ it.each(["head", "HEAD@{0 seconds ago}", "@{0 minutes ago}"])(
   },
 );
 
+it.each(["size", "clones", "unused", "verify"])(
+  "rejects a double-at reflog self-comparison in %s",
+  (gate) => {
+    config({ lint: false });
+    repo.write("package.json", '{"name":"app","private":true,"main":"index.ts"}');
+    repo.write("index.ts", lines(20));
+    repo.commit();
+    repo.write("big.ts", "// x\n".repeat(801));
+    const head = repo.commit();
+    const args = gate === "verify" ? [gate, "--ci"] : [gate];
+    for (const ref of ["@@{0 seconds ago}", "@@{0}"]) {
+      expect(repo.git("rev-parse", ref)).toBe(head);
+      const result = run([...args, "--base", ref], true);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("The comparison base is HEAD");
+    }
+  },
+);
+
+it.each(["clones", "unused"])(
+  "keeps the explicit %s integration ref across a branch push",
+  (gate) => {
+    repo.write("package.json", '{"name":"app","private":true,"main":"index.ts"}');
+    repo.write("index.ts", lines(20));
+    const target = repo.commit();
+    repo.git("update-ref", "refs/remotes/origin/main", target);
+    repo.write("big.ts", "// x\n".repeat(801));
+    const before = repo.commit();
+    repo.commit("push");
+    push(before);
+    const result = report([gate, "--base", "origin/main"], 1);
+    expect(result.summary).toContain(`origin/main (${target.slice(0, 10)})`);
+    expect(report([gate, "--base", before], 0).diagnostics).toEqual([]);
+    expect(run([gate, "--base", "HEAD"], true).status).toBe(2);
+    expect(run(["verify", "--ci", "--base", "origin/main"], true).status).toBe(2);
+  },
+);
+
+it("accepts a historical reflog ref whose merge base is the checked-out release", () => {
+  config({ lint: false });
+  vi.stubEnv("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z");
+  const release = repo.commit("release");
+  vi.stubEnv("GIT_COMMITTER_DATE", "2001-01-02T00:00:00Z");
+  const tip = repo.commit("later tip");
+  vi.stubEnv("GIT_COMMITTER_DATE", undefined);
+  repo.git("switch", "-q", "--detach", release);
+  push("0".repeat(40), "refs/tags/v1");
+  for (const ref of ["HEAD@{yesterday}", "@@{1}"]) {
+    expect(repo.git("rev-parse", ref)).toBe(tip);
+    expect(report(["size", "--base", ref], 0).base).toBe(release);
+    expect(report(["verify", "--ci", "--base", ref], 0).base).toBe(release);
+  }
+});
+
 it("accepts the upstream integration ref at HEAD in CI", () => {
   const head = repo.commit();
   repo.git("branch", "target");
