@@ -94,6 +94,16 @@ export interface HookEvalContext {
     remote: string | null,
     implicit: boolean,
   ) => readonly PushTargetInfo[];
+  /**
+   * Where Git maps an explicit refspec without a colon (`git push origin topic`) through
+   * remote.<name>.push or push.default=upstream. Empty when Git pushes it to the same name.
+   */
+  readonly resolveMappedTargets?: (
+    cwd: string,
+    /** null selects Git's default, undefined means the remote is dynamic. */
+    remote: string | null | undefined,
+    source: string,
+  ) => readonly PushTargetInfo[];
 }
 
 type ProtectedClass = "D" | "G" | "none";

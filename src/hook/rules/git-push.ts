@@ -565,6 +565,33 @@ export function evaluateGitPush(
       continue;
     }
 
+    if (!spec.raw.replace(/^\+/, "").includes(":") && !hasDeleteFlag) {
+      // Git can map `git push origin topic` to another branch through the host's config.
+      if (ctx.toolTargetIsRemote) {
+        verdicts.push(remotePushDenial(ctx));
+        continue;
+      }
+      const mapped =
+        cwd === null
+          ? []
+          : (ctx.resolveMappedTargets?.(
+              cwd,
+              remote && (!remote.isStatic || remote.value === null)
+                ? undefined
+                : (remote?.value ?? null),
+              spec.src,
+            ) ?? []);
+      for (const target of mapped) {
+        evaluatePushTarget(
+          {
+            ...target,
+            isForce: Boolean(target.isForce) || hasForceFlag || spec.force,
+          },
+          ctx,
+          verdicts,
+        );
+      }
+    }
     // Check `git push origin v1` (explicit tag without `refs/tags/`)
     const isTagSpec = spec.isTag || (!spec.dst.includes("/") && isProtectedTag(spec.dst));
     evaluatePushTarget(

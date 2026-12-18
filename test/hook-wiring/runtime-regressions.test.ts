@@ -194,7 +194,10 @@ describe("wiring review regressions", () => {
     );
     const result = spawnSync(executable, ["--require", "./fault.cjs", ...args], {
       ...options,
-      input: JSON.stringify(bash("cc", command)),
+      // The runtime already verified the repository root, so check from a subdirectory.
+      input: JSON.stringify(
+        bash("cc", command, match === "--is-inside-work-tree" ? path.join(root, "src") : root),
+      ),
       encoding: "utf8",
     });
     expect(result.status).toBe(0);

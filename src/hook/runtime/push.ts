@@ -17,8 +17,9 @@ export interface PushReads {
   readonly cache: Map<string, unknown>;
 }
 
-export function pushReads(io: HookIO): PushReads {
-  return { io, cache: new Map() };
+/** roots are work trees that the runtime already resolved for this decision. */
+export function pushReads(io: HookIO, roots: readonly string[] = []): PushReads {
+  return { io, cache: new Map(roots.map((root) => [JSON.stringify(["inside", root]), undefined])) };
 }
 
 function once<T>(reads: PushReads, key: readonly string[], read: () => T): T {
@@ -31,6 +32,10 @@ function once<T>(reads: PushReads, key: readonly string[], read: () => T): T {
 
 function invalid(read: string): never {
   throw new Error(`Invalid Git ${read} output while checking push targets`);
+}
+
+function tooMany(what: string, count: number, limit: number): never {
+  throw new Error(`Too many ${what} to verify (${count} > ${limit})`);
 }
 
 function lines(output: string | null, read: string): string[] {
@@ -112,6 +117,16 @@ function gitConfig(reads: PushReads, cwd: string): ReadonlyMap<string, readonly 
   });
 }
 
+// Read a boolean the way Git does. Skip the process when the key is absent.
+function configBool(reads: PushReads, cwd: string, key: string): boolean {
+  return once(reads, ["bool", cwd, key], () => {
+    if (!gitConfig(reads, cwd).has(key)) return false;
+    const value = reads.io.git(cwd, ["config", "--includes", "--type=bool", "--get", key]);
+    if (value !== "true\n" && value !== "false\n") invalid("config");
+    return value === "true\n";
+  });
+}
+
 function target(ref: string, force = false, deletion = false): PushTargetInfo {
   return {
     dstBranch: ref.startsWith(HEADS) ? ref.slice(HEADS.length) : ref,
@@ -174,16 +189,13 @@ function pushConfig(reads: PushReads, cwd: string, explicitRemote: string | null
     get("remote.pushdefault") ??
     upstream ??
     "origin";
-  const enabled = (key: string): boolean =>
-    /^(true|yes|on|[+-]?\d*[1-9]\d*)$/i.test(get(key) ?? "");
   return {
     branch,
     remote,
     upstream,
     specs: config.get(`remote.${remote}.push`),
     merges: branch ? config.get(`branch.${branch}.merge`) : undefined,
-    mirror: enabled(`remote.${remote}.mirror`),
-
+    mirror: configBool(reads, cwd, `remote.${remote}.mirror`),
     mode: get("push.default")?.toLowerCase() ?? "simple",
   };
 }
@@ -222,26 +234,71 @@ export function pushTargets(
   return [];
 }
 
+// Git's refspec_append_mapped for a refspec without a colon, such as `git push origin topic`:
+// a matching remote.<name>.push entry, then push.default=upstream's branch.<name>.merge.
+// undefined remote means the command names it dynamically.
+export function mappedTargets(
+  reads: PushReads,
+  cwd: string,
+  explicitRemote: string | null | undefined,
+  source: string,
+): readonly PushTargetInfo[] {
+  checkRepository(reads, cwd);
+  const config = gitConfig(reads, cwd);
+  const { specs, mode } = pushConfig(reads, cwd, explicitRemote ?? null);
+  const configured =
+    explicitRemote === undefined
+      ? [...config.keys()].some((key) => /^remote\..+\.push$/.test(key))
+      : Boolean(specs);
+  if (!configured && mode !== "upstream" && mode !== "tracking") return [];
+  if (explicitRemote === undefined && configured)
+    throw new Error("A dynamic remote can map this refspec through remote.<name>.push");
+  const output = reads.io.git(
+    cwd,
+    ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", source],
+    128,
+  );
+  // An unknown, ambiguous or object name source is pushed unmapped, or the push fails.
+  if (output === null || output === "") return [];
+  const full = single(output, "rev-parse");
+  if (!validRef(full, "refs/")) invalid("rev-parse");
+  for (const spec of specs ?? []) {
+    const force = spec.startsWith("+");
+    const body = force ? spec.slice(1) : spec;
+    if (body.startsWith("^")) throw new Error("Git push configuration uses a negative refspec");
+    const colon = body.indexOf(":");
+    const key = colon === -1 ? body : body.slice(0, colon);
+    const value = colon === -1 ? "" : body.slice(colon + 1);
+    const star = key.indexOf("*");
+    if (star === -1 ? key !== full : !wildcardMatch(key, star, full)) continue;
+    if (!value) break; // Git then falls back to push.default.
+    const dest =
+      star === -1
+        ? value
+        : value.replace("*", full.slice(star, full.length - (key.length - star - 1)));
+    return [target(dest, force)];
+  }
+  const branch = full.startsWith(HEADS) ? full.slice(HEADS.length) : undefined;
+  if ((mode !== "upstream" && mode !== "tracking") || !branch) return [];
+  if (!config.get(`branch.${branch}.remote`)?.at(-1)) return [];
+  const merges = config.get(`branch.${branch}.merge`);
+  if (merges?.length !== 1 || !merges[0]) return [];
+  return [target(merges[0])];
+}
+
+function wildcardMatch(key: string, star: number, name: string): boolean {
+  const prefix = key.slice(0, star);
+  const suffix = key.slice(star + 1);
+  return (
+    name.length >= prefix.length + suffix.length && name.startsWith(prefix) && name.endsWith(suffix)
+  );
+}
+
 const localRead = {
   env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
   rejectStderr: true,
 };
 const tagFormat = ["--format=%(objecttype)%09%(refname)", "refs/tags/v*", "refs/tags/v*/**"];
-
-function followsTags(reads: PushReads, cwd: string): boolean {
-  return once(reads, ["followTags", cwd], () => {
-    if (!gitConfig(reads, cwd).has("push.followtags")) return false;
-    const value = reads.io.git(cwd, [
-      "config",
-      "--includes",
-      "--type=bool",
-      "--get",
-      "push.followTags",
-    ]);
-    if (value !== "true\n" && value !== "false\n") invalid("config");
-    return value === "true\n";
-  });
-}
 
 function remoteRefs(reads: PushReads, cwd: string, url: string): Map<string, string> {
   const advertisement = reads.io.git(
@@ -279,7 +336,7 @@ function remoteRefs(reads: PushReads, cwd: string, url: string): Map<string, str
 // contributes no tip, but a present tag that cannot be peeled is a read failure.
 function localTips(reads: PushReads, cwd: string, objects: string[]): string[] {
   if (!objects.length) return [];
-  if (objects.length > 10000) invalid("remote ref count");
+  if (objects.length > 10000) tooMany("remote refs", objects.length, 10000);
   const input = objects.map((oid) => `${oid}\n${oid}^{}\n`).join("");
   const records = lines(
     reads.io.git(cwd, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], [], {
@@ -309,21 +366,41 @@ function localTips(reads: PushReads, cwd: string, objects: string[]): string[] {
   return tips;
 }
 
+// Git's count_refspec_match on the remote refs for a short destination such as heads/feature.
+// A short name that matches nothing creates a new ref, and an ambiguous one fails the push.
+function remoteMatch(name: string, remote: Iterable<string>): string | undefined {
+  const rules = ["%s", "refs/%s", "refs/tags/%s", "refs/heads/%s", "refs/remotes/%s"];
+  const strong: string[] = [];
+  const weak: string[] = [];
+  for (const ref of remote) {
+    const hit =
+      rules.some((rule) => rule.replace("%s", name) === ref) || ref === `refs/remotes/${name}/HEAD`;
+    if (!hit) continue;
+    const full = ref.length === name.length || ref.length === name.length + 5;
+    (full || ref.startsWith(HEADS) || ref.startsWith(TAGS) ? strong : weak).push(ref);
+  }
+  const matches = strong.length ? strong : weak;
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 function reachableTags(
   reads: PushReads,
   cwd: string,
   refs: Map<string, string>,
   updates: readonly (string | null)[],
 ): Set<string> {
-  const config = gitConfig(reads, cwd);
-  if (
-    reads.io.git(cwd, ["rev-parse", "--is-shallow-repository"]) !== "false\n" ||
-    [...config.keys()].some(
-      (key) =>
-        key === "extensions.partialclone" ||
-        /^remote\..+\.(promisor|partialclonefilter)$/.test(key),
-    )
-  )
+  const shallow = once(reads, ["shallow", cwd], () => {
+    const output = reads.io.git(cwd, ["rev-parse", "--is-shallow-repository"]);
+    if (output !== "true\n" && output !== "false\n") invalid("rev-parse");
+    return output === "true\n";
+  });
+  const partial = [...gitConfig(reads, cwd).keys()].some(
+    (key) =>
+      key === "extensions.partialclone" ||
+      /^remote\..+\.partialclonefilter$/.test(key) ||
+      (/^remote\..+\.promisor$/.test(key) && configBool(reads, cwd, key)),
+  );
+  if (shallow || partial)
     throw new Error("Cannot verify tag reachability in a shallow or partial clone");
   const tips = new Set<string>();
   const retained = new Map(refs);
@@ -346,8 +423,10 @@ function reachableTags(
     if (dest === "") continue; // Unknown destination. Do not discard any old tip.
     const name = dest ?? source;
     if (name.startsWith("refs/")) retained.delete(name);
-    else if (dest) retained.delete(HEADS + dest);
-    else {
+    else if (dest) {
+      const matched = remoteMatch(dest, refs.keys());
+      if (matched) retained.delete(matched);
+    } else {
       const ref = reads.io.git(
         cwd,
         ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", source],
@@ -358,17 +437,16 @@ function reachableTags(
     }
   }
   for (const tip of localTips(reads, cwd, [...new Set(retained.values())])) tips.add(tip);
-  if (!tips.size) return new Set();
-  // Keep the single traversal within the Windows command line limit, including SHA-256.
-  if (tips.size > 384) invalid("push tip count");
-  return tagRefs(
-    reads.io.git(
-      cwd,
-      ["for-each-ref", ...[...tips].flatMap((tip) => ["--merged", tip]), ...tagFormat],
-      [],
-      localRead,
-    ),
-  );
+  // Keep each traversal within the Windows command line limit, including SHA-256.
+  // Repeated --merged lists the refs reachable from any of the tips, so batches add up.
+  const all = [...tips];
+  const reachable = new Set<string>();
+  for (let i = 0; i < all.length; i += 384) {
+    const batch = all.slice(i, i + 384).flatMap((tip) => ["--merged", tip]);
+    const output = reads.io.git(cwd, ["for-each-ref", ...batch, ...tagFormat], [], localRead);
+    for (const tag of tagRefs(output)) reachable.add(tag);
+  }
+  return reachable;
 }
 
 function checkTags(
@@ -378,7 +456,7 @@ function checkTags(
   explicitSources: readonly (string | null)[] | null,
 ): readonly PushTargetInfo[] | null {
   checkRepository(reads, cwd);
-  if (!followsTags(reads, cwd)) return [];
+  if (!configBool(reads, cwd, "push.followtags")) return [];
   const tags = tagRefs(reads.io.git(cwd, ["for-each-ref", ...tagFormat], [], localRead));
   if (!tags.size) return [];
 

@@ -102,6 +102,55 @@ describe("real Git reads", () => {
     ]);
   });
 
+  it("#72-3b skips the work tree check for a root the runtime already resolved", () => {
+    const { io, calls } = counted();
+    const reads = pushReads(io, [root]);
+    expect(pushTargets(reads, root, null, true)[0]?.dstBranch).toBe("main");
+    expect(followedTags(reads, root, null, null)).toEqual([]);
+    expect(calls).toEqual(["symbolic-ref --quiet HEAD", "config --includes --null --list"]);
+  });
+
+  it("128-P3-2 reads remote.<name>.mirror with Git boolean semantics", () => {
+    git("remote", "add", "origin", root);
+    git("config", "remote.origin.mirror", "1k");
+    expect(() => pushTargets(pushReads(new HookIO(30_000)), root, null, true)).toThrow(/mirror/);
+    git("config", "remote.origin.mirror", "0k");
+    expect(pushTargets(pushReads(new HookIO(30_000)), root, null, true)).toHaveLength(1);
+  });
+
+  it("128-P2-1 checks more than 384 remote tips in batches", () => {
+    // 385 distinct remote branches that the local repository knows, in one fast-import.
+    const stream = Array.from(
+      { length: 385 },
+      (_, i) =>
+        `commit refs/heads/b${i}\ncommitter F <f@example.invalid> 0 +0000\ndata ${String(i).length}\n${i}\n`,
+    ).join("");
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: stream });
+    const remote = path.join(root, "..", path.basename(root) + "-origin.git");
+    try {
+      git("clone", "-q", "--bare", ".", remote);
+      git("remote", "add", "origin", remote);
+      git("config", "push.followTags", "true");
+      const lonely = execFileSync("git", ["commit-tree", "-m", "lonely", "HEAD^{tree}"], {
+        cwd: root,
+        encoding: "utf8",
+      }).trim();
+      git("tag", "-am", "unreachable", "v99", lonely);
+      const { io, calls } = counted();
+      expect(followedTags(pushReads(io), root, "origin", ["main:refs/heads/topic"])).toEqual([]);
+      expect(calls.filter((call) => call.includes("--merged"))).toHaveLength(2);
+      // The remote keeps every branch, so a tag on any of them in either batch follows.
+      for (const branch of ["b0", "b99", "main"]) {
+        git("tag", "-f", "-am", "reachable", "v99", branch);
+        expect(followedTags(pushReads(io), root, "origin", ["main:refs/heads/topic"])).toEqual([
+          { dstBranch: "refs/tags/v99", isTag: true, isForce: false, isDelete: false },
+        ]);
+      }
+    } finally {
+      rmSync(remote, { recursive: true, force: true });
+    }
+  });
+
   it("reads the repository again for a new decision", () => {
     const { io, calls } = counted();
     expect(pushTargets(pushReads(io), root, null, true)[0]?.dstBranch).toBe("main");
@@ -119,7 +168,7 @@ const tag = "refs/tags/v1";
 const annotated = `tag\t${tag}\n`;
 const advertised = `${oid}\t${tag}\n`;
 
-function tagReads(overrides: Record<string, string | null>) {
+function tagReads(overrides: Record<string, string | null>, calls: string[] = []) {
   const io = new HookIO(30_000);
   const output: Record<string, string | null> = {
     "--is-inside-work-tree": "true\n",
@@ -135,6 +184,7 @@ function tagReads(overrides: Record<string, string | null>) {
     ...overrides,
   };
   io.git = (_cwd, args) => {
+    calls.push(args.join(" "));
     const key = args.findLast((arg) => Object.hasOwn(output, arg));
     if (!key) throw new Error("Unexpected Git call");
     return output[key] ?? null;
@@ -198,4 +248,31 @@ it("H02 rejects incomplete histories only for outstanding candidates", () => {
       config: "push.followtags\ntrue\0core.fsmonitor\nfalse\0remote.origin.promisor\ntrue\0",
     }),
   ).toThrow(/partial.*--no-follow-tags/);
+});
+
+it("128-P3-1 treats remote.<name>.promisor=false as a complete clone", () => {
+  const config = "push.followtags\ntrue\0core.fsmonitor\nfalse\0remote.origin.promisor\n";
+  expect(
+    tagReads({ config: `${config}false\0`, "remote.origin.promisor": "false\n" }),
+  ).toMatchObject([{ dstBranch: tag }]);
+  expect(() => tagReads({ config: `${config}true\0`, "remote.origin.promisor": "true\n" })).toThrow(
+    /partial.*--no-follow-tags/,
+  );
+});
+
+it("128-P3-2 checks for a shallow repository once per decision", () => {
+  const calls: string[] = [];
+  expect(tagReads({ remote: "a.git\nb.git\n" }, calls)).toMatchObject([{ dstBranch: tag }]);
+  expect(calls.filter((call) => call.includes("ls-remote"))).toHaveLength(2);
+  expect(calls.filter((call) => call.includes("--is-shallow-repository"))).toHaveLength(1);
+});
+
+it("128-P2-1 reports a remote ref limit apart from malformed output", () => {
+  const refs = Array.from(
+    { length: 10001 },
+    (_, i) => `${(i + 1).toString(16).padStart(40, "0")}\trefs/heads/b${i}\n`,
+  ).join("");
+  expect(() => tagReads({ "ls-remote": refs })).toThrow(
+    /^Too many remote refs to verify \(10001 > 10000\)\. Push the branch with --no-follow-tags$/,
+  );
 });
