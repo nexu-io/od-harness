@@ -52,7 +52,11 @@ function checkRefs(job: Partial<Job>): void {
     }
     assert.equal(item["continue-on-error"] ?? false, false);
     if (item !== job) assert.equal(item.if, undefined);
-    if (item.run) assert.doesNotMatch(item.run, /\$\{\{|\|\||\bexit\s+0\b|set\s+\+e|[;&]|\|/);
+    if (item.run)
+      assert.doesNotMatch(
+        item.run.replaceAll("2>&1", ""),
+        /\$\{\{|\|\||\bexit\s+0\b|set\s+\+e|[;&]|\|/,
+      );
   }
 }
 
@@ -104,15 +108,23 @@ function checkWorkflow(w: Workflow): void {
 
   const secrets = required(w, "secret-scan", "G1 · Secret Scan");
   assert.equal(action(secrets, "actions/checkout").with?.["fetch-depth"], 0);
-  const secretArgs = String(action(secrets, "docker://zricethezav/gitleaks").with?.["args"]);
-  assert.match(secretArgs, /^git\s/);
+  const secretStep = secrets.steps.find((step) => step.run?.includes("docker run "));
+  const image = secretStep?.env?.["IMAGE"] ?? "";
+  assert.match(image, digest);
+  assert(image.startsWith("zricethezav/gitleaks@"));
+  assert.match(
+    secretStep?.env?.["RANGE"] ?? "",
+    /github\.event_name == 'pull_request' && format\('\{0\}\.\.\{1\}', github\.event\.pull_request\.base\.sha, github\.event\.pull_request\.head\.sha\) \|\| '--all'/,
+  );
+  const secretArgs = commands(secrets).find((line) => line.startsWith("docker run ")) ?? "";
   assert.match(secretArgs, /--config\s+\.security\/gitleaks\.toml\s/);
   assert.match(secretArgs, /--redact\b/);
   assert.doesNotMatch(secretArgs, /--verbose|--exit-code|--no-git/);
-  assert.match(
-    secretArgs,
-    /--log-opts=.*github\.event_name == 'pull_request' && format\('\{0\}\.\.\{1\}', github\.event\.pull_request\.base\.sha, github\.event\.pull_request\.head\.sha\) \|\| '--all'/,
-  );
+  assert.match(secretArgs, /--log-opts="[^"]*\$RANGE"/);
+  assert(secretArgs.includes('"$IMAGE" git '));
+  assert(secretArgs.includes('"$GITHUB_WORKSPACE:/repo:ro"'));
+  assert(secretArgs.includes("GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo"));
+  assert(secretStep?.run?.includes("[1-9][0-9]* commits? scanned"));
 
   const semgrep = required(w, "static-security-rules", "G2 · Semgrep Security Rules");
   assert(semgrep.container && imageName(semgrep.container).startsWith("semgrep/semgrep@"));
@@ -196,6 +208,14 @@ describe("security workflow", () => {
       "partial history",
       (_, job) => {
         action(job, "actions/checkout").with = { "persist-credentials": false };
+      },
+    ],
+    [
+      "empty secret scan",
+      (_, job) => {
+        const step = job.steps.find((entry) => entry.env?.["RANGE"]);
+        assert(step?.run);
+        step.run = step.run.replace("[1-9]", "[0-9]");
       },
     ],
     [
