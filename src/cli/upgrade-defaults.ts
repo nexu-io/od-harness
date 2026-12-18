@@ -1,10 +1,11 @@
 import path from "node:path";
+import type { HookConfig } from "../hook/types.ts";
 import { analyzeShellCommand } from "../hook/shell/expand.ts";
 import { ensureProjectPath, readProjectFile, record } from "./agent-project.ts";
 import type { HarnessHooks } from "./config.ts";
 import { EnvironmentError, listFiles } from "./git.ts";
 import { SCRIPT_EXTENSIONS, scriptPathspecs } from "./hiding.ts";
-import { launcherPaths } from "./lint-config.ts";
+import { isOn, launcherPaths } from "./lint-config.ts";
 import { launcherFallbacks } from "./upgrade-launchers.ts";
 
 const RULE = "od/no-process-env";
@@ -42,7 +43,23 @@ function strings(input: unknown): string[] {
 
 const setting = (entry: unknown) => record(record(entry)?.rules)?.[RULE];
 
-const options = (rule: unknown) => (Array.isArray(rule) ? record(rule[1]) : undefined);
+function options(rule: unknown) {
+  if (!Array.isArray(rule) || !isOn(rule)) return;
+  return record(rule[1]);
+}
+
+// A bare ignore name matches a path component anywhere. An internal or leading
+// slash anchors it to the config directory. A trailing slash requires a directory.
+function ignored(file: string, pattern: string): boolean {
+  if (/[*?[\]{}()!\\]/.test(pattern))
+    return path.posix.matchesGlob(file, pattern.replace(/^\.\//, ""));
+  const name = pattern.replace(/\/$/, "");
+  if (!name) return false;
+  const target = pattern.endsWith("/") ? path.posix.dirname(file) : file;
+  if (!name.includes("/")) return target.split("/").includes(name);
+  const relative = name.replace(/^\//, "");
+  return target === relative || target.startsWith(relative + "/");
+}
 
 function launcherSettings(root: string) {
   const config = readJson(root, LINT);
@@ -63,32 +80,35 @@ function launcherSettings(root: string) {
     forFile(file: string) {
       const matches = (pattern: string) =>
         path.posix.matchesGlob(file, pattern.replace(/^\.\//, ""));
-      if (ignore.some(matches)) return;
+      if (ignore.some((pattern) => ignored(file, pattern))) return;
       const rule = entries.findLast(({ files }) => files.some(matches))?.rule;
-      if (!Array.isArray(rule) || ["off", "allow", 0].includes(rule[0])) return;
       const opts = options(rule);
       if (opts?.allowLauncherEnv === true) return opts.requireLauncherEnvParameter !== false;
     },
   };
 }
 
-function transitionNotes(hooks: HarnessHooks, deprecated: boolean): string[] {
-  const notes = [];
-  if (hooks.denyDeepPackageScripts === false)
-    notes.push(`hooks.denyDeepPackageScripts: ${TRANSITION}`);
-  if (deprecated) notes.push(`${RULE} requireLauncherEnvParameter: ${TRANSITION}`);
-  return notes;
-}
-
 export function checkBreakingDefaults(
   root: string,
   hooks: HarnessHooks,
   notes: string[],
-  errors?: string[],
+  scan?: { errors: string[]; policy: HookConfig },
 ): void {
-  const settings = launcherSettings(root);
-  notes.push(...transitionNotes(hooks, settings.deprecated));
-  if (!errors) return;
+  if (hooks.denyDeepPackageScripts === false)
+    notes.push(`hooks.denyDeepPackageScripts: ${TRANSITION}`);
+  let settings: ReturnType<typeof launcherSettings>;
+  try {
+    settings = launcherSettings(root);
+  } catch (error) {
+    if (scan) throw error;
+    // Ordinary doctor keeps lint configuration diagnostics advisory.
+    notes.push((error as Error).message);
+    return;
+  }
+  if (settings.deprecated) notes.push(`${RULE} requireLauncherEnvParameter: ${TRANSITION}`);
+  if (!scan) return;
+  const { errors, policy } = scan;
+  const deny = policy.denyDeepPackageScripts !== false;
   for (const file of listFiles(root, [":(glob)**/package.json"])) {
     const scripts = record(readJson(root, file)?.scripts);
     if (!scripts) continue;
@@ -98,9 +118,9 @@ export function checkBreakingDefaults(
       const command = `npm run -- '${name.replaceAll("'", "'\\''")}'`;
       const analysis = analyzeShellCommand(command, cwd, root);
       if (!analysis.opaqueSegments.some((segment) => segment.scriptDepthExceeded)) continue;
-      const output = hooks.denyDeepPackageScripts === false ? notes : errors;
+      const output = deny ? errors : notes;
       output.push(
-        `${file} (scripts[${JSON.stringify(name)}]): pre-bash would deny this chain under 0.9 defaults. Split the chain or call an inspectable sub-script directly. Temporary opt-out in .harness/config.json: hooks.denyDeepPackageScripts=false.`,
+        `${file} (scripts[${JSON.stringify(name)}]): pre-bash would deny this chain under 0.9 defaults. Split the chain or call an inspectable sub-script directly. Temporary opt-out in .harness/config.json: hooks.denyDeepPackageScripts=false in both the launch project and the active checkout.`,
       );
     }
   }

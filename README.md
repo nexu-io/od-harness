@@ -201,7 +201,7 @@ This repository's own workflows are linted by `.github/workflows/workflow-lint.y
 
 ### Breaking in 0.9
 
-The proposed 0.9.0-alpha.0 defaults turn on the two checks introduced in 0.8.0-alpha.3. [Pre-bash](docs/hooks.md) denies commands when expansion inside a resolved package script exceeds eight levels. [Launcher fallbacks](docs/rules/no-process-env.md#require-a-launcher-parameter) require a parameter of the nearest function when `allowLauncherEnv` is enabled. Run `od-harness doctor --upgrade` with the candidate CLI. See the [upgrade steps and measured impact](docs/upgrading.md#breaking-in-09) for both fixes and the deprecated `false` settings, which are planned for removal no earlier than 0.10.
+The upcoming 0.9.0-alpha.0 defaults turn on the two checks introduced in 0.8.0-alpha.3. [Pre-bash](docs/hooks.md) denies commands when expansion inside a resolved package script exceeds eight levels. [Launcher fallbacks](docs/rules/no-process-env.md#require-a-launcher-parameter) require a parameter of the nearest function when `allowLauncherEnv` is enabled. Run `od-harness doctor --upgrade` with the candidate CLI. See the [upgrade steps and measured impact](docs/upgrading.md#breaking-in-09) for both fixes and the deprecated `false` settings, which are planned for removal no earlier than 0.10.
 
 ### 0.8.0-alpha.3
 

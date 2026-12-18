@@ -1,5 +1,7 @@
 import { existsSync, lstatSync } from "node:fs";
 import path from "node:path";
+import { HookIO } from "../hook/runtime/io.ts";
+import { upgradeHookConfig } from "../hook/runtime/repository.ts";
 import {
   CODEX_HOOKS,
   HARNESS_PACKAGE,
@@ -106,8 +108,8 @@ export function runUpgradeDoctor(
   const root = projectRoot(cwd);
   const errors = checkInstallation(root);
   const verify = readVerifyConfig(root);
-  const hooks = readHarnessHooks(root);
-  const notes = [modeNote(hooks.mode)];
+  const { active, policy } = upgradeHookConfig(new HookIO(10_000), root);
+  const notes = [modeNote(policy.mode)];
   if (!errors.length) notes.push(`${HARNESS_PACKAGE} is installed at the declared version.`);
   for (const [gate, tool] of [
     ["clones", "jscpd"],
@@ -121,7 +123,7 @@ export function runUpgradeDoctor(
       errors.push(error.message);
     }
   }
-  checkBreakingDefaults(root, hooks, notes, errors);
+  checkBreakingDefaults(root, active, notes, { errors, policy });
   const markers = [
     ".codex/rules/od-harness.rules",
     ".agents/skills/od-pre-pr-review",

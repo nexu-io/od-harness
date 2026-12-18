@@ -35,10 +35,26 @@ function bind(scope: Scope, target: ParamPattern, kind: "parameter" | "local"): 
   }
 }
 
+// Match the rule's unwrap() for the process object, without changing which
+// launcher receivers qualify for the exemption.
+function unwrap(node: Expression): Expression {
+  while (
+    node.type === "TSAsExpression" ||
+    node.type === "TSNonNullExpression" ||
+    node.type === "TSSatisfiesExpression" ||
+    node.type === "TSTypeAssertion" ||
+    node.type === "TSInstantiationExpression" ||
+    node.type === "ParenthesizedExpression" ||
+    node.type === "ChainExpression"
+  )
+    node = node.expression;
+  return node;
+}
+
 function member(node: Expression, name: string): node is MemberExpression {
   if (node.type !== "MemberExpression") return false;
-  const key = node.property;
   if (!node.computed) return node.property.name === name;
+  const key = unwrap(node.property);
   return (
     (key.type === "Literal" && key.value === name) ||
     (key.type === "TemplateLiteral" &&
@@ -81,7 +97,8 @@ export function launcherFallbacks(file: string, source: string): number[] {
         const processImport =
           builtin &&
           (spec.type !== "ImportSpecifier" ||
-            (spec.imported.type === "Identifier" && spec.imported.name === "default"));
+            (spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value) ===
+              "default");
         current().bindings.set(spec.local.name, processImport ? "process" : "local");
       }
     },
@@ -133,17 +150,20 @@ export function launcherFallbacks(file: string, source: string): number[] {
   const lines = [];
   for (const { scopes: chain, receiver, env } of pending) {
     const binding = (name: string) => chain.findLast((s) => s.bindings.has(name));
-    const obj = env.object;
+    const obj = unwrap(env.object);
     if (obj.type === "Identifier") {
       const kind = binding(obj.name)?.bindings.get(obj.name);
       if (kind ? kind !== "process" : obj.name !== "process") continue;
-    } else if (
-      !member(obj, "process") ||
-      obj.object.type !== "Identifier" ||
-      !["globalThis", "window", "self", "global"].includes(obj.object.name) ||
-      binding(obj.object.name)
-    )
-      continue;
+    } else {
+      if (!member(obj, "process")) continue;
+      const base = unwrap(obj.object);
+      if (
+        base.type !== "Identifier" ||
+        !["globalThis", "window", "self", "global"].includes(base.name) ||
+        binding(base.name)
+      )
+        continue;
+    }
     const nearest = chain.findLast((s) => s.fn);
     if (
       receiver.type === "Identifier" &&

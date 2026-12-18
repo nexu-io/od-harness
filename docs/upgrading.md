@@ -2,7 +2,7 @@
 
 ## Breaking in 0.9
 
-The proposed 0.9.0-alpha.0 changes two defaults from 0.8.0-alpha.3. To preview them on 0.8.0-alpha.3, set both options below to `true` in their respective configurations and exercise your hook commands and lint. The 0.8 preflight itself does not scan for these changes.
+The upcoming 0.9.0-alpha.0 changes two defaults from 0.8.0-alpha.3. To preview them on 0.8.0-alpha.3, set both options below to `true` in their respective configurations and exercise your hook commands and lint. The 0.8 preflight itself does not scan for these changes.
 
 1. On a clean branch with the candidate installed, run `pnpm exec od-harness doctor --upgrade` or `npx --no-install od-harness doctor --upgrade` from the root. Check each script name and source location.
 2. **H06**. [Pre-bash](hooks.md) denies an expansion cut off inside a resolved package script. The limit stays at eight, counting nested shells, workspace calls and pre/post hooks. Split the chain or call an inspectable sub-script directly. Preserve any required setup and cleanup. A ninth level can hide a push even when the cutoff text looks harmless.
@@ -13,10 +13,10 @@ The proposed 0.9.0-alpha.0 changes two defaults from 0.8.0-alpha.3. To preview t
 
 Each `false` setting is deprecated. Removal is planned no earlier than 0.10. Ordinary doctor and upgrade doctor warn about these settings. Remove them after migration.
 
-- For H06, merge `"hooks": { "denyDeepPackageScripts": false }` into `.harness/config.json`. Both checkouts must opt out for a linked worktree. The keyword fallback can miss commands beyond the cutoff.
+- For H06, merge `"hooks": { "denyDeepPackageScripts": false }` into `.harness/config.json`. In a linked worktree, the preflight uses the registered checkout named by `CLAUDE_PROJECT_DIR` as the launch project. Otherwise it assumes a launch from the primary checkout, if present. Both the launch project and the active checkout must opt out. The keyword fallback can miss commands beyond the cutoff.
 - For R2, use `["error", { "allowLauncherEnv": true, "requireLauncherEnvParameter": false }]` for `od/no-process-env` in the matching `.oxlintrc.json` override after `node-runtime`. Keep any custom `registry` in the same tuple.
 
-The read-only scan lists tracked and non-ignored untracked files. It analyzes each package script as a direct invocation in its package directory. It previews JS/TS launcher fallbacks from root `.oxlintrc.json` rules, direct `node-runtime` inclusion, ignore patterns and overrides without running plugins. Complex globs, indirect presets, unusual bindings, dynamic commands and extra shell wrappers need separate verification. A finding exits 1. A pattern covered by an explicit opt-out appears as a note without failing the check.
+The read-only scan lists tracked and non-ignored untracked files. It analyzes each package script as a direct invocation in its package directory. It previews JS/TS launcher fallbacks from root `.oxlintrc.json` rules, direct `node-runtime` inclusion, ignore patterns (including directory names such as `legacy` and `vendor/`) and overrides without running plugins. Complex globs, indirect presets, unusual bindings, dynamic commands and extra shell wrappers need separate verification. A finding exits 1. A pattern covered by an explicit opt-out appears as a note without failing the check.
 
 ### Measured consumer impact
 

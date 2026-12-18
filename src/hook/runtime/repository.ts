@@ -55,21 +55,27 @@ function top(io: HookIO, cwd: string): string | null {
   return realpathSync.native(directory);
 }
 
-// Git can exit 128 or walk up to an enclosing checkout when a worktree loses
-// its .git pointer. Look for the innermost registered checkout containing cwd.
-function registeredWorktree(io: HookIO, project: string, cwd: string): string | undefined {
+function* worktrees(io: HookIO, project: string) {
   const list = io.git(project, ["worktree", "list", "--porcelain", "-z"]);
   if (!list?.startsWith("worktree ") || !list.endsWith("\0\0")) {
     throw new Error("Git worktrees could not be resolved");
   }
-  let match: string | undefined;
   for (const entry of list.slice(0, -2).split("\0\0")) {
     const [line, ...attributes] = entry.split("\0");
     const directory = line?.slice("worktree ".length);
     if (!line?.startsWith("worktree ") || !directory || !path.isAbsolute(directory)) {
       throw new Error("Git returned an invalid worktree path");
     }
-    if (attributes.includes("bare")) continue;
+    yield attributes.includes("bare") ? null : directory;
+  }
+}
+
+// Git can exit 128 or walk up to an enclosing checkout when a worktree loses
+// its .git pointer. Look for the innermost registered checkout containing cwd.
+function registeredWorktree(io: HookIO, project: string, cwd: string): string | undefined {
+  let match: string | undefined;
+  for (const directory of worktrees(io, project)) {
+    if (!directory) continue;
     // Git may list a Windows short path even though cwd has already been expanded.
     const root = canonicalPath(directory);
     if (path.relative(root, cwd) === "") return root;
@@ -111,6 +117,26 @@ function commonGitDir(io: HookIO, cwd: string): string {
   const dir = io.git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   if (dir === null) throw new Error("Git common directory could not be resolved");
   return realpathSync.native(dir.trimEnd());
+}
+
+// Preview a Claude launch from the primary checkout unless the session names
+// a registered checkout of this repository. Git lists a bare primary first too.
+export function upgradeHookConfig(
+  io: HookIO,
+  root: string,
+): { active: HarnessHooks; policy: HookConfig } {
+  const active = hookConfig(io, root);
+  const launch = hookEnv().claudeProjectDir;
+  const requested = launch && path.isAbsolute(launch) ? canonicalPath(launch) : undefined;
+  const project =
+    requested && registeredWorktree(io, root, requested) === requested
+      ? requested
+      : worktrees(io, root).next().value;
+  if (!project || path.relative(project, root) === "") return { active, policy: active };
+  const directory = realpathSync.native(project);
+  if (top(io, directory) !== directory || commonGitDir(io, root) !== commonGitDir(io, directory))
+    throw new Error(UNRESOLVED);
+  return { active, policy: worktreePolicy(hookConfig(io, directory), active) };
 }
 
 export function repositories(

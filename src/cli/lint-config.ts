@@ -51,7 +51,7 @@ function toView(config: unknown): RuleView {
   };
 }
 
-const isOn = (setting: unknown): boolean => {
+export const isOn = (setting: unknown): boolean => {
   const severity = Array.isArray(setting) ? setting[0] : setting;
   return severity !== undefined && !["off", "allow", 0, "0"].includes(severity as string | number);
 };
