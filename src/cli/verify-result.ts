@@ -82,7 +82,7 @@ export function finishVerify(
       diagnostics,
     };
   }
-  const summaryPath = advisory && childEnv({}).GITHUB_STEP_SUMMARY;
+  const summaryPath = advisory ? childEnv({}).GITHUB_STEP_SUMMARY?.trim() || undefined : undefined;
   let fd: number | undefined;
   try {
     if (file) {

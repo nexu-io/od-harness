@@ -30,7 +30,7 @@ import { runSize } from "./size.ts";
 import { runUnused } from "./unused.ts";
 import { finishVerify, type VerifyRun } from "./verify-result.ts";
 import { runVerify } from "./verify.ts";
-import { parseVerifyArgs, verifyOptions } from "./verify-options.ts";
+import { parseVerifyArgs, recoverVerifyOutput, verifyOptions } from "./verify-options.ts";
 
 function help(): string {
   return `Usage: od-harness <command> [options]
@@ -445,23 +445,11 @@ function verify(rest: string[], cwd: string, cli: string): number | Promise<numb
       (error) => finishVerify(result, cwd, advisory, file, 2, error),
     );
   } catch (error) {
-    // On parse errors, recover explicit output flags without treating a following option as a path.
     if (result.phase === "arguments") {
-      const { tokens } = parseArgs({
-        args: rest,
-        strict: false,
-        tokens: true,
-        options: {
-          "result-file": { type: "string" },
-        },
-      });
-      advisory = rest.includes("--advisory");
-      const token = tokens.findLast((t) => t.kind === "option" && t.name === "result-file");
-      if (!advisory && !token) throw error;
-      file =
-        token?.kind === "option" && (token.inlineValue || !token.value?.startsWith("-"))
-          ? token.value
-          : undefined;
+      const output = recoverVerifyOutput(rest);
+      if (!output) throw error;
+      advisory = output.advisory;
+      file = output.file;
     } else if (!advisory && file === undefined) throw error;
     return finishVerify(result, cwd, advisory, file?.trim() ? file : undefined, 2, error);
   }

@@ -160,6 +160,36 @@ it("preserves escaped file locations in annotations and never writes a local rec
   expect(run(["verify", "--advisory", "--base", "HEAD"]).status).toBe(2);
 });
 
+it.each([
+  { args: [...ci, "--", "--advisory"] },
+  { args: [...ci, "--", file] },
+  { args: ["--ci", "--base", "--advisory"] },
+  { args: ["--ci", "--base", file] },
+])("ignores output flags used as positionals or values in $args", ({ args }) => {
+  const summary = path.join(repo.dir, "summary.md");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", summary);
+  const output = run(["verify", ...args], true);
+  expect(output.status).toBe(2);
+  expect(output.stdout).toBe("");
+  expect(existsSync(summary)).toBe(false);
+  expect(existsSync(path.join(repo.dir, "verify.json"))).toBe(false);
+});
+
+it("reports a malformed advisory option as an unverified argument error", () => {
+  const { report, summaryText } = result([...ci, "--advisory=true"], 2);
+  expect(report).toMatchObject({ version: 1, verdict: "unverified", phase: "arguments" });
+  expect(summaryText).toContain("unverified");
+});
+
+it("ignores a whitespace-only step summary path", () => {
+  config(off);
+  repo.commit();
+  vi.stubEnv("GITHUB_STEP_SUMMARY", "   ");
+  const output = run(["verify", ...advisory], true);
+  expect(output.status, output.stderr).toBe(0);
+  expect(existsSync(path.join(repo.dir, "   "))).toBe(false);
+});
+
 it("never writes to a following flag when the result path is missing", () => {
   repo.commit();
   expect(result([...ci, "--result-file", "--advisory"], 2).report.phase).toBe("arguments");

@@ -22,7 +22,10 @@ it("rejects misspelled keys only in strict CI", () => {
   config({ ...off, tests: [{ ...project, runs: "exit 2" }] });
   expectVerifyError(strict, "verify.tests[0].runs");
   expectVerifyError(["--strict-checks"], "requires --ci");
-  expectVerifyError([...ci, "--require-checks", "lint"], "requires --strict-checks");
+  expectVerifyError(
+    [...ci, "--require-checks", "lint"],
+    "--require-checks requires --strict-checks, --advisory or --result-file",
+  );
 });
 
 it("checks required IDs before running commands and rejects an empty selection", () => {

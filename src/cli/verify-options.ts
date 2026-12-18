@@ -35,27 +35,42 @@ export type VerifyOptions = {
   | { mode: LocalVerifyMode; base: string | undefined }
 );
 
+const verifyArgOptions = {
+  quick: { type: "boolean" },
+  evidence: { type: "boolean" },
+  ci: { type: "boolean" },
+  advisory: { type: "boolean" },
+  "result-file": { type: "string" },
+  "strict-checks": { type: "boolean" },
+  "require-checks": { type: "string", multiple: true },
+  base: { type: "string" },
+  "base-sha": { type: "string" },
+  skip: { type: "string" },
+  "baseline-slack": { type: "string" },
+  "no-slot": { type: "boolean" },
+  json: { type: "boolean" },
+  format: formatOption,
+  help: { type: "boolean" },
+} as const;
+
 export function parseVerifyArgs(args: string[]): VerifyArgs {
-  return parseArgs({
-    args,
-    options: {
-      quick: { type: "boolean" },
-      evidence: { type: "boolean" },
-      ci: { type: "boolean" },
-      advisory: { type: "boolean" },
-      "result-file": { type: "string" },
-      "strict-checks": { type: "boolean" },
-      "require-checks": { type: "string", multiple: true },
-      base: { type: "string" },
-      "base-sha": { type: "string" },
-      skip: { type: "string" },
-      "baseline-slack": { type: "string" },
-      "no-slot": { type: "boolean" },
-      json: { type: "boolean" },
-      format: formatOption,
-      help: { type: "boolean" },
-    },
-  }).values;
+  return parseArgs({ args, options: verifyArgOptions }).values;
+}
+
+// On parse errors, recover only explicit output options, never positionals or option values.
+export function recoverVerifyOutput(
+  args: string[],
+): { advisory: boolean; file: string | undefined } | undefined {
+  const { tokens } = parseArgs({ args, options: verifyArgOptions, strict: false, tokens: true });
+  const advisory = tokens.some((t) => t.kind === "option" && t.name === "advisory");
+  const token = tokens.findLast((t) => t.kind === "option" && t.name === "result-file");
+  if (!advisory && !token) return undefined;
+  // A following flag is not a path unless explicitly supplied with "=".
+  const file =
+    token?.kind === "option" && (token.inlineValue || !token.value?.startsWith("-"))
+      ? token.value
+      : undefined;
+  return { advisory, file };
 }
 
 export function verifyOptions(values: VerifyArgs): VerifyOptions {
@@ -86,7 +101,7 @@ export function verifyOptions(values: VerifyArgs): VerifyOptions {
   const strictChecks = Boolean(values["strict-checks"] || values.advisory || values["result-file"]);
   if (strictChecks && !values.ci) throw new UsageError("--strict-checks requires --ci");
   if (values["require-checks"] && !strictChecks)
-    throw new UsageError("--require-checks requires --strict-checks");
+    throw new UsageError("--require-checks requires --strict-checks, --advisory or --result-file");
   const requireChecks =
     values["require-checks"]?.flatMap((list) => list.split(",").map((id) => id.trim())) ?? [];
   if (requireChecks.includes("")) throw new UsageError("--require-checks contains an empty ID");
