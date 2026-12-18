@@ -155,7 +155,10 @@ reports the saved warning on stderr and runs its own checks with the usual exit
 codes. The warning clears when Stop reaches a result or finds no changes.
 If a successful command changes the worktree fingerprint, Stop discards that
 result and rechecks on the next Stop. This uses the same two-block limit.
-Advisory mode reports `NOT VERIFIED:` immediately if the fingerprint changes.
+Advisory mode reports `NOT VERIFIED:` immediately if the fingerprint changes,
+unless the command restored the base and left no changes to verify. A tool edit
+that arrives while the check runs reports `NOT VERIFIED:` without using a block;
+the next Stop checks it.
 In a remote-free sandbox, set `OD_HARNESS_BASE` to the initial snapshot SHA
 before starting the agent.
 Stop keeps a combined 64 KiB tail of the check's stdout and stderr for feedback.
@@ -182,7 +185,12 @@ shell snapshots and edit target hashes for the same agent, session and verified
 worktree. It checks protected files even without a Stop command. A missing Post
 cannot authorize a baseline refresh. Unchanged files do not trigger a check.
 Without a tool call ID, a successful standalone refresh or prune can authorize
-only the exact suppression file contents and mode verified as a shrink at Post.
+only the exact suppression file contents and mode verified as a shrink at Post:
+no entry appears or grows, and a rewrite without removals must be the canonical
+file Oxlint writes. A standalone `od-harness baseline move` must keep every
+entry's rules and only rename keys. Post reports a result that fails these checks,
+as Stop does. With an ID, a prune or move is accepted by its call, and a result
+that passes the same checks also advances the earlier snapshots.
 Earlier shell snapshots in that worktree adopt the verified stamp only if all
 calls completed and their stamps match the baseline before maintenance.
 Stop still checks later writes. Consecutive ID-less reads with identical snapshots
