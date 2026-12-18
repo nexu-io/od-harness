@@ -103,6 +103,37 @@ const MATRIX_SHELL_FIXTURES: readonly ShellFixture[] = [
     command: "git push -n origin feat/x",
     expected: ALLOW_ALL,
   },
+  // A preview is not trusted with an unquoted global option or a program to run.
+  {
+    id: "r01-hit-preview-unquoted-chdir-split",
+    row: "1",
+    command: "git -C $(printf '. -c core.hooksPath=/tmp') push -n origin main",
+    expected: DENY_ALL,
+  },
+  {
+    id: "r01-hit-preview-unquoted-chdir-refspec",
+    row: "1",
+    command: "git -C $(printf '. push --end-of-options origin main') push -n",
+    expected: DENY_ALL,
+  },
+  {
+    id: "r01-hit-preview-receive-pack",
+    row: "1",
+    command: 'git push -n --receive-pack="touch /tmp/x" origin main',
+    expected: DENY_ALL,
+  },
+  {
+    id: "r01-hit-preview-exec",
+    row: "1",
+    command: "git push --dry-run --exec 'touch /tmp/x' origin main",
+    expected: DENY_ALL,
+  },
+  {
+    id: "r01-miss-preview-quoted-chdir",
+    row: "1",
+    command: 'git -C "$DIR" push -n origin main',
+    expected: ALLOW_ALL,
+  },
   {
     id: "r01-miss-config-get",
     row: "1",
@@ -317,6 +348,25 @@ const MATRIX_SHELL_FIXTURES: readonly ShellFixture[] = [
     row: "7b",
     command: "git push origin feat/one",
     expected: ALLOW_ALL,
+  },
+  // A dynamic source with an empty destination can only succeed as the matching refspec ':'.
+  {
+    id: "r07b-hit-dynamic-empty-src-colon",
+    row: "7b",
+    command: `git push origin "$(printf ''):"`,
+    expected: DENY_ALL,
+  },
+  {
+    id: "r07b-hit-dynamic-src-empty-dst",
+    row: "7b",
+    command: 'git push --no-follow-tags origin "$SRC:"',
+    expected: DENY_ALL,
+  },
+  {
+    id: "r07b-miss-dynamic-src-named-dst",
+    row: "7b",
+    command: 'git push --no-follow-tags origin "$SRC:refs/heads/feat/one"',
+    expected: ASK_NOTICE,
   },
 
   // Row 8: Force push ordinary branch (3+ hits, 2+ misses)
@@ -634,6 +684,43 @@ const MATRIX_SHELL_FIXTURES: readonly ShellFixture[] = [
     id: "r22-miss-zsh-benign",
     row: "22",
     command: "diff =(echo a) =(echo b)",
+    expected: ALLOW_ALL,
+  },
+  // An unquoted expansion before the git subcommand makes the invocation opaque: deny.
+  {
+    id: "r22-hit-git-unquoted-chdir-split",
+    row: "22",
+    command: "git -C $(printf '. push origin main') status",
+    expected: DENY_ALL,
+  },
+  {
+    id: "r22-hit-git-unquoted-chdir-push",
+    row: "22",
+    command: "git -C $DIR push origin main",
+    expected: DENY_ALL,
+  },
+  {
+    id: "r22-hit-git-unquoted-config",
+    row: "22",
+    command: "git -c $X status",
+    expected: DENY_ALL,
+  },
+  {
+    id: "r22-hit-git-unquoted-chdir-read-only",
+    row: "22",
+    command: "git -C $DIR status",
+    expected: DENY_ALL,
+  },
+  {
+    id: "r22-miss-git-quoted-chdir-status",
+    row: "22",
+    command: 'git -C "$DIR" status',
+    expected: ALLOW_ALL,
+  },
+  {
+    id: "r22-miss-git-quoted-chdir",
+    row: "22",
+    command: 'git -C "$(git rev-parse --show-toplevel)" push origin feat/x',
     expected: ALLOW_ALL,
   },
 

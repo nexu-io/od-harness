@@ -27,6 +27,12 @@ export interface GitArgv {
   readonly subIndex: number;
   /** A dynamic word sits where an option or the subcommand belongs (`git $(printf push) ...`). */
   readonly opaque: boolean;
+  /**
+   * The first word up to and including the subcommand slot that contains an unquoted expansion
+   * anywhere (`git -C $DIR ...`, `git ""$X ...`, `git $SUB ...`): the shell may have split it into
+   * other options, such as `-c core.hooksPath=...`, so nothing about the invocation is known.
+   */
+  readonly unquoted: ResolvedArg | null;
   /** `-C` values in order. */
   readonly chdirs: readonly ResolvedArg[];
   readonly configPairs: readonly { readonly key: string; readonly raw: string }[];
@@ -45,18 +51,22 @@ export function parseGitArgv(args: readonly ResolvedArg[]): GitArgv {
   const configPairs: { key: string; raw: string }[] = [];
   const configEnvs: { key: string; raw: string }[] = [];
   const redirects: string[] = [];
+  let unquoted: ResolvedArg | null = null;
   let i = 0;
   while (i < args.length) {
     const a = args[i];
     if (!a) break;
     const v = a.value;
+    if (a.unquotedExpansion) unquoted ??= a;
+    const next = args[i + 1];
+    if (v !== null && GIT_GLOBAL_VALUE_OPTIONS.has(v) && next?.unquotedExpansion) unquoted ??= next;
     if (v === null && a.segments?.[0]?.startsWith("-C")) {
       chdirs.push(a);
       i++;
       continue;
     }
     if (v === null) {
-      return { subIndex: -1, opaque: true, chdirs, configPairs, configEnvs, redirects };
+      return { subIndex: -1, opaque: true, unquoted, chdirs, configPairs, configEnvs, redirects };
     }
     if (!v.startsWith("-")) break;
 
@@ -99,6 +109,7 @@ export function parseGitArgv(args: readonly ResolvedArg[]): GitArgv {
   return {
     subIndex: i < args.length ? i : -1,
     opaque: false,
+    unquoted,
     chdirs,
     configPairs,
     configEnvs,

@@ -67,6 +67,14 @@ function varPart(name: string, quoted: boolean): WordPart {
   return part;
 }
 
+/** Mark the command substitutions and other unknown expansions added since `from` as unquoted. */
+function markUnquoted(parts: WordPart[], from: number): void {
+  for (let i = from; i < parts.length; i++) {
+    const part = parts[i];
+    if (part?.kind === "cmdsub" || part?.kind === "dynamic") parts[i] = { ...part, unquoted: true };
+  }
+}
+
 /** True when an unquoted glob character or an unquoted variable can trigger pathname expansion. */
 function mayGlob(parts: readonly WordPart[]): boolean {
   return parts.some((p) => {
@@ -498,12 +506,17 @@ export function lexShell(rawInput: string): LexResult {
         continue;
       }
       if (c === "$") {
-        if (input[pos + 1] === "'" || input[pos + 1] === '"') quoted = true;
+        const quotedDollar = input[pos + 1] === "'" || input[pos + 1] === '"';
+        if (quotedDollar) quoted = true;
+        const from = parts.length;
         readDollar(parts, false);
+        if (!quotedDollar) markUnquoted(parts, from);
         continue;
       }
       if (c === "`") {
+        const from = parts.length;
         readBacktick(parts, false);
+        markUnquoted(parts, from);
         continue;
       }
       appendLiteral(parts, c);

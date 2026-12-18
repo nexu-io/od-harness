@@ -155,7 +155,8 @@ const FIX_FIXTURES: readonly FixFixture[] = [
   { id: "b5-02", issue: "B5", command: "bash --init-file x -c 'npm publish'", expected: DENY_ALL },
   { id: "b5-03", issue: "B5", command: "X='git push origin pilot/mfe'; $X", expected: DENY_ALL },
   { id: "b5-04", issue: "B5", command: "X='echo hi'; $X", expected: ALLOW_ALL },
-  { id: "b5-05", issue: "B5", command: "git $(printf push) origin main", expected: ASK_DENY },
+  // #141: an unquoted expansion in the subcommand slot makes the git invocation opaque.
+  { id: "b5-05", issue: "B5", command: "git $(printf push) origin main", expected: DENY_ALL },
   { id: "b5-06", issue: "B5", command: "gh $(echo pr) merge 7", expected: ASK_DENY },
   { id: "b5-07", issue: "B5", command: "pnpm $(echo publish)", expected: DENY_ALL },
   {

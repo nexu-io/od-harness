@@ -12,6 +12,7 @@ import {
   procsubScriptOf,
   resolveWordStaticOnly,
   staticOutputOfScript,
+  unquotedFlag,
   type ShellState,
 } from "./expand-helpers.ts";
 import { interpreterReadsProgramFromStdin } from "./inline-code.ts";
@@ -242,6 +243,7 @@ export function analyzeShellCommand(
         : {}),
       ...(sources.length > 0 ? { provenance: sources.join("\n") } : {}),
       ...(globbed !== null ? { glob: { pattern: globbed.pattern } } : {}),
+      ...unquotedFlag(word),
     };
   }
 
@@ -284,12 +286,8 @@ export function analyzeShellCommand(
         for (const p of state.positional) {
           out.push(
             p === null
-              ? { value: null, raw: w.raw, isStatic: false, segments: [null] }
-              : {
-                  value: p,
-                  raw: p,
-                  isStatic: true,
-                },
+              ? { value: null, raw: w.raw, isStatic: false, segments: [null], ...unquotedFlag(w) }
+              : { value: p, raw: p, isStatic: true, ...unquotedFlag(w) },
           );
         }
         continue;
@@ -313,8 +311,9 @@ export function analyzeShellCommand(
                 segments: [null],
                 defaultValue: piece,
                 glob: { pattern: piece },
+                unquotedExpansion: true,
               }
-            : { value: piece, raw: piece, isStatic: true },
+            : { value: piece, raw: piece, isStatic: true, unquotedExpansion: true },
         );
       }
     }

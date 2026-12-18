@@ -157,7 +157,8 @@ const REVIEW_CASES: readonly ReviewCase[] = [
     basis: "plan",
     issue: "B5",
     command: "git $(printf push) origin main",
-    expected: ASK_DENY,
+    // #141: an unquoted expansion in the subcommand slot makes the git invocation opaque.
+    expected: DENY_ALL,
   },
   {
     id: "S04",
