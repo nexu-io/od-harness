@@ -307,6 +307,14 @@ it.each([true, false])(
   },
 );
 
+it("reports a corrupt backend manifest as an installation error before writes", () => {
+  repo.write("node_modules/oxlint-tsgolint/package.json", "{");
+  const result = run(["adopt", "--preset", "type-aware"]);
+  expect(result.status).toBe(2);
+  expect(result.stderr).toMatch(/^od-harness adopt: Install oxlint-tsgolint@7\.0\.2009 .*\n$/);
+  expect(files().filter(Boolean)).toEqual([]);
+});
+
 it("rejects an incompatible backend and a missing optional preset before writes", () => {
   repo.write(baseline, "{}");
   repo.write(
@@ -327,6 +335,27 @@ function upgrade() {
   return base;
 }
 
+it.each(["null", "[]", "false"])(
+  "rejects a non-object package.json (%s) before writes",
+  (value) => {
+    repo.write("package.json", value);
+    const result = run(["adopt"]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toBe("od-harness adopt: package.json must contain a JSON object\n");
+    expect(files().filter(Boolean)).toEqual([]);
+  },
+);
+
+it("recognizes an upgrade with BOM-prefixed base and working manifests", () => {
+  repo.write("package.json", "\uFEFF" + read("package.json"));
+  repo.commit();
+  repo.write("app.ts", "export const x = 1;");
+  const result = run(["adopt"]);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("No baseline created");
+  expect(files()).toEqual([workflow, config, lint]);
+});
+
 it("leaves an upgraded clean repository baseline-free across retries and passes ratchet", () => {
   const base = upgrade();
   repo.write("app.ts", "export const x = 1;");
@@ -338,6 +367,17 @@ it("leaves an upgraded clean repository baseline-free across retries and passes 
   }
   repo.commit();
   expect(run(["ratchet", "--base", base]).status).toBe(0);
+});
+
+it("points to paths and ignore patterns when an upgrade has no files to lint", () => {
+  upgrade();
+  repo.remove("app.ts");
+  const result = run(["adopt"]);
+  expect(result.status).toBe(2);
+  expect(result.stdout).toContain("No files found to lint");
+  expect(result.stderr).toContain("paths and ignore patterns");
+  expect(result.stderr).not.toContain("Fix the Oxlint errors");
+  expect(files().filter(Boolean)).toEqual([]);
 });
 
 it("reports real upgrade debt without freezing it", () => {

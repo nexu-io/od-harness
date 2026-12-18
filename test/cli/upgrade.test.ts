@@ -65,6 +65,20 @@ it("checks only selected gates, distinguishes a CLI-only jscpd, and never import
   expect(ok.status, ok.stderr).toBe(0);
 });
 
+it("checks knip with a BOM-prefixed project manifest", () => {
+  manifest({ knip: "6.50.0" });
+  repo.write("package.json", "\uFEFF" + readFileSync(path.join(repo.dir, "package.json"), "utf8"));
+  symlinkSync(
+    path.join(root, "node_modules/knip"),
+    path.join(repo.dir, "node_modules/knip"),
+    "junction",
+  );
+  const result = doctor("--unused");
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toContain("knip@6.50.0 is installed.");
+});
+
 it("uses the declared alias for a standalone unused check", () => {
   manifest({ knip: "5.0.0", "od-harness-knip": "npm:knip@6.50.0" });
   expect(doctor("--unused").stderr).toContain("od-harness-knip@npm:knip@6.50.0");
