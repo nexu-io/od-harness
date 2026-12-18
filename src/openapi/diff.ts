@@ -569,11 +569,15 @@ export function yamlLineFinder(
     return fields.get(name);
   }
 
-  function definition(node: unknown): unknown {
+  const version = field(root, "openapi")?.value;
+  const includeSiblings = isScalar(version) && !String(version.value).startsWith("3.0.");
+
+  function definition(node: unknown, siblings?: Set<unknown>): unknown {
     const seen = new Set<string>();
     while (isMap(node)) {
       const ref = field(node, "$ref");
       if (!ref) return node;
+      if (includeSiblings) siblings?.add(node);
       const target = isScalar(ref.value) ? ref.value.value : undefined;
       if (typeof target !== "string" || !target.startsWith("#/") || seen.has(target)) return;
       seen.add(target);
@@ -585,10 +589,58 @@ export function yamlLineFinder(
     return undefined;
   }
 
+  // OpenAPI 3.1 intersects schema siblings with the referenced schema. Keep
+  // both paths until a property or the offending keyword identifies its owner.
+  function schemaNodes(fields: readonly Field[]): Set<unknown> {
+    const nodes = new Set<unknown>();
+    for (const entry of fields) {
+      const target = definition(entry.value, nodes);
+      if (target) nodes.add(target);
+    }
+    return nodes;
+  }
+
+  function schemaLine(schema: Field, finding: SchemaFinding): number {
+    let line = schema.line;
+    let candidates = [schema];
+    for (const step of finding.schemaPath ?? []) {
+      const matches: Field[] = [];
+      const parents: Field[] = [];
+      for (const node of schemaNodes(candidates)) {
+        const child = field(node, step.key);
+        if (!child) continue;
+        parents.push(child);
+        if (step.key === "properties") {
+          const property = field(child.value, step.name);
+          if (property) matches.push(property);
+        } else if (step.key === "items") {
+          matches.push(child);
+        } else if (isSeq(child.value) && child.value.items.length === step.count) {
+          // Normalization filters non-object branches, which can shift indices.
+          const branch = child.value.items[step.index];
+          if (isMap(branch) && branch.range) {
+            matches.push({ line: lineCounter.linePos(branch.range[0]).line, value: branch });
+          }
+        }
+      }
+      if (matches.length === 0) return parents.length === 1 ? parents[0]!.line : line;
+      if (matches.length === 1) line = matches[0]!.line;
+      candidates = matches;
+    }
+    const keyword = finding.schemaKeyword;
+    if (keyword && candidates.length > 1) {
+      const owners = candidates.filter((candidate) =>
+        [...schemaNodes([candidate])].some((node) => field(node, keyword)),
+      );
+      if (owners.length === 1) return owners[0]!.line;
+    }
+    return line;
+  }
+
   function payloadLine(
     operation: unknown,
     source: FindingSource,
-    steps: SchemaFinding["schemaPath"],
+    finding: SchemaFinding,
   ): number | undefined {
     const payload = source.payload;
     if (!payload) return undefined;
@@ -608,29 +660,12 @@ export function yamlLineFinder(
     }
     if (!source.field) return current.line;
     const schema = field(definition(current.value), source.field);
-    if (!schema) return current.line;
-    current = schema;
-    for (const step of steps ?? []) {
-      const child = field(definition(current.value), step.key);
-      if (!child) break;
-      current = child;
-      if (step.key === "properties") {
-        const property = field(child.value, step.name);
-        if (!property) break;
-        current = property;
-      } else if (step.key !== "items") {
-        // Normalization filters non-object branches, which can shift indices.
-        if (!isSeq(child.value) || child.value.items.length !== step.count) break;
-        const branch = child.value.items[step.index];
-        if (!isMap(branch) || !branch.range) break;
-        current = { line: lineCounter.linePos(branch.range[0]).line, value: branch };
-      }
-    }
-    return current.line;
+    return schema ? schemaLine(schema, finding) : current.line;
   }
 
   const paths = field(root, "paths");
-  return ({ source, schemaPath }) => {
+  return (finding) => {
+    const { source } = finding;
     if (!source) return undefined;
     const route = field(paths?.value, source.routePath);
     if (!route || !source.method) return route?.line ?? paths?.line;
@@ -638,7 +673,7 @@ export function yamlLineFinder(
     const operation = field(pathItem, source.method);
     const parent = operation?.line ?? route.line;
     const param = source.parameter;
-    if (!param) return payloadLine(operation?.value, source, schemaPath) ?? parent;
+    if (!param) return payloadLine(operation?.value, source, finding) ?? parent;
     const owner = param.scope === "path" ? pathItem : operation?.value;
     const list = field(owner, "parameters")?.value;
     if (!isSeq(list)) return parent;

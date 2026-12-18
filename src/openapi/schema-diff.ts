@@ -23,6 +23,7 @@ type SchemaStep =
 
 export interface OpenApiFinding {
   schemaPath?: readonly SchemaStep[];
+  schemaKeyword?: "enum";
   direction: FindingDirection;
   rule: string;
   location: string;
@@ -421,6 +422,7 @@ export function diffSchemas(
         findings.push({
           direction: "backward",
           rule: "removed-request-enum",
+          schemaKeyword: "enum",
           location,
           searchKey,
           message: `Request enum at ${location} removed value(s) ${removed.join(", ")}.`,
@@ -431,6 +433,7 @@ export function diffSchemas(
         findings.push({
           direction: "forward",
           rule: "added-request-enum",
+          schemaKeyword: "enum",
           location,
           searchKey,
           message: `Request enum at ${location} added value(s) ${added.join(", ")}.`,
@@ -441,6 +444,7 @@ export function diffSchemas(
       findings.push({
         direction: "forward",
         rule: "added-response-enum",
+        schemaKeyword: "enum",
         location,
         searchKey,
         message: `Response enum at ${location} added value(s) ${added.join(", ")}.`,
@@ -451,6 +455,7 @@ export function diffSchemas(
     findings.push({
       direction: "backward",
       rule: "narrowed-request-to-enum",
+      schemaKeyword: "enum",
       location,
       searchKey,
       message: `Request schema at ${location} narrowed an open field into a closed enum (${head.enumValues.join(", ")}).`,
@@ -557,6 +562,7 @@ export function inspectOpenEnumSchema(
     findings.push({
       direction: "open-enum",
       rule: "closed-enum-on-open-field",
+      schemaKeyword: "enum",
       location,
       searchKey: fieldName,
       message: `Non-core field ${JSON.stringify(fieldName)} at ${location} uses a closed enum (${schema.enumValues.join(", ")}).`,
