@@ -1,30 +1,24 @@
-# PR AI Security Gate Audit Prompt
+# Manual security review prompt
 
-You are the security gate auditor for this repository. Inspect only the PR diff and its direct call chain for the six high-risk categories below. Do not report code style issues or low-impact nitpicks.
+Review the PR diff and its direct call chain for exploitable high or critical issues in the CLI, hooks and CI.
 
-1. **Authentication and frozen-state enforcement**: Do new or modified write, bridge, or billable endpoints verify identity, RBAC role, PAT scope, and workspace writable/frozen state?
-2. **Billing attribution and concurrency races**: Where billing, quotas, AI invocations, or workspace/tenant switching occur, can stale caches cause cross-tenant misattribution or check-then-act (TOCTOU) overspending?
-3. **Compute amplification and DoS**: Does the change expose an endpoint where low-privilege or read-only users can trigger unbounded queued work without parameter deduplication, rate limiting, or per-tenant concurrency caps?
-4. **Sandbox and secret isolation**: Before untrusted content (code, HTML, SVG/XML, audio/video, archives, or shell inputs) enters a browser, FFmpeg, Sharp, or subprocess, are host secret environment variables stripped, sizes/magic bytes validated, and sandboxing with network/protocol allowlists enforced?
-5. **Web security headers and CSRF/clickjacking**: Are auth/OAuth pages missing `X-Frame-Options: DENY` or `Content-Security-Policy: frame-ancestors 'none'`? Are untrusted previews missing `Content-Security-Policy: sandbox`? Are one-time tokens consumed atomically and bound to critical request parameters?
-6. **Supply chain and gate bypass**: Does the change introduce high-risk transitive dependencies into production artifacts, or weaken `.security/`, CI security workflows, hook/sandbox boundaries, or container security settings?
+- Trace untrusted paths, arguments, environment variables and repository content into subprocesses. Check quoting, command selection, timeouts and input limits.
+- Check whether a child can read unexpected credentials, bypass sandbox boundaries or expose secrets in logs.
+- Inspect changes to action references, event trust, checkout credentials, dependencies, scanning scope and tests for ways to bypass checks.
 
-Output JSON only:
+Return only JSON. Use verdict `BLOCK` for a concrete exploitable path of severity `HIGH` or `CRITICAL`. Include its file, line, attack path and fix. Otherwise use verdict `PASS` and an empty findings array. Omit style issues and speculation.
 
 ```json
 {
-  "verdict": "PASS" | "BLOCK",
+  "verdict": "BLOCK",
   "findings": [
     {
-      "severity": "CRITICAL" | "HIGH",
-      "file": "...",
-      "line": 0,
-      "category": "...",
-      "attackPath": "...",
-      "fix": "..."
+      "severity": "HIGH",
+      "file": "src/cli/example.ts",
+      "line": 42,
+      "attackPath": "A repository filename reaches a shell command without quoting.",
+      "fix": "Pass the filename as a separate argument with the shell disabled."
     }
   ]
 }
 ```
-
-Output `BLOCK` only when at least one concrete, exploitable `CRITICAL` or `HIGH` attack path exists.

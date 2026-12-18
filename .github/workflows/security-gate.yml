@@ -1,9 +1,4 @@
-# Repository Security Gate (G1-G4).
-# Branch protection should require:
-#   - G1 · Secret Scan
-#   - G2 · Semgrep Security Rules
-#   - G3 · Security Contract & Regression Tests
-#   - G4 · Supply Chain & IaC Gate
+# Repository-only checks. See .github/security-gate.md for scope and required status.
 name: Security Gate
 
 on:

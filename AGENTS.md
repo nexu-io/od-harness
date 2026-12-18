@@ -17,8 +17,7 @@ Lint rules (`od/*`, ESLint plugin format, run by Oxlint), presets, the `od-harne
 
 ## Security coding redlines
 
-1. **Do not bypass security primitives**: Never call `puppeteer.launch`, `node:vm`, `sql.raw`, or `execFile`/`spawn` with `shell: true`, and never forward full `process.env` to untrusted subprocesses or workers. Reuse the repository's shared environment allowlist (`src/cli/child-env.ts`), sandbox wrappers, and error handling.
-2. **Default-deny for new routes and entrypoints**: Any externally exposed API, RPC, or bridge route must explicitly declare authentication, role/PAT scope, workspace writable/frozen-state enforcement, rate limiting, and body size limits, with matching regression tests under `test/security/`.
-3. **Explicit tenant and billing binding**: Never rely on implicit cross-request caches to determine the billed tenant; invalidate dependent caches on workspace/tenant switches and enforce atomic or locked quota deductions.
-4. **Validate untrusted inputs before processing**: User-supplied media, archives, or code entering FFmpeg, Sharp, browsers, or disk must enforce size limits, magic-byte/format validation, and protocol/network isolation (`-protocol_whitelist file`, `limitInputPixels`, `Content-Security-Policy: sandbox`).
-5. **No silent security waivers**: Never remove or weaken `.security/`, `.github/workflows/security-gate.yml`, or add a `security-waiver` comment without explicit security owner approval and an expiration date.
+- Keep repository data out of shell commands. Pass arguments as arrays to subprocesses and never enable `shell: true`. Treat repository content and hook input as untrusted. Bound input sizes and execution time.
+- Never rely on `node:vm` for isolation. The launcher test runs trusted generated code only. Run untrusted code in a separate sandbox with restricted filesystem, environment and network access.
+- Use `childEnv()` only for trusted tools. It forwards the host environment. Use `reviewerEnv()` for the configured reviewer only. It forwards selected authentication variables. Build a minimal allowlist for any other child that needs isolation.
+- Review changes to the [repository security gate](.github/security-gate.md), its tests and sensitive paths with the code owner. Fix failures at the source. Never disable rules inline or change a baseline to pass.

@@ -334,3 +334,15 @@ describe("security configurations", () => {
     });
   });
 });
+
+it("provides a machine-readable manual review example and links the author guidance", () => {
+  const example = /\x60{3}json\s+([\s\S]*?)\x60{3}/.exec(
+    read(".security/ai-security-prompt.md"),
+  )?.[1];
+  assert(example);
+  const review = JSON.parse(example);
+  expect(["PASS", "BLOCK"]).toContain(review.verdict);
+  expect(review.verdict === "BLOCK").toBe(review.findings.length > 0);
+  for (const finding of review.findings) expect(["HIGH", "CRITICAL"]).toContain(finding.severity);
+  expect(read("AGENTS.md")).toContain(".github/security-gate.md");
+});
