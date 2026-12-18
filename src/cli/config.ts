@@ -225,13 +225,23 @@ const HARNESS_HOOK_KEYS: readonly string[] = [
   "watchFiles",
 ];
 
+/** A key as it can appear on one output line: control characters are escaped. */
+export function printableKey(key: string): string {
+  return key.replace(
+    /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
 /** Unknown top-level and `hooks.*` keys, as dotted paths. */
 function unknownConfigKeys(settings: Record<string, unknown>): string[] {
-  const unknown = Object.keys(settings).filter((key) => !HARNESS_CONFIG_KEYS.includes(key));
+  const unknown = Object.keys(settings)
+    .filter((key) => !HARNESS_CONFIG_KEYS.includes(key))
+    .map(printableKey);
   const { hooks } = settings;
   if (typeof hooks === "object" && hooks !== null && !Array.isArray(hooks)) {
     for (const key of Object.keys(hooks)) {
-      if (!HARNESS_HOOK_KEYS.includes(key)) unknown.push(`hooks.${key}`);
+      if (!HARNESS_HOOK_KEYS.includes(key)) unknown.push(`hooks.${printableKey(key)}`);
     }
   }
   return unknown;

@@ -35,9 +35,21 @@ it("rejects a misspelled top-level config key only in strict CI", () => {
   repo.commit();
   verify(ci, 0);
   expectVerifyError(strict, "unknown key verfy");
+  repo.write(".harness/config.json", JSON.stringify({ verify: off, "a\nb": {} }));
+  repo.commit();
+  expectVerifyError(strict, "unknown key a\\u000ab");
   repo.write(
     ".harness/config.json",
-    JSON.stringify({ verify: off, hooks: {}, size: {}, clones: {}, comments: {}, agents: {} }),
+    JSON.stringify({
+      verify: off,
+      hooks: {},
+      size: {},
+      clones: {},
+      comments: {},
+      agents: {},
+      agentsDocs: {},
+      openapiCompat: {},
+    }),
   );
   repo.commit();
   verify(strict, 0);

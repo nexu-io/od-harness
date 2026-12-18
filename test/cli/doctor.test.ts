@@ -142,6 +142,32 @@ it("does not explain agy hooks when .agents/hooks.json is a directory", async ()
   expect(result.notes).not.toContainEqual(expect.stringContaining("agy 1.5.31"));
 });
 
+it("keeps doctor passing when .agents is a file", async () => {
+  server();
+  writeFileSync(path.join(repo.dir, ".agents"), "plain\n");
+  const result = await runDoctor(repo.dir);
+  expect(result).toMatchObject({ ok: true, errors: [] });
+  expect(result.notes).toContain("Codex project hooks are enabled and trusted.");
+  expect(result.notes).not.toContainEqual(expect.stringContaining("agy 1.5.31"));
+});
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "keeps doctor passing when .agents cannot be read",
+  async () => {
+    server();
+    const agents = path.join(repo.dir, ".agents");
+    mkdirSync(agents);
+    chmodSync(agents, 0o000);
+    try {
+      const result = await runDoctor(repo.dir);
+      expect(result).toMatchObject({ ok: true, errors: [] });
+      expect(result.notes).toContain("Codex project hooks are enabled and trusted.");
+    } finally {
+      chmodSync(agents, 0o755);
+    }
+  },
+);
+
 it("warns about unknown config keys without changing the result", async () => {
   server();
   repo.write(

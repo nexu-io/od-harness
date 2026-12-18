@@ -4,6 +4,7 @@ import {
   type EvidenceRule,
   HARNESS_CONFIG,
   HARNESS_CONFIG_KEYS,
+  printableKey,
   HarnessConfigError,
   readHarnessSettings,
 } from "./config.ts";
@@ -134,7 +135,9 @@ export function readVerifyConfig(cwd: string, strict = false): VerifyConfig {
   if (strict) {
     const unknown = Object.keys(settings).filter((key) => !HARNESS_CONFIG_KEYS.includes(key));
     if (unknown.length)
-      throw new HarnessConfigError(`${HARNESS_CONFIG}: unknown key ${unknown.join(", ")}`);
+      throw new HarnessConfigError(
+        `${HARNESS_CONFIG}: unknown key ${unknown.map(printableKey).join(", ")}`,
+      );
   }
   const config = settings.verify === undefined ? {} : record(settings.verify, "verify");
   if (strict) {
