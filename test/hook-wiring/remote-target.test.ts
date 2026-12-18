@@ -318,3 +318,35 @@ describe("PR142 second review regressions", () => {
     },
   );
 });
+
+describe("PR142 third review regressions", () => {
+  it("R3 P1-1 treats a remote.<name>.push entry without a destination as unknown", () => {
+    setup();
+    git("config", "push.default", "simple");
+    git("config", "--add", "remote.origin.push", "refs/heads/topic");
+    git("config", "--add", "remote.origin.push", "refs/heads/topic:refs/heads/main");
+    expect(dryRun("--no-follow-tags origin topic")).toContain("refs/heads/topic:refs/heads/main");
+    expectMapped("git push --no-follow-tags origin topic");
+  });
+
+  it("R3 P1-2 treats a negative entry anywhere in the list as unknown", () => {
+    setup();
+    git("config", "push.default", "upstream");
+    git("config", "--add", "remote.origin.push", "refs/heads/topic:refs/heads/feature");
+    git("config", "--add", "remote.origin.push", "^refs/heads/topic");
+    expect(dryRun("--no-follow-tags origin topic")).toContain("refs/heads/topic:refs/heads/main");
+    expectMapped("git push --no-follow-tags origin topic");
+    // Plain literal entries alone still resolve, and an unrelated plain entry does not block.
+    git("config", "--unset-all", "remote.origin.push");
+    git("config", "--add", "remote.origin.push", "refs/heads/other:refs/heads/other");
+    git("config", "--add", "remote.origin.push", "refs/heads/topic:refs/heads/feature");
+    expect(dryRun("--no-follow-tags origin topic")).toContain(
+      "refs/heads/topic:refs/heads/feature",
+    );
+    expect(decisions("git push --no-follow-tags origin topic")).toEqual([
+      "allow",
+      "allow",
+      "allow",
+    ]);
+  });
+});

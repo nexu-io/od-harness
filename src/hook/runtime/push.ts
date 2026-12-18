@@ -264,17 +264,22 @@ export function mappedTarget(
   if (matches.length > 1) return undefined;
   // push.default=upstream maps only branches. remote.<name>.push could map anything.
   if (!full?.startsWith(HEADS)) return specs ? undefined : null;
+  // Git's query_refspecs skips entries without a destination, applies negative entries to the
+  // whole list and expands wildcards. Do not model that: any entry other than a plain
+  // refs/heads/X:refs/heads/Y or refs/heads/X:refs/tags/Y line makes the mapping unknown.
+  const entries: { key: string; dest: MappedTarget }[] = [];
   for (const spec of specs ?? []) {
     const force = spec.startsWith("+");
     const body = force ? spec.slice(1) : spec;
-    if (body.startsWith("^") || body.includes("*")) return undefined;
     const colon = body.indexOf(":");
-    const key = colon === -1 ? body : body.slice(0, colon);
-    if (key !== full) continue;
-    const value = colon === -1 ? "" : body.slice(colon + 1);
-    if (!value) break; // Git then falls back to push.default.
-    return fullDestination(value, force);
+    if (colon === -1 || body.includes("*")) return undefined;
+    const key = body.slice(0, colon);
+    const dest = fullDestination(body.slice(colon + 1), force);
+    if (!validRef(key, HEADS) || !dest) return undefined;
+    entries.push({ key, dest });
   }
+  const entry = entries.find(({ key }) => key === full);
+  if (entry) return entry.dest;
   if (!upstream) return null;
   const branch = full.slice(HEADS.length);
   if (!config.get(`branch.${branch}.remote`)?.at(-1)) return null;

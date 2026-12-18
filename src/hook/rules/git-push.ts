@@ -589,7 +589,7 @@ export function evaluateGitPush(
             makeVerdict(
               "git-push-mapped",
               ctx,
-              `Git push configuration can map '${spec.raw}' to a destination the hook cannot verify. Push with an explicit destination such as HEAD:refs/heads/<branch>.`,
+              `Git push configuration can map '${spec.raw}' to a destination the hook cannot verify. Push with an explicit destination such as HEAD:refs/heads/<branch>, or the full ref your remote expects (for example HEAD:refs/for/<branch>).`,
             ),
           );
           continue;
