@@ -83,6 +83,8 @@ To restore the previous behavior during [migration](../upgrading.md#breaking-in-
 }
 ```
 
+Setting `requireLauncherEnvParameter` without `allowLauncherEnv` has no effect, and the override still replaces the preset tuple, so launcher reads report again. `od-harness config-check` prints a note for such a launcher override without changing its exit code.
+
 The receiver of `.env` must be an identifier bound to a parameter of the nearest function. Arrow functions, defaulted parameters and destructured parameter bindings qualify. Expect new reports at `process.env` for top-level fallbacks, local objects (including ones that shadow a parameter), parameters captured from outer functions, nested properties and factory results such as `getConfig().env`. Pass the options into the launcher explicitly or use the registry. Parameter defaults, `PATH` handling and child process forwarding are unchanged.
 
 ### Limits

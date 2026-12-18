@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { checkoutCommit, linkNodeModules } from "./checkout.ts";
-import { EnvironmentError, showFile } from "./git.ts";
+import { EnvironmentError, repositoryRoot, showFile } from "./git.ts";
 
 interface Override {
   files: unknown;
@@ -206,18 +206,33 @@ function mayCoverLauncher(file: unknown, launcher: string): boolean {
   return !directory || launcher.startsWith(`**/${directory}/`);
 }
 
-export function checkLauncherOptions(cwd: string): string[] {
+const combiningDocs =
+  "https://github.com/nexu-io/od-harness/blob/main/docs/rules/no-swallowed-catch.md#combining-launcher-options";
+const parameterDocs =
+  "https://github.com/nexu-io/od-harness/blob/main/docs/rules/no-process-env.md#require-a-launcher-parameter";
+
+export interface LauncherCheck {
+  /** Root options a launcher override drops: `config-check` fails. */
+  errors: string[];
+  /** Launcher overrides that probably do not do what they say: printed, exit code unchanged. */
+  notes: string[];
+}
+
+/** Checks the root `.oxlintrc.json` of the repository that contains `cwd`. */
+export function checkLauncherOptions(cwd: string): LauncherCheck {
   const bin = oxlintBin(cwd);
   if (!bin) throw new EnvironmentError("Install Oxlint before checking the configuration.");
-  const view = printConfig(bin, path.resolve(cwd, ".oxlintrc.json"));
+  const view = printConfig(bin, path.join(repositoryRoot(cwd), ".oxlintrc.json"));
   if (typeof view === "string") throw new EnvironmentError(`oxlint --print-config failed: ${view}`);
   const errors: string[] = [];
-  for (const [rule, flag, key] of [
-    ["od/no-process-env", "allowLauncherEnv", "registry"],
-    ["od/no-swallowed-catch", "allowPromisifiedProbes", "cleanupCallees"],
+  const notes: string[] = [];
+  for (const [rule, flag, key, dependent] of [
+    ["od/no-process-env", "allowLauncherEnv", "registry", "requireLauncherEnvParameter"],
+    ["od/no-swallowed-catch", "allowPromisifiedProbes", "cleanupCallees", null],
   ] as const) {
     const root = view.rules[rule];
-    if (!Array.isArray(root) || !isOn(root) || !Object.hasOwn(record(root[1]), key)) continue;
+    const keyAtRoot = Array.isArray(root) && isOn(root) && Object.hasOwn(record(root[1]), key);
+    if (!keyAtRoot && !dependent) continue;
     const remaining = new Set(launcherPaths);
     for (const { files, rules } of view.overrides.toReversed()) {
       if (!Object.hasOwn(rules, rule)) continue;
@@ -229,12 +244,20 @@ export function checkLauncherOptions(cwd: string): string[] {
       const setting = rules[rule];
       if (!active.length || !Array.isArray(setting) || !isOn(setting)) continue;
       const options = record(setting[1]);
-      if (options[flag] === true && !Object.hasOwn(options, key)) {
-        errors.push(
-          `.oxlintrc.json: ${rule} replaces root ${key} for ${active.join(", ")}. Include ${key} alongside ${flag} in a later override. See docs/rules/no-swallowed-catch.md#combining-launcher-options.`,
+      const where = `.oxlintrc.json: ${rule} for ${active.join(", ")}`;
+      if (options[flag] === true) {
+        if (keyAtRoot && !Object.hasOwn(options, key)) {
+          errors.push(
+            `.oxlintrc.json: ${rule} replaces root ${key} for ${active.join(", ")}. Include ${key} alongside ${flag} in a later override. See ${combiningDocs}.`,
+          );
+        }
+      } else if (dependent && options[dependent] === true) {
+        const lost = keyAtRoot && !Object.hasOwn(options, key) ? ` and the root ${key}` : "";
+        notes.push(
+          `note: ${where} sets ${dependent} without ${flag}, so it has no effect and the override drops ${flag}${lost}. Include ${flag}: true${lost ? ` and ${key}` : ""} in the same tuple. See ${parameterDocs}.`,
         );
       }
     }
   }
-  return errors;
+  return { errors, notes };
 }

@@ -161,9 +161,9 @@ it("can scope copy checks by path and field without losing UI labels", () => {
   ).toEqual({ status: 1, hits: copyHits(file + ":2") });
 });
 
-function check() {
+function check(cwd = dir) {
   return spawnSync(process.execPath, [path.join(root, "src/cli/index.ts"), "config-check"], {
-    cwd: dir,
+    cwd,
     encoding: "utf8",
   });
 }
@@ -197,6 +197,9 @@ it.each([false, true])(
     const conflict = check();
     expect(conflict.status, conflict.stderr).toBe(1);
     expect(conflict.stderr).toContain("od/no-process-env replaces root registry");
+    expect(conflict.stderr).toContain(
+      " See https://github.com/nexu-io/od-harness/blob/main/docs/rules/no-swallowed-catch.md#combining-launcher-options.",
+    );
     expect(conflict.stderr.includes("od/no-swallowed-catch replaces root cleanupCallees")).toBe(
       strict,
     );
@@ -298,4 +301,49 @@ it("restricts launcher fallback receivers by default and permits a later opt-out
     ],
   );
   expect(legacy.hits).toEqual([]);
+});
+
+it("reads the root configuration when run from a subdirectory", () => {
+  lint({ "electron/main.ts": "export const p = process.env.PORT;" }, ["node-runtime"], [], {
+    "od/no-process-env": ["error", { registry: "shared/env.ts" }],
+  });
+  const nested = check(path.join(dir, "electron"));
+  expect(nested.status, nested.stderr).toBe(1);
+  expect(nested.stderr).toContain("od/no-process-env replaces root registry");
+});
+
+it("notes a launcher override that sets requireLauncherEnvParameter without allowLauncherEnv", () => {
+  const files = { "electron/main.ts": "export const p = process.env.PORT;" };
+  const strictOnly = {
+    files: ["**/desktop/src/**", "**/electron/**", "**/launchers/**"],
+    rules: { "od/no-process-env": ["error", { requireLauncherEnvParameter: true }] },
+  } satisfies NonNullable<OxlintConfig["overrides"]>[number];
+  const registry: OxlintConfig["rules"] = {
+    "od/no-process-env": ["error", { registry: "shared/env.ts" }],
+  };
+  const notice =
+    "od-harness config-check: note: .oxlintrc.json: od/no-process-env for **/desktop/src/**, **/electron/**, **/launchers/** sets requireLauncherEnvParameter without allowLauncherEnv, so it has no effect and the override drops allowLauncherEnv";
+  lint(files, ["node-runtime"], [strictOnly], registry);
+  const withRegistry = check();
+  expect(withRegistry.status, withRegistry.stderr).toBe(0);
+  expect(withRegistry.stdout).toContain(notice + " and the root registry.");
+  expect(withRegistry.stdout).toContain("Include allowLauncherEnv: true and registry");
+  expect(withRegistry.stdout).toContain(
+    "https://github.com/nexu-io/od-harness/blob/main/docs/rules/no-process-env.md#require-a-launcher-parameter",
+  );
+  lint(files, ["node-runtime"], [strictOnly]);
+  const withoutRegistry = check();
+  expect(withoutRegistry.status, withoutRegistry.stderr).toBe(0);
+  expect(withoutRegistry.stdout).toContain(notice + ". Include allowLauncherEnv: true in");
+  const both = {
+    ...strictOnly,
+    rules: {
+      "od/no-process-env": [
+        "error",
+        { allowLauncherEnv: true, requireLauncherEnvParameter: true, registry: "shared/env.ts" },
+      ],
+    },
+  } satisfies NonNullable<OxlintConfig["overrides"]>[number];
+  lint(files, ["node-runtime"], [both], registry);
+  expect(check().stdout).not.toContain("note:");
 });
