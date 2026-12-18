@@ -82,7 +82,8 @@ export function finishVerify(
       diagnostics,
     };
   }
-  const summaryPath = advisory ? childEnv({}).GITHUB_STEP_SUMMARY?.trim() || undefined : undefined;
+  const summaryFile = advisory ? childEnv({}).GITHUB_STEP_SUMMARY : undefined;
+  const summaryPath = summaryFile?.trim() ? summaryFile : undefined;
   let fd: number | undefined;
   try {
     if (file) {

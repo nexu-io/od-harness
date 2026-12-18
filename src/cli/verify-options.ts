@@ -61,7 +61,14 @@ export function parseVerifyArgs(args: string[]): VerifyArgs {
 export function recoverVerifyOutput(
   args: string[],
 ): { advisory: boolean; file: string | undefined } | undefined {
-  const { tokens } = parseArgs({ args, options: verifyArgOptions, strict: false, tokens: true });
+  // Loose parsing can consume the terminator as a missing string option's value.
+  const separator = args.indexOf("--");
+  const { tokens } = parseArgs({
+    args: separator === -1 ? args : args.slice(0, separator),
+    options: verifyArgOptions,
+    strict: false,
+    tokens: true,
+  });
   const advisory = tokens.some((t) => t.kind === "option" && t.name === "advisory");
   const token = tokens.findLast((t) => t.kind === "option" && t.name === "result-file");
   if (!advisory && !token) return undefined;

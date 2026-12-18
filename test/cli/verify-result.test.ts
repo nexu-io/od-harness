@@ -165,6 +165,9 @@ it.each([
   { args: [...ci, "--", file] },
   { args: ["--ci", "--base", "--advisory"] },
   { args: ["--ci", "--base", file] },
+  { args: ["--ci", "--base", "--", file] },
+  { args: ["--ci", "--base", "--", "--advisory"] },
+  { args: ["--ci", "--require-checks", "--", "--result-file", "verify.json"] },
 ])("ignores output flags used as positionals or values in $args", ({ args }) => {
   const summary = path.join(repo.dir, "summary.md");
   vi.stubEnv("GITHUB_STEP_SUMMARY", summary);
@@ -173,6 +176,27 @@ it.each([
   expect(output.stdout).toBe("");
   expect(existsSync(summary)).toBe(false);
   expect(existsSync(path.join(repo.dir, "verify.json"))).toBe(false);
+});
+
+it("keeps the result path before a missing value and the option terminator", () => {
+  const { report, summaryText } = result(
+    ["--ci", file, "--base", "--", "--result-file=other.json", "--advisory"],
+    2,
+  );
+  expect(report.phase).toBe("arguments");
+  expect(summaryText).toBe("");
+  expect(existsSync(path.join(repo.dir, "other.json"))).toBe(false);
+});
+
+it("does not recover a missing result path from positionals", () => {
+  const { report } = result(["--ci", "--result-file", "--", "--result-file=other.json"], 2);
+  expect(report.phase).toBe("arguments");
+  expect(existsSync(path.join(repo.dir, "other.json"))).toBe(false);
+});
+
+it("keeps options after an inline double dash value", () => {
+  const { summaryText } = result(["--ci", "--base=--", "--advisory", "--", "extra"], 2);
+  expect(summaryText).toContain("unverified");
 });
 
 it("reports a malformed advisory option as an unverified argument error", () => {
@@ -189,6 +213,27 @@ it("ignores a whitespace-only step summary path", () => {
   expect(output.status, output.stderr).toBe(0);
   expect(existsSync(path.join(repo.dir, "   "))).toBe(false);
 });
+
+it("preserves leading whitespace in a nonblank summary path", () => {
+  vi.stubEnv("GITHUB_STEP_SUMMARY", " summary.md");
+  const output = run(["verify", "--ci", "--advisory"], true);
+  expect(output.status).toBe(2);
+  expect(readFileSync(path.join(repo.dir, " summary.md"), "utf8")).toContain("unverified");
+  expect(existsSync(path.join(repo.dir, "summary.md"))).toBe(false);
+});
+
+it.skipIf(process.platform === "win32")(
+  "keeps a trailing space distinct from the result path",
+  () => {
+    config(off);
+    repo.commit();
+    vi.stubEnv("GITHUB_STEP_SUMMARY", "verify.json ");
+    const output = run(["verify", ...advisory, file], true);
+    expect(output.status, output.stderr).toBe(0);
+    expect(readFileSync(path.join(repo.dir, "verify.json "), "utf8")).toContain("clean");
+    expect(readFileSync(path.join(repo.dir, "verify.json"), "utf8")).toBe(output.stdout);
+  },
+);
 
 it("never writes to a following flag when the result path is missing", () => {
   repo.commit();
