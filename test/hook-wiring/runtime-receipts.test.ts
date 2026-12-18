@@ -181,11 +181,11 @@ describe("post-tool feedback and Stop gate", () => {
     },
   );
 
-  it("reuses a receipt written by the pnpm verify package script", () => {
+  it.each(["", "\uFEFF"])("reuses a pnpm verify receipt with manifest prefix %j", (prefix) => {
     const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
     write(
       "package.json",
-      JSON.stringify({ ...manifest, scripts: { verify: "od-harness verify --quick" } }),
+      prefix + JSON.stringify({ ...manifest, scripts: { verify: "od-harness verify --quick" } }),
     );
     verifyForStop([], undefined, ["pnpm"]);
     const verify = spawnSync("pnpm", ["run", "verify"], {

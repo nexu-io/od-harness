@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, rmSync } from "node:fs";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, expectTypeOf, it } from "vitest";
+import type { SessionState } from "../../src/hook/runtime/state.ts";
 import {
   bash,
   dirtyForStop,
@@ -110,6 +111,7 @@ it.each([
   { terminationReason: undefined },
   { terminationReason: 42 },
 ])("H17 warns once for malformed agy Stop %o", (fields) => {
+  expectTypeOf<SessionState["warnedAgyStop"]>().toEqualTypeOf<boolean | undefined>();
   const payload = { ...stop("agy"), ...fields };
   expect(invoke("agy", "stop", payload)).toEqual({
     status: 0,

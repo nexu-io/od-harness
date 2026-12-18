@@ -4,6 +4,8 @@ import path from "node:path";
 import { verifyBase } from "../../cli/verify-config.ts";
 import { parseVerifyArgs, verifyOptions, type LocalVerifyMode } from "../../cli/verify-options.ts";
 import { VERSION } from "../../plugin/version.ts";
+import { record } from "../../cli/agent-project.ts";
+import { parseJsonManifest } from "./installed.ts";
 import { changesFingerprint } from "./fingerprints.ts";
 import { HookIO, readOptional } from "./io.ts";
 import { sandboxTempDirectories, stateDirectory } from "./state.ts";
@@ -111,9 +113,7 @@ export function writeVerifyReceipt(snapshot: VerifySnapshot, exitCode: number): 
 function packageVerifyCommand(root: string): string[] {
   const contents = readOptional(path.join(root, "package.json"));
   if (contents === undefined) return [];
-  const { scripts } = JSON.parse(contents) as {
-    scripts?: { verify?: unknown; preverify?: unknown; postverify?: unknown };
-  };
+  const scripts = record(parseJsonManifest(contents)["scripts"]);
   const script = scripts?.verify;
   if (
     typeof script !== "string" ||

@@ -57,9 +57,10 @@ The runtime reads `.harness/config.json` at the resolved repository root.
 }
 ```
 
-At SessionStart, a pnpm catalog declaration triggers a version check. An unreadable
-workspace file, invalid YAML or a non-string version produces a warning. Missing
-workspace files and absent catalog entries still skip the comparison quietly.
+At SessionStart, a pnpm catalog declaration triggers a version check. The hook
+warns without blocking if it cannot read the workspace file, the YAML or catalog
+structure is invalid, or the version is blank or not a string. Missing workspace
+files and absent catalog entries still skip the comparison quietly.
 
 ### Advisory mode
 

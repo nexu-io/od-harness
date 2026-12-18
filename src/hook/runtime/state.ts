@@ -79,6 +79,7 @@ export interface SessionState {
   sequence?: number;
   pendingNotice?: string;
   injectedNotice?: string;
+  warnedAgyStop?: boolean;
 }
 
 export function repoState(state: SessionState, root: string, projectRoot: string): RepositoryState {

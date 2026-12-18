@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parse } from "yaml";
 import { parseSuppressions, SUPPRESSIONS } from "../../cli/suppressions.ts";
 import { childEnv } from "../../cli/child-env.ts";
 import { hintsFor } from "../../history/known.ts";
@@ -409,7 +407,7 @@ const AGY_OTHER_ENDINGS = new Set([
   "HALTED_STEP",
 ]);
 
-function firstStopWarning(state: SessionState & { warnedAgyStop?: boolean }): boolean {
+function firstStopWarning(state: SessionState): boolean {
   if (state.warnedAgyStop) return false;
   state.warnedAgyStop = true;
   return true;
@@ -730,59 +728,4 @@ export async function preInvocation(io: HookIO, input: NormalizedHookInput): Pro
     true,
   );
   return feedback ? advisory(feedback) : ALLOW;
-}
-
-function catalogVersion(root: string, pkg: string, name: string): string | null | undefined {
-  try {
-    const text = readOptional(path.join(root, "pnpm-workspace.yaml"));
-    if (text === undefined) return undefined;
-    const workspace = parse(text, { logLevel: "error" }) as {
-      catalog?: Record<string, unknown>;
-      catalogs?: Record<string, Record<string, unknown>>;
-    } | null;
-    const catalog =
-      !name || name === "default"
-        ? (workspace?.catalog ?? workspace?.catalogs?.["default"])
-        : workspace?.catalogs?.[name];
-    const version = catalog?.[pkg];
-    if (version === undefined) return undefined;
-    return typeof version === "string" ? version : null;
-  } catch {
-    // fail-open: Report unreadable or invalid YAML without echoing file contents.
-    return null;
-  }
-}
-
-export function checkInstalled(repo: Repository): HookOutcome {
-  const pkg = "@opendesignai/harness";
-  const manifest = readOptional(path.join(repo.root, "package.json"));
-  if (!manifest) return ALLOW;
-  const declaration = JSON.parse(manifest) as {
-    devDependencies?: Record<string, string>;
-    dependencies?: Record<string, string>;
-  };
-  const specifier = declaration.devDependencies?.[pkg] ?? declaration.dependencies?.[pkg];
-  const expected = specifier?.startsWith("catalog:")
-    ? catalogVersion(repo.root, pkg, specifier.slice("catalog:".length))
-    : specifier;
-  if (expected === null)
-    return advisory(
-      "od-harness could not verify its installed version. Check the catalog in pnpm-workspace.yaml.",
-    );
-  if (!expected && specifier?.startsWith("catalog:")) return ALLOW;
-  const requireFromRepo = createRequire(path.join(repo.root, "package.json"));
-  let installed: { version?: string };
-  try {
-    installed = requireFromRepo(`${pkg}/package.json`) as { version?: string };
-  } catch {
-    return advisory(
-      "od-harness could not verify its installed version. Run npm ci or pnpm install --frozen-lockfile.",
-    );
-  }
-  if (expected && expected !== installed.version) {
-    return advisory(
-      "The installed od-harness version differs from the repository declaration. Run npm ci or pnpm install --frozen-lockfile.",
-    );
-  }
-  return ALLOW;
 }
