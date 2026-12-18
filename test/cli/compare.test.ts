@@ -1,6 +1,12 @@
+import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { main } from "../../src/cli/main.ts";
 import { createRepo, lines, type TempRepo } from "./repo.ts";
+
+const require = createRequire(import.meta.url);
+const OXLINT = path.join(path.dirname(require.resolve("oxlint/package.json")), "bin/oxlint");
 
 let repo: TempRepo;
 let base: string;
@@ -280,4 +286,61 @@ it("accepts Oxlint's own report metadata", () => {
       repo.dir,
     ),
   ).toBe(0);
+});
+
+it("compares real Oxlint reports from a scan with nested configurations", () => {
+  repo.write(".oxlintrc.json", "{}");
+  repo.write("sub/.oxlintrc.json", "{}");
+  repo.write("sub/c.ts", "export const c = 1;");
+  const commit = repo.commit();
+  // Oxlint exits 1 with findings under --deny-warnings; keep its stdout either way.
+  const scan = (file: string) => {
+    let out: string;
+    try {
+      out = execFileSync(OXLINT, ["--deny-warnings", "--format", "json"], {
+        cwd: repo.dir,
+        encoding: "utf8",
+      });
+    } catch (error) {
+      out = (error as { stdout: string }).stdout;
+    }
+    expect(JSON.parse(out)).toMatchObject({ number_of_rules: null });
+    repo.write(file, out);
+  };
+  scan("base.json");
+  repo.git("checkout", "-qb", "topic");
+  repo.write("b.ts", "export const b = 2;");
+  repo.commit();
+  scan("head.json");
+  const run = (...args: string[]) =>
+    main(
+      [
+        "compare",
+        "--base",
+        "main",
+        "--base-report",
+        "base.json",
+        "--head-report",
+        "head.json",
+      ].concat(args),
+      repo.dir,
+    );
+  expect(run()).toBe(0);
+  repo.write("b.ts", "debugger;");
+  repo.commit();
+  scan("head.json");
+  expect(run()).toBe(1);
+  expect(report().incremental.growth).toEqual([
+    { file: "b.ts", rule: "eslint/no-debugger", before: 0, after: 1, added: 1 },
+  ]);
+  repo.write(
+    "verify.json",
+    JSON.stringify({
+      base: commit,
+      checks: [{ id: "lint", status: "passed", diagnostics: [] }],
+      exitCode: 0,
+    }),
+  );
+  expect(run("--side-by-side", "verify.json")).toBe(0);
+  expect(report().incremental.blocked).toBe(true);
 });

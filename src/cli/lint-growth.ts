@@ -17,8 +17,9 @@ interface Growth {
   added: number;
 }
 
+// Oxlint leaves `number_of_rules` null when nested configurations take part in the scan.
 const isCount = (value: unknown) =>
-  value === undefined || (Number.isSafeInteger(value) && (value as number) >= 0);
+  value === undefined || value === null || (Number.isSafeInteger(value) && (value as number) >= 0);
 
 function counts(report: unknown, side: string): Map<string, Count> {
   const input = report as {

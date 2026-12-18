@@ -47,7 +47,9 @@ for usage errors, unreadable or invalid reports, file-less diagnostics, a
 mismatched verify base or an unavailable Git comparison. A report with
 `checks` or `ok` (the JSON of `verify` or another `od-harness` gate) is not an
 Oxlint report, and neither is one whose `number_of_files` or `number_of_rules`
-is not a non-negative integer.
+is set to something other than a non-negative integer or `null` (Oxlint
+reports `"number_of_rules": null` when nested configurations take part in the
+scan).
 
 A file going from two hits to three for one rule adds one, even if all
 three locations changed. Equal-count replacements pass. Fixes in another
