@@ -233,3 +233,74 @@ describe.each(ALL_AGENTS)("%s npm exec and npx prefix", (agent) => {
     expect(evaluate(command).ruleId).toBe("harness-regen");
   });
 });
+
+describe.each(ALL_AGENTS)("%s adoption the parser cannot place", (agent) => {
+  const evaluate = (command: string) =>
+    evaluateShellCommand(command, { agent, repoRoot: root, cwd: root }).verdict;
+
+  it.each([
+    "od-harness $(echo adopt)",
+    'od-harness "$SUB"',
+    "od-harness `echo adopt`",
+    "pnpm exec od-harness $SUB --preset base",
+    'npx @opendesignai/harness "$SUB"',
+    'bash -c "od-harness $SUB"',
+    'cmd /c "od-harness %SUB%"',
+  ])("denies a dynamic subcommand in %s", (command) => {
+    expect(evaluate(command)).toMatchObject({ ruleId: "opaque-deny", decision: "deny" });
+    write(baseline, "{}");
+    expect(evaluate(command).decision).toBe("deny");
+  });
+
+  it.each([
+    "node ./node_modules/@opendesignai/harness/dist/cli.mjs adopt",
+    "node node_modules/.bin/od-harness adopt",
+    "node --enable-source-maps ./node_modules/.bin/od-harness adopt",
+    "node -r ./setup.cjs node_modules/@opendesignai/harness/dist/cli.mjs adopt",
+    'node.exe ".\\node_modules\\.bin\\od-harness" adopt',
+    "./node_modules/@opendesignai/harness/dist/cli.mjs adopt",
+  ])("unwraps the installed CLI in %s", (command) => {
+    expect(evaluate(command)).toMatchObject({ ruleId: "write-baseline", decision: "deny" });
+    write(baseline, "{}");
+    expect(evaluate(command).ruleId).toBe("harness-regen");
+  });
+
+  it("unwraps the installed Oxlint binary", () => {
+    expect(evaluate("node ./node_modules/.bin/oxlint --suppress-all")).toMatchObject({
+      ruleId: "write-baseline",
+      decision: "deny",
+    });
+    expect(evaluate("node ./node_modules/.bin/oxlint --prune-suppressions").decision).toBe("allow");
+  });
+
+  it.each([
+    "GIT_WORK_TREE=subrepo GIT_DIR=subrepo/.git od-harness adopt",
+    "GIT_DIR=subrepo/.git od-harness adopt",
+    "env GIT_WORK_TREE=subrepo od-harness adopt",
+    "export GIT_DIR=subrepo/.git; od-harness adopt",
+  ])("does not use the current checkout's baseline for %s", (command) => {
+    write(baseline, "{}");
+    write("subrepo/package.json", "{}");
+    git("init", "-q", "subrepo");
+    const result = evaluateShellCommand(command, { agent, repoRoot: root, cwd: root });
+    expect(result.verdict.decision).toBe("deny");
+    const rules = result.allVerdicts.map((v) => v.ruleId);
+    expect(rules).toContain("write-baseline");
+    expect(rules).not.toContain("harness-regen");
+  });
+
+  it("keeps the configuration-only exception for unrelated commands", () => {
+    write(baseline, "{}");
+    expect(evaluate("od-harness adopt 2>&1").ruleId).toBe("harness-regen");
+    expect(evaluate("GIT_TRACE=1 od-harness adopt").ruleId).toBe("harness-regen");
+    for (const command of [
+      'od-harness verify --base "$BASE"',
+      "od-harness check $(git diff --name-only)",
+      "node scripts/build.ts",
+      "node node_modules/.bin/vitest run",
+      "node -e 'console.log(1)'",
+    ]) {
+      expect(evaluate(command).decision).toBe("allow");
+    }
+  });
+});

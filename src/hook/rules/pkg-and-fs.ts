@@ -20,6 +20,7 @@ import type {
   ShellAnalysis,
 } from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
+import { GIT_REDIRECT_ENV_VARS } from "./data.ts";
 import { makeVerdict } from "./verdict.ts";
 
 // Adopt runs from the Git root even when a wrapper selects a subdirectory.
@@ -29,7 +30,9 @@ function hasAdoptBaseline(cmd: AnalyzedCommand, analysis: ShellAnalysis): boolea
   if (
     analysis.commands[0] !== cmd ||
     analysis.writeTargets.length ||
-    analysis.opaqueSegments.length
+    analysis.opaqueSegments.length ||
+    // Git redirection selects a checkout this walk does not see.
+    analysis.envAssignments.some((a) => GIT_REDIRECT_ENV_VARS.has(a.name.toUpperCase()))
   )
     return false;
   if (cmd.cwdUnknown || !isAbsolute(cmd.cwd)) return false;
