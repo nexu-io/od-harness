@@ -240,6 +240,12 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
     category: "Bypass repository merge or branch protection rules",
     decisions: DENY_ALL,
   },
+  "gh-ambiguous-option": {
+    id: "gh-ambiguous-option",
+    row: "11b",
+    category: "Gated gh command with an option value that may expand to nothing",
+    decisions: DENY_ALL,
+  },
   "gh-api-sensitive": {
     id: "gh-api-sensitive",
     row: "12",

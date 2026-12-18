@@ -31,7 +31,6 @@ describe("gh option values", () => {
     'repos/o/r/git/refs/heads/main --method="$METHOD"',
     'repos/o/r/git/refs/heads/main --method "$METHOD"',
     '"--method=$METHOD" repos/o/r/git/refs',
-    '-X"$METHOD" repos/o/r/git/refs',
     '-X "$METHOD" repos/o/r/git/refs',
     '--header="Accept: $TYPE" repos/o/r/git/refs -XDELETE',
     'repos/o/r/git/refs --field="sha=$SHA"',
@@ -51,7 +50,7 @@ describe("gh option values", () => {
     'gh api repos/o/r/issues -f"bypass=$BOOL"',
   ])("denies %s", (command) => expectPolicy(command, DENY_ALL, "gh-bypass-rules"));
 
-  it.each(['gh release create --title="$TITLE" v1', 'gh release -R"$REPO" create v1'])(
+  it.each(['gh release create --title="$TITLE" v1', 'gh release -R="$REPO" create v1'])(
     "keeps the protected tag visible in %s",
     (command) => expectPolicy(command, DENY_ALL, "publish-or-tag"),
   );

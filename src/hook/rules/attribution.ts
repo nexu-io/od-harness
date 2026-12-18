@@ -120,9 +120,10 @@ function singleValue(arg: ResolvedArg | undefined): boolean {
   return /^"[^"\\`]*"$/.test(arg.raw) && !/\$(?:@|\{[^}]*@)/.test(arg.raw);
 }
 
+// --repo="$R" or -R="$R". Without "=", -R"$R" may take the next word when $R is empty.
 function quotedOption(raw: string): string | undefined {
   if (/\$(?:@|\{[^}]*@)/.test(raw)) return undefined;
-  return /^(--[\w-]+)="[^"\\`]*"$/.exec(raw)?.[1];
+  return /^(--[\w-]+|-[A-Za-z])="[^"\\`]*"$/.exec(raw)?.[1];
 }
 
 function readOnlyNotes(args: readonly ResolvedArg[]): boolean {
