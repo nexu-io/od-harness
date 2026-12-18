@@ -23,7 +23,8 @@ import { canonicalAlias, HookIO } from "./io.ts";
 import { followedTags, pushReads, pushTargets } from "./push.ts";
 import { readMessage } from "./message.ts";
 import { repositories, worktreePolicy } from "./repository.ts";
-import { advisory, afterTool, beforeTool, checkInstalled, preInvocation, stop } from "./session.ts";
+import { checkInstalled } from "./installed.ts";
+import { advisory, afterTool, beforeTool, preInvocation, stop } from "./session.ts";
 
 export { hookCommand } from "./launcher.ts";
 
@@ -65,11 +66,8 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
               }));
         const normalized = { ...input, cwd };
         if (event === "session-start") {
-          const check = checkInstalled(active);
-          if (!notice) return check;
-          return advisory(
-            check.decision === "allow-with-notice" ? `${notice}\n${check.notice}` : notice,
-          );
+          const message = [notice, checkInstalled(active.root)].filter(Boolean).join("\n");
+          return message ? advisory(message) : ALLOW;
         }
         if (event === "stop") return stop(io, normalized, project, repos, platform);
         if (event === "post-tool" && input.toolTargetIsRemote) {

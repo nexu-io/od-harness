@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { parseJsonManifest } from "../../src/hook/runtime/installed.ts";
 import {
   sandbox,
   root,
@@ -252,6 +253,44 @@ describe("wiring review regressions", () => {
     mkdirSync(deleted);
     rmSync(deleted, { recursive: true });
     expect(invoke("cc", "pre-bash", bash("cc", "cd .. && ls", deleted)).output).toEqual({});
+  });
+
+  it.each([
+    ["catalog:", "catalog: { '@opendesignai/harness': '' }"],
+    ["catalog:", "catalog: broken"],
+    ["catalog:", "catalogs: [preview]"],
+    ["catalog:", "just a string"],
+    ["catalog:preview", "catalogs: { preview: [] }"],
+    ["catalog:default", "catalogs: { default: { '@opendesignai/harness': '  ' } }"],
+  ])("warns without blocking on malformed %s data in %s", (specifier, yaml) => {
+    write(
+      "package.json",
+      JSON.stringify({ devDependencies: { "@opendesignai/harness": specifier } }),
+    );
+    write("pnpm-workspace.yaml", yaml);
+    const session = { cwd: root, session_id: "fixture-session", source: "startup" };
+    expect(invoke("cc", "session-start", session)).toMatchObject({
+      status: 0,
+      stderr: "",
+      output: {
+        systemMessage:
+          "od-harness could not verify its installed version. Check the catalog in pnpm-workspace.yaml.",
+      },
+    });
+  });
+
+  it("compares the installed version with a BOM-prefixed package.json", () => {
+    const session = { cwd: root, session_id: "fixture-session", source: "startup" };
+    write("package.json", '\uFEFF{"dependencies":{"@opendesignai/harness":"2.0.0"}}');
+    expect(invoke("cc", "session-start", session).output["systemMessage"]).toContain(
+      "version differs",
+    );
+    write("package.json", '\uFEFF{"dependencies":{"@opendesignai/harness":"1.0.0"}}');
+    expect(invoke("cc", "session-start", session)).toEqual({ status: 0, stderr: "", output: {} });
+  });
+
+  it.each(["[]", "42", "null"])("rejects a non-object package.json root (%s)", (manifest) => {
+    expect(() => parseJsonManifest(manifest)).toThrow("package.json must contain a JSON object");
   });
 
   it("E19 checks default and named catalog versions and skips unresolved entries", () => {
