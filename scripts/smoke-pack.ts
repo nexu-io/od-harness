@@ -577,7 +577,7 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
   ] as const) {
     const spec = `${tool}@${manifest.devDependencies[tool]}`;
     tools.push(spec);
-    const missing = run(cli, [gate, "--base", "HEAD"], app);
+    const missing = run(cli, [gate, "--base", "HEAD^"], app);
     check(
       `${gate} exits 2 with installation instructions when ${tool} is missing`,
       missing.status === 2 &&
@@ -654,7 +654,7 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
 
   // od-harness clones: a copied function fails; od-harness unused: a new unused export fails.
   writeFileSync(path.join(app, "studio/src/motion/copy.ts"), mathSource("scoreAgain"));
-  const clones = run(cli, ["clones", "--base", "HEAD"], app);
+  const clones = run(cli, ["clones", "--base", "HEAD^"], app);
   check(
     "od-harness clones fails on a new duplicated fragment",
     clones.status === 1 && clones.stderr.includes("A new duplicated fragment"),
@@ -665,7 +665,7 @@ report.reportDiagnostic({ file: "src/smoke.ts", kind: "smoke", message: "Packed 
     path.join(app, "studio/src/motion/math.ts"),
     `${mathSource("score")}export const unusedHelper = 1;\n`,
   );
-  const unused = run(cli, ["unused", "--base", "HEAD"], app);
+  const unused = run(cli, ["unused", "--base", "HEAD^"], app);
   check(
     "od-harness unused fails on a new unused export",
     unused.status === 1 && /studio\/src\/motion\/math\.ts:\d+ unusedHelper/.test(unused.stderr),

@@ -62,7 +62,7 @@ od-harness verify --ci --base-sha "$sha"
 
 These options are alternatives to `--base`. A branch push still requires the event’s previous tip. For a first push with no previous tip, start a manual run with a chosen commit.
 
-CI rejects a missing or empty base and expressions that point back to the checkout, including `HEAD`, `@`, `HEAD~0` and `HEAD^0`. These exit 2 even when `HARNESS_BASE_REF` is unset or size is disabled. This also applies to `verify --ci` run locally. Without `--ci`, local checks can still compare uncommitted edits with `HEAD`.
+CI rejects a missing or empty base and expressions that point back to the checkout, including `HEAD` (regardless of case), `@`, `HEAD~0`, `HEAD^0` and reflog expressions such as `HEAD@{0 seconds ago}`. These exit 2 even when `HARNESS_BASE_REF` is unset or size is disabled. This also applies to `verify --ci` run locally. A reflog expression that selects an earlier commit remains valid. Without `--ci`, local checks can still compare uncommitted edits with `HEAD`.
 
 For a custom `pull_request` job using the default Actions checkout, compare the synthetic merge with its first parent, the target actually used for that merge. After installing dependencies, run the verification step shown here.
 

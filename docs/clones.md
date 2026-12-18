@@ -12,6 +12,8 @@ od-harness clones --base <ref>
 
 Exit codes: 0 no new clone, 1 a new clone (or code hidden from jscpd, below), 2 usage or environment error (an unknown ref, jscpd failed, nothing was scanned).
 
+In CI, a self-reference such as `--base HEAD` exits 2. Pass the [event base](verify.md#choosing-a-base-in-ci) or an explicit integration ref. The check compares the supplied commit directly. Local runs can use `--base HEAD` to check uncommitted edits.
+
 ## What counts
 
 jscpd 5.4.3 runs with these settings, the ones of the maintainability report openmotion and opengame ran before:

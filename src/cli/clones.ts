@@ -15,8 +15,8 @@ import {
   UsageError,
   changedFiles,
   changedLines,
+  directGateBase,
   ignoredTrackedFiles,
-  resolveRef,
 } from "./git.ts";
 import {
   JSCPD_EXTENSIONS,
@@ -104,7 +104,7 @@ const MARKER = new RegExp(`${START_MARKER}|${END_MARKER}`);
 export function runClones(options: ClonesOptions): ClonesResult {
   const { cwd } = options;
   if (!options.base) throw new UsageError("missing --base <ref>");
-  const commit = resolveRef(cwd, options.base);
+  const commit = directGateBase(cwd, options.base);
   const at = `${options.base} (${commit.slice(0, 10)})`;
   const ignore = readHarnessConfig(cwd).clonesIgnore;
   const { runJscpd } = loadJscpd();

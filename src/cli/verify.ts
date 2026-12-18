@@ -190,9 +190,7 @@ async function harnessGate(
   const output = await runProcess(
     process.execPath,
     [cli, gate, flag, ref, "--format", "json"],
-    !ci && (incremental || gate === "openapi-compat")
-      ? { GITHUB_ACTIONS: "false", CI: "false" }
-      : undefined,
+    !ci ? { GITHUB_ACTIONS: "false", CI: "false" } : undefined,
   );
   try {
     const report = JSON.parse(output.stdout) as DiagnosticReport;
@@ -506,7 +504,7 @@ export async function runVerify(options: Options): Promise<number> {
     options.mode === "ci"
       ? comparisonBase(cwd, options.base, { exact: options.exact, ci: true })
       : verifyBase(cwd, options.base, config.base);
-  const atHead = options.mode === "ci" && base === resolveRef(cwd, "HEAD");
+  const atHead = base === resolveRef(cwd, "HEAD");
   if (options.result) {
     options.result.base = base;
     options.result.phase = "checks";

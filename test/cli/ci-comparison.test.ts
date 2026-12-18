@@ -1,10 +1,10 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { showFile } from "../../src/cli/git.ts";
+import { EnvironmentError, showFile } from "../../src/cli/git.ts";
 import { repo } from "./repo-fixture.ts";
 import { lines } from "./repo.ts";
-import { cli, config, run } from "./verify-fixture.ts";
+import { cli, config, run, verify } from "./verify-fixture.ts";
 
 beforeEach(() => {
   vi.stubEnv("GITHUB_EVENT_NAME", "workflow_dispatch");
@@ -195,6 +195,59 @@ it.each(["size", "ratchet", "openapi-compat"])(
   },
 );
 
+it.each(["clones", "unused"])("rejects a standalone %s self-comparison only in CI", (gate) => {
+  repo.write("package.json", '{"name":"app","private":true,"main":"index.ts"}');
+  repo.write("index.ts", lines(20));
+  repo.commit();
+  const args = [gate, "--base", "HEAD"];
+  expect(run(args).status).toBe(0);
+  vi.stubEnv("CI", "true");
+  const result = run(args);
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain("The comparison base is HEAD");
+  expect(run([gate, "--base", "main"]).status).toBe(0);
+
+  // An exact SHA forwarded by verify must survive a rewind without taking the merge base.
+  const newer = repo.commit("new tip");
+  repo.git("switch", "-q", "--detach", "HEAD^");
+  expect(report([gate, "--base", newer], 0).summary).toContain(`(${newer.slice(0, 10)})`);
+});
+
+it.each(["head", "HEAD@{0 seconds ago}", "@{0 minutes ago}"])(
+  "rejects size --base %s when Git resolves it to HEAD in CI",
+  (ref) => {
+    repo.commit();
+    repo.commit();
+    // Make lowercase head resolve on case-sensitive filesystems too.
+    repo.git("tag", "head");
+    vi.stubEnv("CI", "true");
+    const result = run(["size", "--base", ref]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("The comparison base is HEAD");
+  },
+);
+
+it("accepts the upstream integration ref at HEAD in CI", () => {
+  const head = repo.commit();
+  repo.git("branch", "target");
+  repo.git("branch", "--set-upstream-to=target");
+  expect(report(["size", "--base", "@{upstream}"], 0).base).toBe(head);
+});
+
+it("keeps a historical HEAD reflog entry as a CI comparison base", () => {
+  const base = repo.commit();
+  repo.commit();
+  expect(report(["size", "--base", "HEAD@{yesterday}"], 0).base).toBe(base);
+});
+
+it("passes the local HEAD comparison to a project command running size without flags", () => {
+  config({ lint: false, extra: [{ id: "budget", run: `node "${cli}" size` }] });
+  repo.commit();
+  expect(verify(["--base", "HEAD", "--json"], 0).checks).toContainEqual(
+    expect.objectContaining({ id: "extra/budget", status: "passed" }),
+  );
+});
+
 it("passes the verified main tip to a project command running size without flags", () => {
   config({ lint: false, extra: [{ id: "budget", run: `node "${cli}" size` }] });
   const head = repo.commit();
@@ -276,6 +329,12 @@ it.each([
   expect(broken.status).toBe(2);
   expect(broken.stderr).toContain(file);
   expect(run(["verify", "--ci", "--base", base], true).status).toBe(2);
+});
+
+it("rejects a directory with a trailing slash even when its only entry is a blob", () => {
+  repo.write("dir/file.txt", "contents");
+  const head = repo.commit();
+  expect(() => showFile(repo.dir, head, "dir/")).toThrow(EnvironmentError);
 });
 
 it("distinguishes absent literal paths from missing trees, including parent paths", () => {
