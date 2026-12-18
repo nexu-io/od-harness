@@ -4,7 +4,7 @@ Use a clean branch. Save the pre-upgrade commit (`base=$(git rev-parse HEAD)`) a
 
 ## Install the tools you use
 
-Pin the reviewed harness release and its matching Oxlint peer following [installation](adopting.md#1-install). For 0.8.0-alpha.2, use Oxlint 1.96.0 and, for the type-aware preset, oxlint-tsgolint 7.0.2009. The preflight below requires 0.8.0-alpha.2 or later. Review the [consumer impact](../README.md#consumer-impact) before upgrading CI or installed hooks.
+Pin the reviewed harness release and its matching Oxlint peer following [installation](adopting.md#1-install). For 0.8.0-alpha.3, use Oxlint 1.96.0 and, for the type-aware preset, oxlint-tsgolint 7.0.2009. The preflight below requires 0.8.0-alpha.2 or later. Review the consumer impact for [alpha.2](../README.md#consumer-impact-1) and [alpha.3](../README.md#consumer-impact) before upgrading CI or installed hooks.
 
 In 0.8, the harness stops installing the following tools. Both gates default to off. Check direct commands and workflow inputs as well as `verify.clones` and `verify.unused`.
 
