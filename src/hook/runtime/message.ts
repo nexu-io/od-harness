@@ -31,6 +31,19 @@ function commitMessage(object: string): string | null {
   return object.slice(separator + 2);
 }
 
+// `cat-file --batch` declares the object size, so a body cut short (for example
+// one that lost its trailing Co-Authored-By line) differs from a short body.
+function batchObject(output: string | null, kind: "commit" | "blob"): string | null {
+  const end = output?.indexOf("\n") ?? -1;
+  if (!output || end < 0) return null;
+  const header = output.slice(0, end).match(/^([a-f0-9]+) (\S+) (\d+)$/);
+  if (!header?.[1] || !OBJECT_ID.test(header[1]) || header[2] !== kind) return null;
+  const body = output.slice(end + 1);
+  if (!body.endsWith("\n")) return null;
+  const content = body.slice(0, -1);
+  return Buffer.byteLength(content, "utf8") === Number(header[3]) ? content : null;
+}
+
 export function readMessage(
   io: HookIO,
   cwd: string,
@@ -46,10 +59,17 @@ export function readMessage(
       if (!stat.isFile() || stat.size > 1024 * 1024) return null;
       text = readOptional(target) ?? null;
     } else {
-      if (!source || source.startsWith("-")) return null;
-      const object = io.git(cwd, ["cat-file", kind, source], [], {
-        env: { GIT_NO_LAZY_FETCH: "1" },
-      });
+      if (!source || source.startsWith("-") || /[\0\r\n]/.test(source)) return null;
+      // Peel tags like `cat-file <kind>` did. After a colon (`rev:path`,
+      // `:/regex`) the rest is a path or pattern, so a suffix would change it.
+      const query = source.includes(":") ? source : `${source}^{${kind}}`;
+      const object = batchObject(
+        io.git(cwd, ["cat-file", "--batch"], [], {
+          env: { GIT_NO_LAZY_FETCH: "1" },
+          input: `${query}\n`,
+        }),
+        kind,
+      );
       if (object !== null) text = kind === "commit" ? commitMessage(object) : object;
     }
   } catch {
