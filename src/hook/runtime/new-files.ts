@@ -41,8 +41,13 @@ export function scanNewFiles(
       io.git(directory, [...(literal ? ["--literal-pathspecs"] : []), ...args], [], {
         env: { GIT_NO_LAZY_FETCH: "1" },
       });
-    const root = git(["rev-parse", "--show-toplevel"])?.trimEnd();
-    if (!root) return false;
+    // A complete answer ends with one newline and names an existing directory;
+    // a truncated one could point anywhere and hide every listed file.
+    const top = git(["rev-parse", "--show-toplevel"]);
+    if (!top?.endsWith("\n")) return false;
+    const root = top.slice(0, -1);
+    if (!root || root.includes("\n") || !lstatSync(root, { throwIfNoEntry: false })?.isDirectory())
+      return false;
     if (!paths.length) directory = root; // git add -A in a subdirectory covers the whole tree.
     const untracked = update
       ? ""
@@ -69,12 +74,17 @@ export function scanNewFiles(
       ...paths,
     ]);
     const names = new Set<string>();
-    if (!collectNames(untracked, names) || !collectNames(staged, names)) return false;
+    if (!collectNames(untracked, names)) return false;
+    const listedUntracked = new Set(names);
+    if (!collectNames(staged, names)) return false;
     let remaining = 16 * 1024 * 1024;
     for (const name of names) {
       io.remaining();
       const file = path.join(root, name);
       const stat = lstatSync(file, { throwIfNoEntry: false });
+      // Git just found this untracked file, so a missing one was not inspected. A
+      // staged new file deleted since is dropped from the index by this git add.
+      if (!stat && listedUntracked.has(name)) return false;
       if (!stat || stat.isDirectory()) continue;
       remaining -= stat.size;
       if (remaining < 0) return false;
