@@ -5,7 +5,12 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HookIO } from "../../src/hook/runtime/io.ts";
 import { protectedSnapshot } from "../../src/hook/runtime/protected.ts";
-import { followedTags, pushReads, pushTargets } from "../../src/hook/runtime/push.ts";
+import {
+  followedTags,
+  mappedTargets,
+  pushReads,
+  pushTargets,
+} from "../../src/hook/runtime/push.ts";
 
 function counted(): { io: HookIO; calls: string[] } {
   const io = new HookIO(30_000);
@@ -108,6 +113,19 @@ describe("real Git reads", () => {
     expect(pushTargets(reads, root, null, true)[0]?.dstBranch).toBe("main");
     expect(followedTags(reads, root, null, null)).toEqual([]);
     expect(calls).toEqual(["symbolic-ref --quiet HEAD", "config --includes --null --list"]);
+  });
+
+  it("122-P2-2 reads only the config for an unmapped explicit branch", () => {
+    git("switch", "-qc", "topic");
+    git("config", "branch.topic.remote", "origin");
+    git("config", "branch.topic.merge", "refs/heads/main");
+    const { io, calls } = counted();
+    expect(mappedTargets(pushReads(io, [root]), root, "origin", "topic")).toEqual([]);
+    expect(calls).toEqual(["config --includes --null --list"]);
+    git("config", "push.default", "upstream");
+    expect(mappedTargets(pushReads(io, [root]), root, null, "topic")).toEqual([
+      { dstBranch: "main", isTag: false, isForce: false, isDelete: false },
+    ]);
   });
 
   it("128-P3-2 reads remote.<name>.mirror with Git boolean semantics", () => {

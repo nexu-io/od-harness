@@ -245,14 +245,14 @@ export function mappedTargets(
 ): readonly PushTargetInfo[] {
   checkRepository(reads, cwd);
   const config = gitConfig(reads, cwd);
-  const { specs, mode } = pushConfig(reads, cwd, explicitRemote ?? null);
-  const configured =
-    explicitRemote === undefined
-      ? [...config.keys()].some((key) => /^remote\..+\.push$/.test(key))
-      : Boolean(specs);
-  if (!configured && mode !== "upstream" && mode !== "tracking") return [];
-  if (explicitRemote === undefined && configured)
+  // Decide from the config alone first: most pushes need neither the branch nor a source read.
+  const mode = config.get("push.default")?.at(-1)?.toLowerCase() ?? "simple";
+  const upstream = mode === "upstream" || mode === "tracking";
+  const anySpecs = [...config.keys()].some((key) => /^remote\..+\.push$/.test(key));
+  if (anySpecs && explicitRemote === undefined)
     throw new Error("A dynamic remote can map this refspec through remote.<name>.push");
+  const specs = anySpecs ? pushConfig(reads, cwd, explicitRemote ?? null).specs : undefined;
+  if (!specs && !upstream) return [];
   const output = reads.io.git(
     cwd,
     ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", source],
@@ -279,7 +279,7 @@ export function mappedTargets(
     return [target(dest, force)];
   }
   const branch = full.startsWith(HEADS) ? full.slice(HEADS.length) : undefined;
-  if ((mode !== "upstream" && mode !== "tracking") || !branch) return [];
+  if (!upstream || !branch) return [];
   if (!config.get(`branch.${branch}.remote`)?.at(-1)) return [];
   const merges = config.get(`branch.${branch}.merge`);
   if (merges?.length !== 1 || !merges[0]) return [];
