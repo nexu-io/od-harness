@@ -16,13 +16,28 @@ import {
 
 type FindingDirection = "backward" | "forward" | "open-enum";
 
+type SchemaStep =
+  | { key: "properties"; name: string }
+  | { key: "items" }
+  | { key: "oneOf" | "anyOf"; index: number; count: number };
+
 export interface OpenApiFinding {
+  schemaPath?: readonly SchemaStep[];
   direction: FindingDirection;
   rule: string;
   location: string;
   searchKey: string;
   message: string;
   fix: string;
+}
+
+// Property names can contain dots and brackets. Keep their original segments
+// instead of trying to recover a path from a formatted diagnostic.
+function prependStep(findings: OpenApiFinding[], start: number, step: SchemaStep): void {
+  for (let i = start; i < findings.length; i++) {
+    const finding = findings[i]!;
+    finding.schemaPath = [step, ...(finding.schemaPath ?? [])];
+  }
 }
 
 function unresolvedRefOf(doc: OpenApiDocument, raw: unknown): string | undefined {
@@ -450,6 +465,7 @@ export function diffSchemas(
   ].toSorted()) {
     const baseProp = base.properties.get(name);
     const headProp = head.properties.get(name);
+    const start = findings.length;
     const propLocation = `${location}.${name}`;
     if (!baseProp && headProp) {
       const ref = unresolvedRefOf(headDoc, headProp);
@@ -464,6 +480,7 @@ export function diffSchemas(
           fix: "Make the new request property optional with a server-side default for older clients.",
         });
       }
+      prependStep(findings, start, { key: "properties", name });
       continue;
     }
     if (baseProp && !headProp) {
@@ -477,6 +494,7 @@ export function diffSchemas(
           fix: "Keep returning the property until older clients no longer read it.",
         });
       }
+      prependStep(findings, start, { key: "properties", name });
       continue;
     }
     if (!baseProp || !headProp) continue;
@@ -507,9 +525,11 @@ export function diffSchemas(
       findings,
       ancestors: next,
     });
+    prependStep(findings, start, { key: "properties", name });
   }
 
   if (base.items && head.items) {
+    const start = findings.length;
     diffSchemas(baseDoc, headDoc, base.items, head.items, {
       mode,
       location: `${location}[]`,
@@ -517,6 +537,7 @@ export function diffSchemas(
       findings,
       ancestors: next,
     });
+    prependStep(findings, start, { key: "items" });
   }
 }
 
@@ -544,6 +565,7 @@ export function inspectOpenEnumSchema(
   }
   if (schema.unionBranches) {
     for (const [index, branch] of schema.unionBranches.entries()) {
+      const start = findings.length;
       inspectOpenEnumSchema(
         doc,
         openEnumFields,
@@ -554,9 +576,16 @@ export function inspectOpenEnumSchema(
         schema.seenRefs,
         findings,
       );
+      if (schema.unionKind)
+        prependStep(findings, start, {
+          key: schema.unionKind,
+          index,
+          count: schema.unionBranches.length,
+        });
     }
   }
   for (const name of [...schema.properties.keys()].toSorted()) {
+    const start = findings.length;
     inspectOpenEnumSchema(
       doc,
       openEnumFields,
@@ -567,8 +596,10 @@ export function inspectOpenEnumSchema(
       schema.seenRefs,
       findings,
     );
+    prependStep(findings, start, { key: "properties", name });
   }
   if (schema.items && isRecord(schema.items)) {
+    const start = findings.length;
     inspectOpenEnumSchema(
       doc,
       openEnumFields,
@@ -579,5 +610,6 @@ export function inspectOpenEnumSchema(
       schema.seenRefs,
       findings,
     );
+    prependStep(findings, start, { key: "items" });
   }
 }

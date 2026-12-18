@@ -19,6 +19,9 @@ interface ParameterSlot {
 interface FindingSource {
   routePath: string;
   method?: string;
+  payload?: { kind: "requestBody" } | { kind: "responses"; status: string };
+  mediaType?: string;
+  field?: "required" | "schema";
   parameter?: ParameterSlot & { field: "required" | "name" | "schema" };
 }
 
@@ -58,8 +61,9 @@ function successStatuses(base: Record<string, unknown>, head: Record<string, unk
   return [...statuses].toSorted();
 }
 
-function successResponse(responses: Record<string, unknown>, status: string): unknown {
-  return responses[status] ?? responses["2XX"] ?? responses["2xx"];
+function successResponseKey(responses: Record<string, unknown>, status: string): string {
+  if (responses[status] != null) return status;
+  return responses["2XX"] != null ? "2XX" : "2xx";
 }
 
 function collectParameters(
@@ -133,7 +137,6 @@ export function scanOpenEnumFields(
       const op = pathItem[method];
       if (!isRecord(op)) continue;
       const opLabel = `${method.toUpperCase()} ${routePath}`;
-      const opStart = findings.length;
       for (const param of collectParameters(doc, pathItem, op).params.values()) {
         if (!param.schema) continue;
         const start = findings.length;
@@ -157,6 +160,7 @@ export function scanOpenEnumFields(
       if (reqNode.status === "resolved") {
         for (const [mediaType, entry] of extractMediaEntries(doc, reqNode.value)) {
           if (entry.schema) {
+            const start = findings.length;
             inspectOpenEnumSchema(
               doc,
               openEnumFields,
@@ -167,10 +171,16 @@ export function scanOpenEnumFields(
               new Set(),
               findings,
             );
+            locateSince(findings, start, {
+              routePath,
+              method,
+              payload: { kind: "requestBody" },
+              mediaType,
+              field: "schema",
+            });
           }
         }
       }
-      locateSince(findings, opStart, { routePath, method });
     }
   }
   return findings;
@@ -183,16 +193,20 @@ function diffMediaMaps(
   headMedia: Map<string, MediaEntry>,
   mode: "request" | "response",
   ownerLabel: string,
-  routePath: string,
+  owner: FindingSource,
   findings: OpenApiFinding[],
 ): void {
+  const { routePath } = owner;
   for (const mediaType of [...baseMedia.keys()].toSorted()) {
+    const start = findings.length;
+    const source = { ...owner, mediaType };
     const before = baseMedia.get(mediaType)!;
     const after = headMedia.get(mediaType);
     const location = `${ownerLabel}(${mediaType})`;
     if (!after) {
       findings.push({
         direction: "backward",
+        source,
         rule: mode === "request" ? "removed-request-media-type" : "removed-response-media-type",
         location,
         searchKey: routePath,
@@ -209,6 +223,7 @@ function diffMediaMaps(
           routePath,
           after.unresolvedRef ?? before.unresolvedRef!,
         );
+        locateSince(findings, start, source);
       }
       continue;
     }
@@ -216,6 +231,7 @@ function diffMediaMaps(
       if (mode === "response") {
         findings.push({
           direction: "backward",
+          source,
           rule: "removed-response-schema",
           location,
           searchKey: routePath,
@@ -225,24 +241,14 @@ function diffMediaMaps(
       }
       continue;
     }
-    if (!before.schema && after.schema) {
-      if (mode === "request") {
-        diffSchemas(baseDoc, headDoc, {}, after.schema, {
-          mode: "request",
-          location,
-          searchKey: routePath,
-          findings,
-        });
-      }
-      continue;
-    }
-    if (before.schema && after.schema) {
-      diffSchemas(baseDoc, headDoc, before.schema, after.schema, {
+    if (after.schema && (before.schema || mode === "request")) {
+      diffSchemas(baseDoc, headDoc, before.schema ?? {}, after.schema, {
         mode,
         location,
         searchKey: routePath,
         findings,
       });
+      locateSince(findings, start, { ...source, field: "schema" });
     }
   }
 }
@@ -406,6 +412,8 @@ export function diffOpenApi(
         }
       }
 
+      const bodyStart = findings.length;
+      const bodySource: FindingSource = { routePath, method, payload: { kind: "requestBody" } };
       const baseBodyRaw = baseOp.requestBody;
       const headBodyRaw = headOp.requestBody;
       if (baseBodyRaw !== undefined && headBodyRaw === undefined) {
@@ -433,6 +441,7 @@ export function diffOpenApi(
           if (headBodyNode.value.required === true) {
             findings.push({
               direction: "backward",
+              source: { ...bodySource, field: "required" },
               rule: "added-required-request-body",
               location: `${opLabel} requestBody`,
               searchKey: routePath,
@@ -444,6 +453,7 @@ export function diffOpenApi(
           if (baseBodyNode.value.required !== true && headBodyNode.value.required === true) {
             findings.push({
               direction: "backward",
+              source: { ...bodySource, field: "required" },
               rule: "request-body-became-required",
               location: `${opLabel} requestBody`,
               searchKey: routePath,
@@ -458,27 +468,38 @@ export function diffOpenApi(
             extractMediaEntries(headDoc, headBodyNode.value),
             "request",
             `${opLabel} requestBody`,
-            routePath,
+            bodySource,
             findings,
           );
         }
       }
 
+      locateSince(findings, bodyStart, bodySource);
+
       const baseResponses = isRecord(baseOp.responses) ? baseOp.responses : {};
       const headResponses = isRecord(headOp.responses) ? headOp.responses : {};
       for (const status of successStatuses(baseResponses, headResponses)) {
-        const baseResRaw = successResponse(baseResponses, status);
-        const headResRaw = successResponse(headResponses, status);
+        const baseResRaw = baseResponses[successResponseKey(baseResponses, status)];
+        const headStatus = successResponseKey(headResponses, status);
+        const headResRaw = headResponses[headStatus];
+        const responseSource: FindingSource = {
+          routePath,
+          method,
+          payload: { kind: "responses", status: headStatus },
+        };
+        const responseStart = findings.length;
         const resLabel = `${opLabel} response(${status})`;
         if (baseResRaw === undefined) {
           const node = resolveNode(headDoc, headResRaw);
           if (node.status === "unresolved")
             reportUnresolved(findings, resLabel, routePath, node.ref);
+          locateSince(findings, responseStart, responseSource);
           continue;
         }
         if (headResRaw === undefined) {
           findings.push({
             direction: "backward",
+            source: responseSource,
             rule: "removed-response-status",
             location: resLabel,
             searchKey: routePath,
@@ -499,6 +520,7 @@ export function diffOpenApi(
               ? headResNode.ref
               : (baseResNode as { ref: string }).ref,
           );
+          locateSince(findings, responseStart, responseSource);
           continue;
         }
         if (baseResNode.status !== "resolved" || headResNode.status !== "resolved") continue;
@@ -509,7 +531,7 @@ export function diffOpenApi(
           extractMediaEntries(headDoc, headResNode.value),
           "response",
           resLabel,
-          routePath,
+          responseSource,
           findings,
         );
       }
@@ -530,19 +552,21 @@ export function yamlLineFinder(
   const root = parseDocument(headSource, { strict: true, uniqueKeys: true, lineCounter }).contents;
   type Field = { line: number; value: unknown };
   const index = new WeakMap<object, Map<string, Field>>();
-  function field(node: unknown, key: string): Field | undefined {
+  function field(node: unknown, name: string): Field | undefined {
     if (!isMap(node)) return undefined;
     let fields = index.get(node);
     if (!fields) {
       fields = new Map();
       for (const pair of node.items) {
-        if (!isScalar(pair.key) || !pair.key.range || typeof pair.key.value !== "string") continue;
+        if (!isScalar(pair.key) || !pair.key.range) continue;
+        const key = pair.key.value;
+        if (typeof key !== "string" && typeof key !== "boolean" && !Number.isFinite(key)) continue;
         const { line } = lineCounter.linePos(pair.key.range[0]);
-        fields.set(pair.key.value, { line, value: pair.value });
+        fields.set(String(key), { line, value: pair.value });
       }
       index.set(node, fields);
     }
-    return fields.get(key);
+    return fields.get(name);
   }
 
   function definition(node: unknown): unknown {
@@ -561,8 +585,52 @@ export function yamlLineFinder(
     return undefined;
   }
 
+  function payloadLine(
+    operation: unknown,
+    source: FindingSource,
+    steps: SchemaFinding["schemaPath"],
+  ): number | undefined {
+    const payload = source.payload;
+    if (!payload) return undefined;
+    let current = field(operation, payload.kind);
+    if (!current) return undefined;
+    if (payload.kind === "responses") {
+      const response = field(current.value, payload.status);
+      if (!response) return current.line;
+      current = response;
+    }
+    if (source.mediaType !== undefined) {
+      const content = field(definition(current.value), "content");
+      if (!content) return current.line;
+      const media = field(content.value, source.mediaType);
+      if (!media) return content.line;
+      current = media;
+    }
+    if (!source.field) return current.line;
+    const schema = field(definition(current.value), source.field);
+    if (!schema) return current.line;
+    current = schema;
+    for (const step of steps ?? []) {
+      const child = field(definition(current.value), step.key);
+      if (!child) break;
+      current = child;
+      if (step.key === "properties") {
+        const property = field(child.value, step.name);
+        if (!property) break;
+        current = property;
+      } else if (step.key !== "items") {
+        // Normalization filters non-object branches, which can shift indices.
+        if (!isSeq(child.value) || child.value.items.length !== step.count) break;
+        const branch = child.value.items[step.index];
+        if (!isMap(branch) || !branch.range) break;
+        current = { line: lineCounter.linePos(branch.range[0]).line, value: branch };
+      }
+    }
+    return current.line;
+  }
+
   const paths = field(root, "paths");
-  return ({ source }) => {
+  return ({ source, schemaPath }) => {
     if (!source) return undefined;
     const route = field(paths?.value, source.routePath);
     if (!route || !source.method) return route?.line ?? paths?.line;
@@ -570,7 +638,7 @@ export function yamlLineFinder(
     const operation = field(pathItem, source.method);
     const parent = operation?.line ?? route.line;
     const param = source.parameter;
-    if (!param) return parent;
+    if (!param) return payloadLine(operation?.value, source, schemaPath) ?? parent;
     const owner = param.scope === "path" ? pathItem : operation?.value;
     const list = field(owner, "parameters")?.value;
     if (!isSeq(list)) return parent;

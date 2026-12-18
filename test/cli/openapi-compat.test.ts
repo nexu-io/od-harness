@@ -572,6 +572,132 @@ components:
     ]);
   });
 
+  it.each(["123", "false"])("locates parameter references through the scalar key %s", (key) => {
+    const before = `openapi: 3.1.0
+components:
+  parameters:
+    ${key}:
+      name: limit
+      in: query
+      required: false
+paths:
+  /items:
+    get:
+      parameters: [{$ref: '#/components/parameters/${key}'}]
+`;
+    const run = compareSpecs(before, before.replace("required: false", "required: true"));
+    expect(JSON.parse(run("--format", "json").stdout).diagnostics).toMatchObject([
+      { line: 7, rule: "openapi-compat/param-became-required" },
+    ]);
+  });
+
+  it("keeps identical body fields in their own operations for comparisons and open enums", () => {
+    const repo = makeRepo();
+    const body = `      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              properties:
+                utm_medium: {type: string, enum: [email]}
+`;
+    const head = `openapi: 3.1.0
+paths:
+  /items:
+    post:
+${body}    put:
+${body}`;
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({ openapiCompat: { specs: ["spec.yaml"], openEnumFields: ["utm_*"] } }),
+    );
+    repo.write("spec.yaml", head.replaceAll(", enum: [email]", "").replace("true", "false"));
+    const base = repo.commit("base");
+    repo.write("spec.yaml", head);
+    expect(runOpenApiCompat({ cwd: repo.dir, base }).diagnostics).toMatchObject([
+      { line: 6, rule: "openapi-compat/request-body-became-required" },
+      { line: 11, rule: "openapi-compat/narrowed-request-to-enum" },
+      { line: 19, rule: "openapi-compat/narrowed-request-to-enum" },
+      { line: 11, rule: "openapi-compat/closed-enum-on-open-field" },
+      { line: 19, rule: "openapi-compat/closed-enum-on-open-field" },
+    ]);
+  });
+
+  it("locates effective response schemas and surviving parents after removals", () => {
+    const head = `openapi: 3.1.0
+paths:
+  /items:
+    get:
+      responses:
+        200:
+          content:
+            application/json:
+              schema:
+                properties: {}
+        2xx:
+          $ref: '#/components/responses/Ok'
+components:
+  responses:
+    Ok:
+      content:
+        application/json:
+          schema:
+            items:
+              properties:
+                'a.b': {type: integer}
+`;
+    const before = head
+      .replace("properties: {}", "properties: {id: {type: string}}")
+      .replace("2xx:", "201:")
+      .replace("integer", "string")
+      .replace(
+        "      content:\n        application/json:",
+        "      content:\n        text/plain: {}\n        application/json:",
+      );
+    const run = compareSpecs(before, head);
+    expect(JSON.parse(run("--format", "json").stdout).diagnostics).toMatchObject([
+      { line: 10, rule: "openapi-compat/removed-response-property" },
+      { line: 21, rule: "openapi-compat/incompatible-response-type" },
+      { line: 16, rule: "openapi-compat/removed-response-media-type" },
+    ]);
+    const removed = compareSpecs(head, head.slice(0, head.indexOf("        2xx:")));
+    expect(JSON.parse(removed("--format", "json").stdout).diagnostics).toMatchObject([
+      { line: 5, rule: "openapi-compat/removed-response-status" },
+    ]);
+  });
+
+  it("follows a referenced request body to the matching union branch in an unchanged spec", () => {
+    const repo = makeRepo();
+    repo.write(
+      ".harness/config.json",
+      JSON.stringify({ openapiCompat: { specs: ["spec.yaml"], openEnumFields: ["utm_*"] } }),
+    );
+    repo.write(
+      "spec.yaml",
+      `openapi: 3.1.0
+paths:
+  /items:
+    post:
+      requestBody: {$ref: '#/components/requestBodies/Body'}
+components:
+  requestBodies:
+    Body:
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - properties:
+                  utm_medium: {type: string}
+              - properties:
+                  utm_medium: {enum: [email]}
+`,
+    );
+    const base = repo.commit("base");
+    expect(runOpenApiCompat({ cwd: repo.dir, base }).diagnostics).toMatchObject([
+      { line: 16, rule: "openapi-compat/closed-enum-on-open-field" },
+    ]);
+  });
+
   it("uses the parameter name when required is implicit and the operation for an alias", () => {
     const before = `openapi: 3.1.0
 components:
