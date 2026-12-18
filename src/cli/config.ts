@@ -196,6 +196,60 @@ export function evidenceRules(verify: unknown): EvidenceRule[] {
   });
 }
 
+/** Top-level sections of .harness/config.json that an od-harness command reads. */
+export const HARNESS_CONFIG_KEYS: readonly string[] = [
+  "agents",
+  "agentsDocs",
+  "clones",
+  "comments",
+  "hooks",
+  "openapiCompat",
+  "size",
+  "verify",
+];
+
+/** Keys under `hooks` that readHarnessHooks reads. */
+const HARNESS_HOOK_KEYS: readonly string[] = [
+  "attributionMarkers",
+  "denyDeepPackageScripts",
+  "denyFiles",
+  "gateFiles",
+  "history",
+  "independentReview",
+  "integrationBranches",
+  "kubeWriteContexts",
+  "mode",
+  "sandbox",
+  "secretIgnorePaths",
+  "stopCommand",
+  "watchFiles",
+];
+
+/** Unknown top-level and `hooks.*` keys, as dotted paths. */
+function unknownConfigKeys(settings: Record<string, unknown>): string[] {
+  const unknown = Object.keys(settings).filter((key) => !HARNESS_CONFIG_KEYS.includes(key));
+  const { hooks } = settings;
+  if (typeof hooks === "object" && hooks !== null && !Array.isArray(hooks)) {
+    for (const key of Object.keys(hooks)) {
+      if (!HARNESS_HOOK_KEYS.includes(key)) unknown.push(`hooks.${key}`);
+    }
+  }
+  return unknown;
+}
+
+/**
+ * Advisory notes for keys no command reads (a typo, or a key a newer od-harness added). Hooks
+ * ignore unknown keys so that a linked worktree or an older install keeps working; doctor and
+ * init --check only point them out.
+ */
+export function unknownConfigKeyNotes(cwd: string): string[] {
+  return unknownConfigKeys(readHarnessSettings(cwd)).map(
+    (key) =>
+      `Warning: ${HARNESS_CONFIG} has unknown key ${key}, which od-harness ignores. Fix the spelling (docs/hooks.md and docs/verify.md list the keys) or upgrade od-harness if a newer version added it.`,
+  );
+}
+
+// Unknown `hooks.*` keys are ignored here on purpose (see unknownConfigKeyNotes).
 export function readHarnessHooks(cwd: string, isTracked?: () => boolean): HarnessHooks {
   const { hooks, verify } = readHarnessSettings(cwd, isTracked);
   const result: {

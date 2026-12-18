@@ -119,6 +119,34 @@ it("skips agent setup for adopt-only projects and lists generated drift without 
   expect(clean.status, clean.stderr).toBe(0);
 });
 
+it.each([
+  [".agents/skills/od-feature-intake/SKILL.md", 1],
+  [".claude/skills/od-feature-intake/SKILL.md", 1],
+  // A leftover sandbox record that does not match its settings stops init before any write.
+  [".harness/sandbox.generated.json", 2],
+])("checks generated drift when only %s remains", (file, status) => {
+  repo.write(file, "old\n");
+  repo.commit();
+  const result = run(["doctor", "--upgrade"]);
+  expect(result.status).toBe(status);
+  expect(result.stdout).not.toContain("No generated agent files detected");
+  expect(result.stderr).toContain(file);
+});
+
+it("warns about unknown hooks keys in doctor --upgrade and init --check without failing", () => {
+  repo.write(".harness/config.json", '{"hooks":{"denyDeepPackageScript":true}}');
+  repo.commit();
+  const warning = "unknown key hooks.denyDeepPackageScript";
+  const upgrade = run(["doctor", "--upgrade"]);
+  expect(upgrade.status, upgrade.stderr).toBe(0);
+  expect(upgrade.stdout).toContain(warning);
+  expect(run(["init"]).status).toBe(0);
+  repo.commit();
+  const check = run(["init", "--check"]);
+  expect(check.stdout).toContain(warning);
+  expect(check.stderr).not.toContain(warning);
+});
+
 it("makes jscpd usage visible to unused through the documented verify script", () => {
   copyFileSync(
     path.join(root, "package.json"),

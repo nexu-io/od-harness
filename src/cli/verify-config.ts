@@ -3,6 +3,7 @@ import {
   evidenceRules,
   type EvidenceRule,
   HARNESS_CONFIG,
+  HARNESS_CONFIG_KEYS,
   HarnessConfigError,
   readHarnessSettings,
 } from "./config.ts";
@@ -130,6 +131,11 @@ function project(item: Record<string, unknown>, key: string): Project {
 
 export function readVerifyConfig(cwd: string, strict = false): VerifyConfig {
   const settings = readHarnessSettings(cwd);
+  if (strict) {
+    const unknown = Object.keys(settings).filter((key) => !HARNESS_CONFIG_KEYS.includes(key));
+    if (unknown.length)
+      throw new HarnessConfigError(`${HARNESS_CONFIG}: unknown key ${unknown.join(", ")}`);
+  }
   const config = settings.verify === undefined ? {} : record(settings.verify, "verify");
   if (strict) {
     knownKeys(

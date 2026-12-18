@@ -134,6 +134,32 @@ it("H18 explains inactive agy hooks outside the attached workspace without faili
   );
 });
 
+it("does not explain agy hooks when .agents/hooks.json is a directory", async () => {
+  server();
+  mkdirSync(path.join(repo.dir, ".agents/hooks.json"), { recursive: true });
+  const result = await runDoctor(repo.dir);
+  expect(result.ok).toBe(true);
+  expect(result.notes).not.toContainEqual(expect.stringContaining("agy 1.5.31"));
+});
+
+it("warns about unknown config keys without changing the result", async () => {
+  server();
+  repo.write(
+    ".harness/config.json",
+    JSON.stringify({ hooks: { denyDeepPackageScript: true }, verfy: {} }),
+  );
+  const result = await runDoctor(repo.dir);
+  expect(result).toMatchObject({ ok: true, errors: [] });
+  expect(result.notes).toContainEqual(
+    expect.stringMatching(/^Warning: .*unknown key hooks\.denyDeepPackageScript\b/),
+  );
+  expect(result.notes).toContainEqual(expect.stringContaining("unknown key verfy,"));
+  repo.write(".harness/config.json", JSON.stringify({ hooks: { denyDeepPackageScripts: true } }));
+  expect((await runDoctor(repo.dir)).notes).not.toContainEqual(
+    expect.stringContaining("unknown key"),
+  );
+});
+
 it("finds disabled project configuration separately from untrusted hooks", async () => {
   server({ projectTrusted: false });
   const result = await runDoctor(repo.dir);

@@ -9,8 +9,9 @@ import {
   projectRoot,
   readProjectFile,
 } from "./agent-project.ts";
+import { SANDBOX_RECORD } from "./agent-sandbox.ts";
 import { checkCodexTrust } from "./codex-hooks.ts";
-import { readHarnessHooks } from "./config.ts";
+import { readHarnessHooks, unknownConfigKeyNotes } from "./config.ts";
 import { guardrailLines, guardrailStatus, type Guardrail } from "./guardrails.ts";
 import { declaredHarnessVersions } from "./harness-source.ts";
 import { checkGateTool } from "./gate-tools.ts";
@@ -65,7 +66,7 @@ export async function runDoctor(
   const errors = checkInstallation(root);
   const installed = errors.length === 0;
   const notes = installed ? [`${HARNESS_PACKAGE} is installed at the declared version.`] : [];
-  if (existsSync(path.join(root, ".agents/hooks.json"))) {
+  if (lstatSync(path.join(root, ".agents/hooks.json"), { throwIfNoEntry: false })?.isFile()) {
     notes.push(
       'agy 1.5.31+ runs hooks in scratch/ without an attached workspace. If you see "Hooks are inactive", attach the project workspace, install locked dependencies and rerun doctor from the project root. Doctor cannot confirm hooks ran in that session.',
     );
@@ -86,7 +87,7 @@ export async function runDoctor(
   let guardrails: Guardrail[] = [];
   try {
     const hooks = readHarnessHooks(root);
-    notes.push(modeNote(hooks.mode));
+    notes.push(modeNote(hooks.mode), ...unknownConfigKeyNotes(root));
     guardrails = guardrailStatus(root, hooks, installed, codexTrusted);
     notes.push(...guardrailLines(guardrails));
     checkBreakingDefaults(root, hooks, notes);
@@ -109,7 +110,7 @@ export function runUpgradeDoctor(
   const errors = checkInstallation(root);
   const verify = readVerifyConfig(root);
   const { active, policy } = upgradeHookConfig(new HookIO(10_000), root);
-  const notes = [modeNote(policy.mode)];
+  const notes = [modeNote(policy.mode), ...unknownConfigKeyNotes(root)];
   if (!errors.length) notes.push(`${HARNESS_PACKAGE} is installed at the declared version.`);
   for (const [gate, tool] of [
     ["clones", "jscpd"],
@@ -128,6 +129,9 @@ export function runUpgradeDoctor(
     ".codex/rules/od-harness.rules",
     ".agents/skills/od-pre-pr-review",
     ".claude/skills/od-pre-pr-review",
+    ".agents/skills/od-feature-intake",
+    ".claude/skills/od-feature-intake",
+    SANDBOX_RECORD,
   ];
   const generated = markers.some((file) =>
     lstatSync(path.join(root, file), { throwIfNoEntry: false }),

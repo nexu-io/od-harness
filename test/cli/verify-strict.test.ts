@@ -28,6 +28,21 @@ it("rejects misspelled keys only in strict CI", () => {
   );
 });
 
+it("rejects a misspelled top-level config key only in strict CI", () => {
+  repo.write(".harness/config.json", JSON.stringify({ verfy: { clones: true, unused: true } }));
+  repo.write(".oxlintrc.json", '{"rules":{"no-debugger":"error"}}');
+  repo.write("src.ts", "export {}");
+  repo.commit();
+  verify(ci, 0);
+  expectVerifyError(strict, "unknown key verfy");
+  repo.write(
+    ".harness/config.json",
+    JSON.stringify({ verify: off, hooks: {}, size: {}, clones: {}, comments: {}, agents: {} }),
+  );
+  repo.commit();
+  verify(strict, 0);
+});
+
 it("checks required IDs before running commands and rejects an empty selection", () => {
   config(off);
   repo.commit();
