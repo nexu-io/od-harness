@@ -45,8 +45,8 @@ export function evaluatePowerShellIdioms(
 
 const HARNESS_CLI = String.raw`(?:^|[^\w@.-])(?:od-harness(?:\.(?:cmd|exe|ps1))?|@opendesignai\/harness(?:@\S+)?)\s+`;
 const ADOPT_WORD = new RegExp(HARNESS_CLI + String.raw`adopt(?:$|[^\w.-])`);
-// A substitution or variable in the subcommand position can expand to `adopt`.
-const DYNAMIC_SUBCOMMAND = new RegExp(HARNESS_CLI + "[$`%!(]");
+// A substitution or variable anywhere in the subcommand word can expand to `adopt`.
+const DYNAMIC_SUBCOMMAND = new RegExp(HARNESS_CLI + "[^\\s;&|]*[$`%!(]");
 
 // Check the entire input because a pipeline can pass a display command's output to a shell.
 // Only accept literal arguments. Separators, redirections, substitutions, cmd variable

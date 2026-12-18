@@ -59,26 +59,46 @@ const NODE_VALUE_OPTIONS: ReadonlySet<string> = new Set([
   "-C",
   "--conditions",
   "--env-file",
-  "--input-type",
   "--title",
 ]);
+/** `node` options known to take no value. */
+const NODE_FLAG_OPTIONS: ReadonlySet<string> = new Set([
+  "--enable-source-maps",
+  "--experimental-strip-types",
+  "--no-experimental-strip-types",
+  "--no-deprecation",
+  "--no-warnings",
+  "--preserve-symlinks",
+  "--preserve-symlinks-main",
+  "--trace-deprecation",
+  "--trace-uncaught",
+  "--trace-warnings",
+]);
 
-/** `node [options] <script>`: unwrap an installed CLI, keep every other script with `node`. */
+/**
+ * `node [options] <script>`: unwrap an installed CLI only when the script operand is certain.
+ * Inline code (`-e`, `-p`, `-pe`, `--eval`, `--print`), stdin, short option clusters and
+ * options whose value form is unknown keep the existing `node` checks.
+ */
 function consumeNode(rest: readonly ResolvedArg[]): WrapperStep | null {
   for (let i = 0; i < rest.length; i++) {
     const word = rest[i];
     if (!word?.isStatic || word.value === null) return null;
     const value = word.value;
     if (value === "--") i++;
-    else if (value.startsWith("-") && value !== "-") {
-      // Inline code and stdin stay with the existing `node` checks.
-      if (/^(?:-[ep]|--eval|--print)(?:=|$)/.test(value)) return null;
+    else if (value.startsWith("-")) {
       if (NODE_VALUE_OPTIONS.has(value)) i++;
+      else if (
+        !NODE_FLAG_OPTIONS.has(value) &&
+        !(/^--[\w-]+=/.test(value) && !/^--(?:eval|print)=/.test(value))
+      )
+        return null;
       continue;
     }
-    const script = rest[i]?.value;
-    if (!rest[i]?.isStatic || !script) return null;
-    return HARNESS_ENTRY.test(script) || NODE_BIN_SCRIPT.test(script) ? { nextIndex: i } : null;
+    const script = rest[i];
+    if (!script?.isStatic || !script.value) return null;
+    const path = script.value;
+    return HARNESS_ENTRY.test(path) || NODE_BIN_SCRIPT.test(path) ? { nextIndex: i } : null;
   }
   return null;
 }

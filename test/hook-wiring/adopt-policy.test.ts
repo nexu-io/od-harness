@@ -246,6 +246,9 @@ describe.each(ALL_AGENTS)("%s adoption the parser cannot place", (agent) => {
     'npx @opendesignai/harness "$SUB"',
     'bash -c "od-harness $SUB"',
     'cmd /c "od-harness %SUB%"',
+    "od-harness a$(echo dopt)",
+    'od-harness adop"$T"',
+    'pwsh -c "od-harness ad$rest"',
   ])("denies a dynamic subcommand in %s", (command) => {
     expect(evaluate(command)).toMatchObject({ ruleId: "opaque-deny", decision: "deny" });
     write(baseline, "{}");
@@ -263,6 +266,17 @@ describe.each(ALL_AGENTS)("%s adoption the parser cannot place", (agent) => {
     expect(evaluate(command)).toMatchObject({ ruleId: "write-baseline", decision: "deny" });
     write(baseline, "{}");
     expect(evaluate(command).ruleId).toBe("harness-regen");
+  });
+
+  it.each([
+    `node -pe "require('fs').writeFileSync('oxlint-suppressions.json','{}')//node_modules/.bin/x"`,
+    `node -ep "require('fs').writeFileSync('oxlint-suppressions.json','{}')//node_modules/.bin/x"`,
+    `node -pe "require('fs').writeFileSync('.harness/config.json','{}')//node_modules/.bin/x"`,
+    `node -pe "require('fs').writeFileSync('.github/workflows/ci.yml','')//node_modules/@opendesignai/harness/dist/cli.mjs"`,
+    `node --eval="require('fs').writeFileSync('oxlint-suppressions.json','{}')" node_modules/.bin/x`,
+    `node -i -e "require('fs').writeFileSync('oxlint-suppressions.json','{}')//node_modules/.bin/x"`,
+  ])("keeps inline code checks for %s", (command) => {
+    expect(evaluate(command).decision).toBe("deny");
   });
 
   it("unwraps the installed Oxlint binary", () => {
