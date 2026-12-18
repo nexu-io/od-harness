@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -440,6 +440,81 @@ describe("package script policy", () => {
     expect(evaluate("npm run ship").verdict).toMatchObject({
       decision: "deny",
       ruleId: "git-push-integration",
+    });
+  });
+
+  it("checks pnpm scripts after repeated leading UTF-8 BOMs", () => {
+    write("package.json", '\uFEFF\uFEFF{"scripts":{"ship":"git push origin main"}}');
+    expect(evaluate("pnpm run ship").verdict).toMatchObject({
+      decision: "deny",
+      ruleId: "git-push-integration",
+    });
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+    ["pkg/*", "pkg/x"],
+    ["pkg/*/*", "pkg/x/nested"],
+    ["pkg/**/nested", "pkg/x/nested"],
+  ])("denies recursive scripts when pkg/x is unreadable under %s", (pattern, member) => {
+    write("pnpm-workspace.yaml", `packages: ['${pattern}']`);
+    manifest(member, { ship: "git push origin main" }, "x");
+    manifest(member.replace("pkg/x", "pkg/y"), { ship: "echo ok" }, "y");
+    const dir = path.join(root, "pkg/x");
+    chmodSync(dir, 0);
+    try {
+      expect(evaluate("pnpm -r run ship").verdict).toMatchObject({
+        decision: "deny",
+        ruleId: "opaque-deny",
+      });
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+
+  it.each([
+    ["EIO", "echo ok", "opaque-deny"],
+    ["EACCES", "echo ok", "opaque-deny"],
+    ["ENOENT", "echo ok", "allow"],
+    ["ENOTDIR", "echo ok", "allow"],
+    ["ENOENT", "git push origin main", "git-push-integration"],
+  ])("handles %s resolving one workspace member alongside %s", (code, ship, ruleId) => {
+    write("pnpm-workspace.yaml", "packages: [pkg/*]");
+    manifest("pkg/x", { ship: "git push origin main" }, "x");
+    manifest("pkg/y", { ship }, "y");
+    const resolve = realpathSync.native;
+    const spy = vi.spyOn(realpathSync, "native").mockImplementation((target) => {
+      if (target === path.join(root, "pkg/x")) {
+        throw Object.assign(new Error("private diagnostic"), { code });
+      }
+      return resolve(target);
+    });
+    try {
+      const { verdict } = evaluate("pnpm -r run ship");
+      expect(spy).toHaveBeenCalledWith(path.join(root, "pkg/x"));
+      expect(verdict.ruleId).toBe(ruleId);
+      expect(verdict.reason).not.toContain("private diagnostic");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("preserves workspace exclusions and ignores unrelated directories", () => {
+    write("pnpm-workspace.yaml", "packages: ['pkg/**', '!pkg/excluded']");
+    manifest("pkg/x", { ship: "echo ok" }, "x");
+    manifest("pkg/excluded", { ship: "git push origin main" }, "excluded");
+    manifest("pkg/node_modules/other", { ship: "git push origin main" }, "other");
+    manifest("other", { ship: "git push origin main" }, "other");
+    expect(evaluate("pnpm -r run ship")).toMatchObject({
+      verdict: { decision: "allow" },
+      opaque: false,
+    });
+  });
+
+  it("keeps malformed workspace syntax on the opaque keyword path", () => {
+    write("pnpm-workspace.yaml", "packages: [");
+    expect(evaluate("pnpm -r run ship")).toMatchObject({
+      verdict: { decision: "allow" },
+      opaque: true,
     });
   });
 

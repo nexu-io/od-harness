@@ -1,6 +1,6 @@
-import { globSync, realpathSync } from "node:fs";
+import { globSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { parse } from "yaml";
+import { parse, YAMLParseError } from "yaml";
 import { readOptional } from "../runtime/io.ts";
 
 interface PackageManifest {
@@ -38,8 +38,8 @@ function readManifestText(file: string): string | undefined {
 function readManifest(cwd: string): PackageManifest | undefined {
   const text = readManifestText(path.join(cwd, "package.json"));
   if (text === undefined) return undefined;
-  const data = record(JSON.parse(text.replace(/^\uFEFF/, "")));
-  if (!data) throw new Error("Invalid package manifest");
+  const data = record(JSON.parse(text.replace(/^\uFEFF+/, "")));
+  if (!data) throw new SyntaxError("Invalid package manifest");
   return {
     cwd,
     name: typeof data["name"] === "string" ? data["name"] : undefined,
@@ -64,7 +64,7 @@ function nearestManifest(root: string, cwd: string): PackageManifest[] {
 
 function workspacePatterns(patterns: unknown): string[] {
   if (!Array.isArray(patterns) || !patterns.every((item) => typeof item === "string")) {
-    throw new Error("Invalid workspace package patterns");
+    throw new SyntaxError("Invalid workspace package patterns");
   }
   return patterns;
 }
@@ -75,7 +75,8 @@ function workspace(manager: string, root: string, cwd: string) {
       const text = readManifestText(path.join(dir, "pnpm-workspace.yaml"));
       if (text !== undefined) {
         const config: unknown = parse(text, { logLevel: "silent" });
-        if (config !== null && !record(config)) throw new Error("Invalid pnpm workspace manifest");
+        if (config !== null && !record(config))
+          throw new SyntaxError("Invalid pnpm workspace manifest");
         return {
           root: dir,
           patterns: workspacePatterns(record(config)?.["packages"] ?? ["**"]),
@@ -99,20 +100,39 @@ function workspace(manager: string, root: string, cwd: string) {
   return { root, patterns: [], includeRoot: false };
 }
 
+function absent(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 function workspaceDirectories(root: string, patterns: readonly string[]): Set<string> {
   const dirs = new Set<string>();
   const excluded = patterns.filter((pattern) => pattern.startsWith("!")).map((p) => p.slice(1));
   for (const pattern of patterns) {
-    if (pattern.startsWith("!") || !inside(root, path.resolve(root, pattern))) continue;
-    const files = globSync(path.join(pattern, "package.json"), {
+    const target = path.resolve(root, pattern);
+    if (pattern.startsWith("!") || !inside(root, target)) continue;
+    // globSync silently skips unreadable subtrees. Match directories themselves
+    // and check every prefix, including intermediate matches of **.
+    const relative = path.relative(root, target);
+    const prefixes: string[] = [];
+    for (let dir = relative; dir && dir !== "."; dir = path.dirname(dir)) {
+      prefixes.push(path.join(dir, "/"));
+    }
+    const candidates = globSync(prefixes, {
       cwd: root,
       exclude: ["**/node_modules", "**/.git"],
     });
-    for (const file of files) {
-      const directory = path.dirname(file);
-      if (!excluded.some((p) => path.matchesGlob(directory, p))) {
+    const manifest = path.join(relative, "package.json");
+    for (const directory of new Set([".", ...candidates])) {
+      const member = path.matchesGlob(path.join(directory, "package.json"), manifest);
+      if (member && excluded.some((p) => path.matchesGlob(directory, p))) continue;
+      try {
         const cwd = realpathSync.native(path.resolve(root, directory));
-        if (inside(root, cwd)) dirs.add(cwd);
+        if (!inside(root, cwd)) continue;
+        readdirSync(cwd);
+        if (member) dirs.add(cwd);
+      } catch (error) {
+        if (!absent(error)) throw error;
       }
     }
   }
@@ -204,8 +224,9 @@ export function packageManifests(
         : { packages: nearestManifest(root, directory), opaque: false };
     }
   } catch (error) {
-    if (error instanceof ManifestReadError) throw error;
-    return { packages: [], opaque: true };
+    if (!(error instanceof SyntaxError || error instanceof YAMLParseError || absent(error))) {
+      throw new ManifestReadError("Could not read package manifest");
+    }
   }
   return { packages: [], opaque: true };
 }
