@@ -7,14 +7,29 @@ import {
   retry,
 } from "../../scripts/security-scan.ts";
 
-const graph = `---
-importers: { .: { packageManagerDependencies: {} } }
----
-importers:
-  .: { dependencies: { semver: { version: 7.8.6 } } }
-  tools/parser: {}
-packages: { semver@7.8.6: {} }
-snapshots: { semver@7.8.6: {} }`;
+const dep = (v: string) => ({
+  from: "semver",
+  resolved: "https://example.invalid/semver.tgz",
+  version: v,
+  path: "node_modules/semver",
+});
+function graph(side: string, version: string) {
+  return [
+    { path: "/trees/" + side, dependencies: { semver: dep("7.8.6") } },
+    {
+      path: "/trees/" + side + "/tools/parser",
+      dependencies: {
+        parser: {
+          from: "parser",
+          resolved: "https://example.invalid/parser.tgz",
+          version: "1.0.0",
+          path: "node_modules/parser",
+          optionalDependencies: { semver: dep(version) },
+        },
+      },
+    },
+  ];
+}
 
 const clean = {
   metadata: { totalDependencies: 2, vulnerabilities: { high: 0, critical: 0 } },
@@ -32,24 +47,15 @@ const control = {
 };
 
 describe("production and config comparisons", () => {
-  it("audits both complete workspace graphs in one request", () => {
-    const lock = combinedLock({ base: graph, head: graph.replaceAll("7.8.6", "7.8.7") });
-    expect(Object.keys(lock.importers)).toEqual([
-      "base",
-      "base/tools/parser",
-      "head",
-      "head/tools/parser",
-    ]);
-    expect(Object.keys(lock.snapshots)).toEqual(["semver@7.8.6", "semver@7.8.7"]);
+  it("preserves changed transitive resolutions under the same parent version", () => {
+    const lock = combinedLock({ base: graph("base", "7.8.6"), head: graph("head", "7.8.7") });
+    expect(Object.keys(lock.importers)).toEqual(["base/0", "head/0", "head/1"]);
+    expect(Object.keys(lock.snapshots)).toEqual(["semver@7.8.6", "parser@1.0.0", "semver@7.8.7"]);
+    expect(lock.importers["head/1"]?.dependencies["semver"]?.version).toBe("7.8.7");
   });
-  it("rejects empty, unresolved or conflicting graphs", () => {
-    expect(() => combinedLock({ head: "" })).toThrow("Expected one project");
-    expect(() => combinedLock({ head: graph.replace("snapshots:", "missing:") })).toThrow(
-      "Missing root semver",
-    );
-    expect(() =>
-      combinedLock({ base: graph, head: graph.replace("7.8.6: {}", "7.8.6: { other: true }") }),
-    ).toThrow("Conflicting lockfile");
+  it("rejects empty and unresolved graphs", () => {
+    expect(() => combinedLock({ head: [] })).toThrow("Missing root semver");
+    expect(() => combinedLock({ head: graph("head", "") })).toThrow("Unresolved dependency");
   });
   it("recognizes clean output and reports existing issues without blocking", () => {
     expect(introduced(auditFindings(clean, 0))).toEqual([]);

@@ -2,51 +2,70 @@
 // combined. Never install from them or read audit exclusions from the candidate workspace.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
-import { parseAllDocuments, stringify } from "yaml";
+import { stringify } from "yaml";
 
 type Side = "base" | "head";
 type Findings = Record<Side, Set<string>>;
+interface Project {
+  path: string;
+  dependencies?: Record<string, Package>;
+  optionalDependencies?: Record<string, Package>;
+}
+interface Package extends Project {
+  resolved: string;
+  from: string;
+  version: string;
+}
+type Graphs = Partial<Record<Side, Project[]>>;
 interface Lock {
-  importers: Record<string, { dependencies?: Record<string, { version: string }> }>;
-  packages: Record<string, unknown>;
-  snapshots: Record<string, unknown>;
+  importers: Record<
+    string,
+    { dependencies: Record<string, { specifier: string; version: string }> }
+  >;
+  packages: Record<string, object>;
+  snapshots: Record<string, object>;
 }
 
-export function combinedLock(inputs: Partial<Record<Side, string>>): Lock {
+// Let pnpm resolve each side independently. Even the same parent version can resolve to
+// different children. The advisory API needs only unique package/version pairs per side.
+export function combinedLock(inputs: Graphs): Lock {
   const lock: Lock = { importers: {}, packages: {}, snapshots: {} };
-  for (const [side, input] of Object.entries(inputs)) {
-    // pnpm 12 puts the package manager in its own document before the workspace graph.
-    const docs = parseAllDocuments(input);
-    assert(
-      docs.every((doc) => doc.errors.length === 0),
-      "Invalid lockfile",
+  for (const [side, projects] of Object.entries(inputs)) {
+    const root = projects.find(
+      (project) => project.dependencies?.["semver"] && project.path.endsWith("/" + side),
     );
-    const projects = docs
-      .map((doc) => doc.toJS())
-      .filter((doc) => doc?.importers?.["."]?.dependencies);
-    assert.equal(projects.length, 1, "Expected one project lockfile");
-    const project = projects[0] as Lock;
-    const version = project.importers["."]?.dependencies?.["semver"]?.version;
-    assert(version && project.snapshots?.[`semver@${version}`], "Missing root semver dependency");
-    for (const [path, importer] of Object.entries(project.importers)) {
-      lock.importers[path === "." ? side : `${side}/${path}`] = importer;
-    }
-    for (const section of ["packages", "snapshots"] as const) {
-      for (const [key, value] of Object.entries(project[section])) {
-        assert(
-          !Object.hasOwn(lock[section], key) || isDeepStrictEqual(lock[section][key], value),
-          `Conflicting lockfile entries for ${key}`,
-        );
-        lock[section][key] = value;
+    const semver = root?.dependencies?.["semver"]?.version;
+    assert(semver, "Missing root semver dependency");
+    const versions = new Map<string, Set<string>>();
+    function visit(project: Project): void {
+      for (const child of [
+        ...Object.values(project.dependencies ?? {}),
+        ...Object.values(project.optionalDependencies ?? {}),
+      ]) {
+        const { from, version } = child;
+        assert(from && version && child.resolved, "Unresolved dependency");
+        const seen = versions.get(from) ?? new Set<string>();
+        if (!seen.has(version)) {
+          // Separate importers let pnpm audit multiple versions of the same package.
+          const importer = (lock.importers[side + "/" + seen.size] ??= {
+            dependencies: Object.create(null),
+          });
+          importer.dependencies[from] = { specifier: version, version };
+          lock.packages[from + "@" + version] = { resolution: { tarball: child.resolved } };
+          lock.snapshots[from + "@" + version] = {};
+          seen.add(version);
+          versions.set(from, seen);
+        }
+        // Repeated nodes may have different peer contexts. pnpm truncates cycles.
+        visit(child);
       }
     }
-    console.log(
-      `${side}: ${Object.keys(project.importers).length} importers, root semver@${version}`,
-    );
+    for (const project of projects) visit(project);
+    const count = [...versions.values()].reduce((sum, set) => sum + set.size, 0);
+    console.log(`${side}: ${projects.length} importers, ${count} packages, root semver@${semver}`);
   }
   return lock;
 }
@@ -148,7 +167,7 @@ export function introduced({ base, head }: Findings): string[] {
 }
 
 function run(root: string, base: string | undefined): void {
-  const inputs: Partial<Record<Side, string>> = {};
+  const inputs: Graphs = {};
   const tree = join(root, "trees");
   mkdirSync(join(tree, "control"), { recursive: true });
   writeFileSync(join(tree, "control/Dockerfile"), "FROM alpine:3.22\n");
@@ -162,7 +181,15 @@ function run(root: string, base: string | undefined): void {
     mkdirSync(dir);
     const input = execFileSync("git", ["archive", ref], { maxBuffer });
     execFileSync("tar", ["-x", "-C", dir], { input });
-    inputs[side] = readFileSync(join(dir, "pnpm-lock.yaml"), "utf8");
+    inputs[side] = retry(() =>
+      JSON.parse(
+        execFileSync(
+          "pnpm",
+          ["list", "--recursive", "--prod", "--lockfile-only", "--depth", "Infinity", "--json"],
+          { cwd: dir, maxBuffer, timeout: 120000, encoding: "utf8" },
+        ),
+      ),
+    );
   }
   const lock = combinedLock(inputs);
   writeFileSync(join(root, "pnpm-lock.yaml"), stringify({ lockfileVersion: "9.0", ...lock }));
@@ -174,7 +201,13 @@ function run(root: string, base: string | undefined): void {
       result.stdout.includes('"advisories"'),
       "pnpm audit failed to return an advisory report",
     );
-    return auditFindings(JSON.parse(result.stdout), result.status);
+    const report = JSON.parse(result.stdout) as Audit;
+    assert.equal(
+      report.metadata.totalDependencies,
+      Object.keys(lock.packages).length,
+      "Incomplete audit coverage",
+    );
+    return auditFindings(report, result.status);
   });
   const config = retry(() => {
     const result = spawnSync(
