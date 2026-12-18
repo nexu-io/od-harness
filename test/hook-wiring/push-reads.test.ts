@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HookIO } from "../../src/hook/runtime/io.ts";
+import { protectedSnapshot } from "../../src/hook/runtime/protected.ts";
 import { followedTags, pushReads, pushTargets } from "../../src/hook/runtime/push.ts";
 
 function counted(): { io: HookIO; calls: string[] } {
@@ -33,6 +34,59 @@ describe("real Git reads", () => {
     git("commit", "--allow-empty", "-qm", "initial");
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("resolves both Git directories once and stamps shared metadata only once", () => {
+    const { io, calls } = counted();
+    const snapshot = protectedSnapshot(io, { root, projectRoot: root, config: {} }, "linux");
+    expect(snapshot[".git/config"]).toBeDefined();
+    expect(snapshot["common Git directory/config"]).toBeUndefined();
+    expect(calls.filter((call) => call.startsWith("rev-parse"))).toEqual([
+      "rev-parse --path-format=absolute --git-dir --git-common-dir",
+    ]);
+  });
+
+  it("stamps both worktree and common metadata with a single rev-parse", () => {
+    const linked = path.join(root, "linked tree");
+    git("worktree", "add", "-q", "--detach", linked);
+    const dir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], {
+      cwd: linked,
+      encoding: "utf8",
+    }).trimEnd();
+    writeFileSync(path.join(dir, "config.worktree"), "[test]\nvalue = local\n");
+    const { io, calls } = counted();
+    const snapshot = protectedSnapshot(
+      io,
+      { root: linked, projectRoot: root, config: {} },
+      "linux",
+    );
+    expect(snapshot[".git/config.worktree"]).toBeDefined();
+    expect(snapshot["common Git directory/config"]).toBeDefined();
+    expect(calls.filter((call) => call.startsWith("rev-parse"))).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "preserves embedded newlines in Git directory names",
+    () => {
+      const nested = path.join(root, "line\nbreak");
+      git("init", "-q", nested);
+      const { io } = counted();
+      const snapshot = protectedSnapshot(
+        io,
+        { root: nested, projectRoot: nested, config: {} },
+        "linux",
+      );
+      expect(snapshot[".git/config"]).toBeDefined();
+      expect(snapshot["common Git directory/config"]).toBeUndefined();
+    },
+  );
+
+  it("rejects a truncated Git directory pair instead of skipping common metadata", () => {
+    const { io } = counted();
+    io.git = () => path.join(root, ".git") + "\n";
+    expect(() => protectedSnapshot(io, { root, projectRoot: root, config: {} }, "linux")).toThrow(
+      /invalid Git/i,
+    );
+  });
 
   it("reads the work tree check, branch and config once for both push checks of one decision", () => {
     const { io, calls } = counted();
