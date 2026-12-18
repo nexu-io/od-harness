@@ -326,7 +326,10 @@ best effort and leaves the hook decision unchanged if a record cannot be saved.
 Run `od-harness hooks report [--days N] [--format text|json]` to summarize
 the latest 1 to 14 UTC days, including today. `N` is a decimal integer. The
 default is 14 days and text output. The report groups records by agent,
-decision, and rule. The ratios use all recorded decisions and the agent's
+decision, and rule. Package script depth denials use `script-depth-deny` in
+the log and in full-mode command samples. The report counts them under
+`opaque-deny` in groups and rankings to keep totals comparable with older logs.
+The ratios use all recorded decisions and the agent's
 recorded decisions as denominators.
 The rule ranking counts denials, requests for approval, and allows with a
 notice. Run the report with `OD_HARNESS_HOOK_LOG=full` to display up to five
@@ -428,7 +431,9 @@ Paths are normalized (POSIX `/` and Windows `\` separators, `.` and `..` resolut
 PreToolUse requires a nonblank tool name and, for known tools, a nonblank command or target path.
 Writes require string content. Edits require both strings in each replacement pair, including
 legacy `MultiEdit` and Antigravity's single and `Edits` forms. Empty files and empty replacements
-are valid. `NotebookEdit` accepts `notebook_path` or `file_path` and can omit `new_source` for deletion.
+are valid. Claude Code's `NotebookEdit` accepts `notebook_path` or `file_path` and can omit
+`new_source` for deletion. Codex rejects `NotebookEdit` on either Pre route because it has no
+supported Codex edit target.
 
 For Codex `apply_patch`, PreToolUse requires the patch in `tool_input.command`.
 Only PostToolUse can fall back to `file_path`. The hook checks every file, including both ends of a move.

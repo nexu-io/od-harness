@@ -177,8 +177,9 @@ export function evaluateShellCommand(command: string, ctx: HookEvalContext): She
       continue;
     }
     if (seg.deny === true) {
+      const ruleId = seg.scriptDepthExceeded ? "script-depth-deny" : "opaque-deny";
       verdicts.push(
-        makeVerdict("opaque-deny", ctx, `Unanalyzable shell command (${seg.reason}) is denied.`, {
+        makeVerdict(ruleId, ctx, `Unanalyzable shell command (${seg.reason}) is denied.`, {
           opaqueFallback: true,
         }),
       );

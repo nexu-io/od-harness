@@ -588,7 +588,7 @@ describe("resolved package script depth", () => {
       expect(
         evaluateShellCommand(command, { ...ctx, config: readHarnessHooks(root) }).verdict,
       ).toMatchObject({
-        ruleId: "opaque-deny",
+        ruleId: "script-depth-deny",
         decision: "deny",
         reason: expect.stringContaining("package script"),
       });
@@ -611,7 +611,7 @@ describe("resolved package script depth", () => {
       { ...chain(8, "echo ok"), build: "echo build", [`${phase}build`]: "npm run step0" },
       "@fixture/ui",
     );
-    expect(run("npm -w @fixture/ui run build").ruleId).toBe("opaque-deny");
+    expect(run("npm -w @fixture/ui run build").ruleId).toBe("script-depth-deny");
   });
 
   it.each(["sh -c 'echo ok'", "(echo ok)"])("counts nested shells in scripts (%s)", (last) => {

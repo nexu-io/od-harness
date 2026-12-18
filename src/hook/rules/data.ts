@@ -324,6 +324,12 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
     category: "Kubernetes write without a safe explicit context",
     decisions: DENY_ALL,
   },
+  "script-depth-deny": {
+    id: "script-depth-deny",
+    row: "22",
+    category: "Package script exceeded the analysis depth",
+    decisions: DENY_ALL,
+  },
   "opaque-deny": {
     id: "opaque-deny",
     row: "22",

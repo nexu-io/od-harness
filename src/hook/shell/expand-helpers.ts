@@ -21,6 +21,7 @@ export function depthOverflow(raw: string, deny: boolean): OpaqueSegment {
     raw,
     reason: `${reason} in a package script. Shorten the chain or run the nested script directly`,
     deny: true,
+    scriptDepthExceeded: true,
   };
 }
 

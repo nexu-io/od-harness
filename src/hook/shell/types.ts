@@ -201,8 +201,10 @@ export interface AnalyzedCommand {
 export interface OpaqueSegment {
   readonly raw: string;
   readonly reason: string;
-  /** Denied outright (row 22 `opaque-deny`) instead of going through the keyword fallback. */
+  /** Denied outright (row 22) instead of going through the keyword fallback. */
   readonly deny?: boolean;
+  /** The depth limit interrupted analysis inside a resolved package script. */
+  readonly scriptDepthExceeded?: true;
 }
 
 export interface PipeToInterpreter {
