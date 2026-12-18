@@ -39,6 +39,12 @@ it("checks required IDs before running commands and rejects an empty selection",
   expectVerifyError([...strict, "--require-checks=lint-scope,"], "empty");
 });
 
+it("rejects duplicate check IDs in strict CI", () => {
+  config({ ...off, tests: [project, project] });
+  repo.commit();
+  expectVerifyError(strict, "Duplicate CI check IDs.");
+});
+
 it("treats failed preparation and skipped tests as unverified, even with other findings", () => {
   config({
     ...off,
@@ -88,8 +94,29 @@ it("rejects zero tests even when the command declares exit 1", () => {
   verify(strict, 1);
 });
 
-it("requires a readable Vitest report with executed tests and distinguishes failed assertions from setup", () => {
-  config({ ...off, tests: [{ id: "app", runner: "vitest", config: "absent.mjs" }] });
+it("treats exitCode in a Node assertion diff as a finding", () => {
+  config({ ...off, tests: [project] });
+  repo.write(
+    "app.test.mjs",
+    `import { test } from "node:test";
+     import assert from "node:assert/strict";
+     test("exit status", () => assert.deepEqual({ exitCode: 1 }, { exitCode: 2 }));`,
+  );
+  repo.commit();
+  expect(verify(strict, 1).checks.at(-1)).toMatchObject({ status: "failed", rawExit: 1 });
+});
+
+it.each([
+  ["const = ;", "SyntaxError"],
+  ['import "./missing-module.mjs";', "ERR_MODULE_NOT_FOUND"],
+])("reports the cause of a Node test file crash (%s)", (source, cause) => {
+  config({ ...off, tests: [project] });
+  repo.write("app.test.mjs", source);
+  repo.commit();
+  expectVerifyError(strict, cause);
+});
+
+function linkVitest(): void {
   repo.write(".gitignore", "node_modules/\n");
   repo.commit();
   symlinkSync(
@@ -97,11 +124,28 @@ it("requires a readable Vitest report with executed tests and distinguishes fail
     path.join(repo.dir, "node_modules"),
     "junction",
   );
+}
+
+it.each(["beforeAll", "afterAll"])("reports the failed Vitest suite and %s error", (hook) => {
+  config({ ...off, tests: [{ id: "app", runner: "vitest" }] });
+  repo.write(
+    "app.test.mjs",
+    `import { it, ${hook} } from "vitest";
+     ${hook}(() => { throw Error("${hook} boom"); });
+     it("ok", () => {});`,
+  );
+  linkVitest();
+  expectVerifyError(strict, `app.test.mjs: ${hook} boom`);
+});
+
+it("requires a readable Vitest report with executed tests and distinguishes failed assertions from setup", () => {
+  config({ ...off, tests: [{ id: "app", runner: "vitest", config: "absent.mjs" }] });
+  linkVitest();
   verify(ci, 1);
   expectVerifyError(strict, "tests/app: error");
   config({ ...off, tests: [{ id: "app", runner: "vitest" }] });
-  repo.write("app.test.mjs", 'throw Error("setup")');
-  expectVerifyError(strict, "tests/app: error");
+  repo.write("app.test.mjs", 'throw Error("setup failed")');
+  expectVerifyError(strict, "app.test.mjs: setup failed");
   repo.write("app.test.mjs", 'import {it} from "vitest"; it("bad",()=>{throw Error()})');
   verify(strict, 1);
   repo.write("app.test.mjs", 'import {it} from "vitest"; it("ok",()=>{})');
@@ -125,6 +169,19 @@ it.each([
   const args = [...ci, "--skip", "lint-scope"];
   expect(run(["verify", ...args]).status).toBe(legacy);
   expectVerifyError([...args, "--strict-checks"], "Oxlint");
+});
+
+it("keeps unused Oxlint suppressions advisory in strict CI", () => {
+  config({ ...off, lint: true });
+  repo.write(".oxlintrc.json", '{"rules":{"no-debugger":"error"}}');
+  repo.write("src.ts", "export {}");
+  repo.write("oxlint-suppressions.json", '{"src.ts":{"no-debugger":{"count":1}}}');
+  repo.commit();
+  const lint = verify(strict, 0).checks.find((check) => check.id === "lint");
+  expect(lint).toMatchObject({
+    status: "passed",
+    notes: [expect.stringContaining("1 unused suppression")],
+  });
 });
 
 it("accepts valid Oxlint reports and emits annotations from the first scan", () => {
