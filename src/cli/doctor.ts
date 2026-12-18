@@ -1,5 +1,7 @@
 import { existsSync, lstatSync } from "node:fs";
 import path from "node:path";
+import { HookIO } from "../hook/runtime/io.ts";
+import { upgradeHookConfig } from "../hook/runtime/repository.ts";
 import {
   CODEX_HOOKS,
   HARNESS_PACKAGE,
@@ -14,6 +16,7 @@ import { declaredHarnessVersions } from "./harness-source.ts";
 import { checkGateTool } from "./gate-tools.ts";
 import { EnvironmentError } from "./git.ts";
 import { runInit } from "./init.ts";
+import { checkBreakingDefaults } from "./upgrade-defaults.ts";
 import { readVerifyConfig } from "./verify-config.ts";
 import type { TextOutcome } from "./diagnostic.ts";
 import { shellCommand } from "./verify-process.ts";
@@ -86,6 +89,7 @@ export async function runDoctor(
     notes.push(modeNote(hooks.mode));
     guardrails = guardrailStatus(root, hooks, installed, codexTrusted);
     notes.push(...guardrailLines(guardrails));
+    checkBreakingDefaults(root, hooks, notes);
   } catch (error) {
     // fail-open: The guardrail summary is advisory; doctor's checks above decide the exit code.
     notes.push(`Could not summarize guardrails (${(error as Error).message}).`);
@@ -104,7 +108,8 @@ export function runUpgradeDoctor(
   const root = projectRoot(cwd);
   const errors = checkInstallation(root);
   const verify = readVerifyConfig(root);
-  const notes = [modeNote(readHarnessHooks(root).mode)];
+  const { active, policy } = upgradeHookConfig(new HookIO(10_000), root);
+  const notes = [modeNote(policy.mode)];
   if (!errors.length) notes.push(`${HARNESS_PACKAGE} is installed at the declared version.`);
   for (const [gate, tool] of [
     ["clones", "jscpd"],
@@ -118,6 +123,7 @@ export function runUpgradeDoctor(
       errors.push(error.message);
     }
   }
+  checkBreakingDefaults(root, active, notes, { errors, policy });
   const markers = [
     ".codex/rules/od-harness.rules",
     ".agents/skills/od-pre-pr-review",

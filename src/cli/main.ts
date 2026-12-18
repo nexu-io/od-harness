@@ -85,7 +85,7 @@ Commands:
     [--base <ref>]           Check baseline eligibility at the merge base (default origin/main).
                              Extends base first. Repeat --preset to add presets in order.
   init [--check]             Generate repository agent configuration or check it without writing.
-  doctor --upgrade           Check installed gate tools and generated files without writing.
+  doctor --upgrade           Check tools, generated files and breaking defaults without writing.
     [--clones] [--unused]    Also check tools used outside verify.
   doctor                     Check the installed harness version and Codex hook trust, and
                              list each guardrail as configured, active and exercised.

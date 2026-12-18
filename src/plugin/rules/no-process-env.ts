@@ -268,7 +268,7 @@ export const noProcessEnv: RuleModule = {
       MemberExpression(node: TSESTree.MemberExpression) {
         if (propertyName(node) !== "env" || !isProcess(node.object)) return;
         if (!options.allowLauncherEnv) report(node);
-        else if (!isLauncherDefault(context, node, options.requireLauncherEnvParameter === true)) {
+        else if (!isLauncherDefault(context, node, options.requireLauncherEnvParameter !== false)) {
           reads.add(node);
         }
       },

@@ -76,7 +76,7 @@ export function analyzeShellCommand(
   command: string,
   initialCwd: string,
   repoRoot?: string,
-  denyDeepPackageScripts = false,
+  denyDeepPackageScripts = true,
 ): ShellAnalysis {
   const commands: AnalyzedCommand[] = [];
   const envAssignments: AnalyzedEnvAssignment[] = [];

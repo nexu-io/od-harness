@@ -366,3 +366,37 @@ describe("guardrail summary", () => {
     ]);
   });
 });
+
+it("warns about each 0.9 transition setting without failing trust checks", async () => {
+  server();
+  repo.write(".harness/config.json", '{"hooks":{"denyDeepPackageScripts":false}}');
+  repo.write(
+    ".oxlintrc.json",
+    JSON.stringify({
+      rules: {
+        "od/no-process-env": [
+          "error",
+          { allowLauncherEnv: true, requireLauncherEnvParameter: false },
+        ],
+      },
+    }),
+  );
+  const result = await runDoctor(repo.dir);
+  expect(result.ok).toBe(true);
+  expect(result.notes).toContainEqual(
+    expect.stringMatching(/denyDeepPackageScripts.*deprecated.*0\.10/),
+  );
+  expect(result.notes).toContainEqual(
+    expect.stringMatching(/requireLauncherEnvParameter.*deprecated.*0\.10/),
+  );
+});
+
+it("keeps a malformed lint config advisory separate from a successful guardrail summary", async () => {
+  server();
+  repo.write(".oxlintrc.json", "{");
+  const result = await runDoctor(repo.dir);
+  expect(result.ok).toBe(true);
+  expect(result.guardrails.length).toBeGreaterThan(0);
+  expect(result.notes).toContain("Could not inspect .oxlintrc.json for launcher defaults.");
+  expect(result.notes.join("\n")).not.toContain("Could not summarize guardrails");
+});

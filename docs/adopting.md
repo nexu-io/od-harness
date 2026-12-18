@@ -79,6 +79,7 @@ Create `.oxlintrc.json` at the repository root:
 ```
 
 - Presets: always `base`; add `platform-boundary` where shell and product code share the repository (od-platform, the openmotion pilot branch, opengame); add `product` in product packages.
+- Extend `node-runtime` after `base` for Node launchers. In 0.9, `const env = options.env ?? process.env` requires an `options` parameter of the nearest function. See [launcher options](rules/no-process-env.md#require-a-launcher-parameter) for the paths and temporary override.
 - `od/no-product-literal` and `od/no-product-token` default to the full product names (`opengame`, `openmotion`), because the short IDs `game` and `motion` are also ordinary words in product code. Platform repositories that use the short IDs as product identities (manifest `name`, `/api/<name>/`) configure both rules under `rules` in the root lint config.
 
   ```json

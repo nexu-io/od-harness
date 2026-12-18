@@ -47,7 +47,7 @@ The env registry module is exempted with an `overrides` entry in the lint config
 
 This permits three launcher patterns.
 
-- Inject the whole environment as a parameter default (including `{ env = process.env }`) or use `const env = options.env ?? process.env`.
+- Inject the whole environment as a parameter default (including `{ env = process.env }`) or use `const env = options.env ?? process.env` with a parameter of the nearest function.
 - Default a parameter to `process.env.PATH`, optionally with `|| ""` or `?? ""`.
 - Pass `env: process.env` or spread the environment into a child process's `env` object, inline or in a local `const` object. The same object can rebuild `PATH` from `process.env.PATH`.
 
@@ -60,7 +60,16 @@ The rule matches the final call name (`spawn`, `exec`, `execFile`, their synchro
 
 ### Require a launcher parameter
 
-`requireLauncherEnvParameter` defaults to `false` and only affects the `const env = options.env ?? process.env` fallback when `allowLauncherEnv` is enabled. The `node-runtime` preset keeps the default. To opt in, add a later override with both options. Include any custom `registry` in that override too.
+In 0.9, `requireLauncherEnvParameter` defaults to `true`, including in `node-runtime`. It affects only the `const env = options.env ?? process.env` fallback with `allowLauncherEnv` enabled. Move the default into a function parameter or pass the environment explicitly.
+
+```ts
+function launch(options: { env?: NodeJS.ProcessEnv } = {}) {
+  const env = options.env ?? process.env;
+  return spawn(binary, args, { env });
+}
+```
+
+To restore the previous behavior during [migration](../upgrading.md#breaking-in-09), add a later override with both options. Repeat any custom `registry`. The `false` setting is deprecated and removal is planned no earlier than 0.10.
 
 ```json
 {
@@ -68,7 +77,7 @@ The rule matches the final call name (`spawn`, `exec`, `execFile`, their synchro
   "rules": {
     "od/no-process-env": [
       "error",
-      { "allowLauncherEnv": true, "requireLauncherEnvParameter": true }
+      { "allowLauncherEnv": true, "requireLauncherEnvParameter": false }
     ]
   }
 }

@@ -51,7 +51,7 @@ function toView(config: unknown): RuleView {
   };
 }
 
-const isOn = (setting: unknown): boolean => {
+export const isOn = (setting: unknown): boolean => {
   const severity = Array.isArray(setting) ? setting[0] : setting;
   return severity !== undefined && !["off", "allow", 0, "0"].includes(severity as string | number);
 };
@@ -194,7 +194,7 @@ export function ruleChanges(cwd: string, commit: string, lintConfig: string): Ru
   };
 }
 
-const launcherPaths = ["**/desktop/src/**", "**/electron/**", "**/launchers/**"];
+export const launcherPaths: string[] = ["**/desktop/src/**", "**/electron/**", "**/launchers/**"];
 
 // A single file cannot replace a whole launcher override. A glob rooted in a
 // different directory still leaves the top-level launcher uncovered. Treat

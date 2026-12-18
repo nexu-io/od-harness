@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, expect, it } from "vitest";
+import { childEnv } from "../../src/cli/child-env.ts";
 import { repo } from "./repo-fixture.ts";
 import { run } from "./verify-fixture.ts";
 
@@ -130,4 +131,258 @@ it("makes jscpd usage visible to unused through the documented verify script", (
   );
   const ok = run(args);
   expect(ok.status, ok.stderr).toBe(0);
+});
+
+it("previews script and launcher changes without running scripts, plugins or modifying files", () => {
+  const scripts = Object.fromEntries(
+    Array.from({ length: 9 }, (_, i) => [
+      "s" + i,
+      i === 8 ? "touch should-not-run" : "npm run s" + (i + 1),
+    ]),
+  );
+  repo.write(
+    "packages/ui/package.json",
+    JSON.stringify({ scripts: { ...scripts, loop: "npm run loop" } }),
+  );
+  repo.write("bad/package.json", "{");
+  repo.write("desktop/src/start.ts", "const cfg = {};\nconst env = cfg.env ?? process.env;");
+  repo.write("electron/skip.ts", "const env = cfg.env ?? process.env;");
+  repo.write("web/start.ts", "const env = cfg.env ?? process.env;");
+  const preset = "./node_modules/@opendesignai/harness/presets/node-runtime.json";
+  const config = {
+    extends: [preset],
+    jsPlugins: ["./missing-plugin.js"],
+    overrides: [{ files: ["electron/skip.ts"], rules: { "od/no-process-env": "off" } }],
+  };
+  repo.write(".oxlintrc.json", JSON.stringify(config).replace(/}$/, ", // launcher policy\n}"));
+  repo.commit();
+  const before = doctor();
+  expect(before.status, before.stderr).toBe(1);
+  expect(before.stderr).toContain('packages/ui/package.json (scripts["s0"])');
+  expect(before.stderr).toContain("Split the chain or call an inspectable sub-script directly");
+  expect(before.stderr).toContain("hooks.denyDeepPackageScripts=false");
+  expect(before.stderr).toContain("desktop/src/start.ts:2 od/no-process-env");
+  expect(before.stderr).toContain(
+    "Move the env default into a function parameter or pass env explicitly",
+  );
+  expect(before.stderr).toContain("requireLauncherEnvParameter=false");
+  expect(before.stderr).not.toMatch(/s1"|loop|skip.ts|web\/start/);
+  expect(repo.git("status", "--porcelain")).toBe("");
+
+  repo.write(".harness/config.json", '{"hooks":{"denyDeepPackageScripts":false}}');
+  const split = doctor();
+  expect(split.status).toBe(1);
+  expect(split.stderr).not.toContain("pre-bash");
+  expect(split.stderr).toContain("desktop/src/start.ts");
+  repo.write(
+    ".oxlintrc.json",
+    JSON.stringify({
+      ...config,
+      overrides: [
+        ...config.overrides,
+        {
+          files: ["desktop/src/**"],
+          rules: {
+            "od/no-process-env": [
+              "error",
+              { allowLauncherEnv: true, requireLauncherEnvParameter: false },
+            ],
+          },
+        },
+      ],
+    }),
+  );
+  const after = doctor();
+  expect(after.status, after.stderr).toBe(0);
+  expect(after.stdout).toContain("hooks.denyDeepPackageScripts: false is deprecated");
+  expect(after.stdout).toContain("requireLauncherEnvParameter: false is deprecated");
+  expect(after.stdout).toContain("no earlier than 0.10");
+  expect(after.stdout).toContain("desktop/src/start.ts:2");
+  expect(after.stdout).toContain('scripts["s0"]');
+});
+
+it("checks custom launcher overrides, lexical shadowing and multiline defaults", () => {
+  repo.write(
+    ".oxlintrc.json",
+    JSON.stringify({
+      ignorePatterns: ["bin/ignored.ts"],
+      overrides: [
+        {
+          files: ["bin/**"],
+          rules: { "od/no-process-env": ["error", { allowLauncherEnv: true }] },
+        },
+      ],
+    }),
+  );
+  repo.write("bin/ignored.ts", "const env = get().env ?? process.env;");
+  repo.write(
+    "bin/pass.ts",
+    [
+      "function run(o = {}) { const env = o.env ?? process.env; }",
+      "const start = ({o}) => { const env = o.env ?? process.env; };",
+      "function other(process) { const env = get().env ?? process.env; }",
+      "function inject(env = process.env, path = process.env.PATH) {}",
+      "spawn(app, {env: process.env});",
+      "// const env = options.env ?? process.env;",
+    ].join("\n"),
+  );
+  expect(doctor().status).toBe(0);
+  repo.write(
+    "bin/start.ts",
+    [
+      "import p from 'node:process';",
+      "function run(o) { { const o = {}; const env = o.env ?? process.env; } }",
+      "function start(o) { return () => { const env = o.env ?? process.env; }; }",
+      "const env = get()['env'] ??",
+      "  p.env;",
+    ].join("\n"),
+  );
+  const result = doctor();
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr.match(/bin\/start.ts:\d/g)).toEqual([
+    "bin/start.ts:2",
+    "bin/start.ts:3",
+    "bin/start.ts:5",
+  ]);
+});
+
+it("applies Oxlint directory ignores to tracked launcher files at component boundaries", () => {
+  repo.write(
+    ".oxlintrc.json",
+    JSON.stringify({
+      extends: ["./node_modules/@opendesignai/harness/presets/node-runtime.json"],
+      ignorePatterns: ["legacy", "vendor/", "/generated", "sub/path", "**/dist/**"],
+      overrides: [
+        {
+          files: ["custom/**"],
+          rules: { "od/no-process-env": ["error", { allowLauncherEnv: true }] },
+        },
+      ],
+    }),
+  );
+  const source = "const cfg = {}; const env = cfg.env ?? process.env;";
+  for (const file of [
+    "legacy/desktop/src/a.ts",
+    "vendor/electron/b.ts",
+    "app/vendor/launchers/b.ts",
+    "app/legacy/launchers/b.ts",
+    "generated/electron/a.ts",
+    "sub/path/electron/a.ts",
+    "dist/launchers/a.ts",
+  ])
+    repo.write(file, source);
+  repo.commit();
+  const clean = doctor();
+  expect(clean.status, clean.stderr).toBe(0);
+  for (const file of [
+    "launchers/c.ts",
+    "custom/d.ts",
+    "notlegacy/electron/e.ts",
+    "app/generated/electron/f.ts",
+    "app/sub/path/electron/g.ts",
+  ])
+    repo.write(file, source);
+  const result = doctor();
+  expect(result.status).toBe(1);
+  expect(result.stderr.match(/[\w/]+\.ts:1 od\/no-process-env/g)?.toSorted()).toEqual([
+    "app/generated/electron/f.ts:1 od/no-process-env",
+    "app/sub/path/electron/g.ts:1 od/no-process-env",
+    "custom/d.ts:1 od/no-process-env",
+    "launchers/c.ts:1 od/no-process-env",
+    "notlegacy/electron/e.ts:1 od/no-process-env",
+  ]);
+});
+
+it("recognizes wrapped process objects and string-named default imports without losing shadowing", () => {
+  repo.write(
+    ".oxlintrc.json",
+    JSON.stringify({ extends: ["./node_modules/@opendesignai/harness/presets/node-runtime.json"] }),
+  );
+  repo.write(
+    "electron/forms.ts",
+    [
+      'import { "default" as p, "other" as q } from "node:process";',
+      "const cfg: any = {};",
+      ...[
+        "(process as any)",
+        "process!",
+        "(process satisfies unknown)",
+        "(<any>process)",
+        "(globalThis as any).process",
+        "p",
+        "q",
+      ].map((obj) => "{ const env = cfg.env ?? " + obj + ".env; }"),
+      "function shadow(process: any) { const env = cfg.env ?? (process as any).env; }",
+      "function launch(cfg: any) { const env = cfg.env ?? (p as any).env; }",
+    ].join("\n"),
+  );
+  const result = doctor();
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr.match(/forms\.ts:\d+/g)).toEqual(
+    [3, 4, 5, 6, 7, 8].map((line) => "forms.ts:" + line),
+  );
+});
+
+it("requires both the launch project and the linked checkout to opt out of script depth checks", () => {
+  const config = ".harness/config.json";
+  const off = '{"hooks":{"denyDeepPackageScripts":false}}';
+  const scripts = Object.fromEntries(
+    Array.from({ length: 9 }, (_, i) => ["s" + i, i === 8 ? "echo ok" : "npm run s" + (i + 1)]),
+  );
+  repo.write("package.json", JSON.stringify({ devDependencies: { [harness]: version }, scripts }));
+  repo.write(config, "{}");
+  repo.commit();
+  const linked = path.join(repo.dir, "linked checkout");
+  repo.git("worktree", "add", "-q", "--detach", linked, "HEAD");
+  symlinkSync(path.join(repo.dir, "node_modules"), path.join(linked, "node_modules"), "junction");
+  repo.write("linked checkout/" + config, off);
+  const preview = (launch = "") =>
+    spawnSync(process.execPath, [cli, "doctor", "--upgrade"], {
+      cwd: linked,
+      encoding: "utf8",
+      env: childEnv({ CLAUDE_PROJECT_DIR: launch }),
+    });
+  for (const launch of [repo.dir, ""]) {
+    const result = preview(launch);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain('scripts["s0"]');
+    expect(result.stderr).toContain("both the launch project and the active checkout");
+    expect(result.stdout).not.toContain('scripts["s0"]');
+  }
+  const direct = preview(linked);
+  expect(direct.status, direct.stderr).toBe(0);
+  expect(direct.stdout).toContain('scripts["s0"]');
+  repo.write(config, off);
+  const both = preview(repo.dir);
+  expect(both.status, both.stderr).toBe(0);
+  expect(both.stdout).toContain('scripts["s0"]');
+  repo.remove(config);
+  const missing = preview(repo.dir);
+  expect(missing.status).toBe(2);
+  expect(missing.stderr).toContain("Tracked .harness/config.json is missing");
+  repo.write(config, off);
+  repo.remove("linked checkout/" + config);
+  expect(preview().status).toBe(2);
+});
+
+it("ignores disabled launcher tuples and fails upgrade inspection on invalid lint JSON", () => {
+  repo.write(
+    ".oxlintrc.json",
+    JSON.stringify({
+      rules: {
+        "od/no-process-env": [
+          "off",
+          { allowLauncherEnv: true, requireLauncherEnvParameter: false },
+        ],
+      },
+    }),
+  );
+  repo.write("launcher.ts", "const env = cfg.env ?? process.env;");
+  const disabled = doctor();
+  expect(disabled.status, disabled.stderr).toBe(0);
+  expect(disabled.stdout).not.toMatch(/deprecated|launcher\.ts/);
+  repo.write(".oxlintrc.json", "{");
+  const invalid = doctor();
+  expect(invalid.status).toBe(2);
+  expect(invalid.stderr).toContain("Could not inspect .oxlintrc.json for launcher defaults.");
 });
