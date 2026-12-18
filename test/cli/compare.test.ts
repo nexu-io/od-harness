@@ -48,7 +48,11 @@ it("accepts identical reports when the CI branch tip equals HEAD", () => {
   vi.stubEnv("CI", "true");
   vi.stubEnv("GITHUB_EVENT_NAME", "workflow_dispatch");
   expect(compare([hit()], [hit()])).toBe(0);
-  expect(report()).toMatchObject({ base, head: base, incremental: { blocked: false, growth: [] } });
+  expect(report()).toMatchObject({
+    base,
+    head: base,
+    incremental: { blocked: false, growth: [] },
+  });
 });
 
 it.each(["HEAD", "HEAD~0", "@"])(
@@ -102,7 +106,11 @@ it("follows committed Git renames from the fork point, ignoring staged moves", (
   expect(compare([hit()], [hit("new name.ts")])).toBe(0);
   expect(report()).toMatchObject({ base, head });
   expect(compare([hit()], [hit("new name.ts"), hit("new name.ts", 2)])).toBe(1);
-  expect(report().incremental.growth[0]).toMatchObject({ before: 1, after: 2, added: 1 });
+  expect(report().incremental.growth[0]).toMatchObject({
+    before: 1,
+    after: 2,
+    added: 1,
+  });
 });
 
 it("does not give a copy the original allowance", () => {
@@ -146,7 +154,10 @@ it("does not enforce growth in shadow mode", () => {
     }),
   );
   expect(compare([], [hit()], "--side-by-side", "verify.json")).toBe(0);
-  expect(report().withIncrementalLint).toEqual({ blocked: true, failedChecks: ["lint"] });
+  expect(report().withIncrementalLint).toEqual({
+    blocked: true,
+    failedChecks: ["lint"],
+  });
 });
 
 it.each([
@@ -185,9 +196,88 @@ it("rejects failed or inconsistent verify reports in shadow mode", () => {
   for (const status of ["error", "failed"]) {
     repo.write(
       "v.json",
-      JSON.stringify({ base, checks: [{ id: "lint", status, diagnostics: [] }], exitCode: 0 }),
+      JSON.stringify({
+        base,
+        checks: [{ id: "lint", status, diagnostics: [] }],
+        exitCode: 0,
+      }),
     );
     expect(compare([], [], "--side-by-side", "v.json")).toBe(2);
   }
   expect(console.log).not.toHaveBeenCalled();
+});
+
+it("does not credit a renamed file's counts to a stale copy of its old path", () => {
+  repo.git("checkout", "-qb", "topic");
+  repo.move("a.ts", "moved.ts");
+  repo.commit();
+  expect(compare([hit(), hit()], [hit("moved.ts"), hit("moved.ts")])).toBe(0);
+  expect(compare([hit(), hit()], [hit("moved.ts"), hit("moved.ts"), hit(), hit()])).toBe(1);
+  expect(report().incremental.growth).toEqual([
+    { file: "a.ts", rule: "od/no-raw-fetch", before: 0, after: 2, added: 2 },
+  ]);
+});
+
+it("follows edited renames past diff.renameLimit", () => {
+  repo.write("c.ts", lines(30));
+  repo.commit();
+  repo.git("checkout", "-qb", "topic");
+  repo.git("config", "diff.renameLimit", "1");
+  repo.move("a.ts", "a2.ts");
+  repo.move("c.ts", "c2.ts");
+  repo.write("a2.ts", `${lines(20)}\n// edited`);
+  repo.write("c2.ts", `${lines(30)}\n// edited`);
+  repo.commit();
+  expect(compare([hit(), hit("c.ts")], [hit("a2.ts"), hit("c2.ts")])).toBe(0);
+});
+
+it("lists growth sorted by file and rule", () => {
+  expect(
+    compare([], [hit("b.ts", 1, "no-debugger"), hit("b.ts"), hit("a.ts", 1, "no-debugger"), hit()]),
+  ).toBe(1);
+  expect(
+    report().incremental.growth.map(({ file, rule }: { file: string; rule: string }) => [
+      file,
+      rule,
+    ]),
+  ).toEqual([
+    ["a.ts", "no-debugger"],
+    ["a.ts", "od/no-raw-fetch"],
+    ["b.ts", "no-debugger"],
+    ["b.ts", "od/no-raw-fetch"],
+  ]);
+});
+
+it.each([
+  { ok: true, diagnostics: [], summary: "1 files checked" },
+  { diagnostics: [], number_of_files: -1 },
+  { diagnostics: [], number_of_rules: "3" },
+])("rejects reports that are not Oxlint JSON %j", (input) => {
+  repo.write("r.json", JSON.stringify(input));
+  expect(
+    main(
+      ["compare", "--base", "main", "--base-report", "r.json", "--head-report", "r.json"],
+      repo.dir,
+    ),
+  ).toBe(2);
+  expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Oxlint JSON"));
+  expect(console.log).not.toHaveBeenCalled();
+});
+
+it("accepts Oxlint's own report metadata", () => {
+  repo.write(
+    "r.json",
+    JSON.stringify({
+      diagnostics: [],
+      number_of_files: 2,
+      number_of_rules: 90,
+      threads_count: 4,
+    }),
+  );
+  expect(
+    main(
+      ["compare", "--base", "main", "--base-report", "r.json", "--head-report", "r.json"],
+      repo.dir,
+    ),
+  ).toBe(0);
 });

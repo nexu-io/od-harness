@@ -392,10 +392,11 @@ function renamePairs(
 
 /**
  * Files Git sees as renamed between `commit` and `head` (defaulting to the working tree),
- * as new path → old path relative to `cwd`.
+ * as new path → old path relative to `cwd`, without Git's limit on the number of files it
+ * compares (`diff.renameLimit`).
  */
 export function renamesSince(cwd: string, commit: string, head?: string): Map<string, string> {
-  return renamePairs(cwd, commit, ["--find-renames"], head);
+  return renamePairs(cwd, commit, ["--find-renames", "-l0"], head);
 }
 
 /**

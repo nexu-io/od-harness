@@ -36,18 +36,23 @@ od-harness compare --base origin/main --base-report base.json \
 The JSON result includes the resolved `base` and `head` and three decisions.
 
 - `verify` lists the actual failed checks and their diagnostic locations.
-- `incremental.growth` lists each growing file and rule, with `before`,
-  `after` and `added` counts. Its `blocked` flag covers lint growth alone.
+- `incremental.growth` lists each growing file and rule, sorted by file and
+  then rule, with `before`, `after` and `added` counts. Its `blocked` flag covers lint growth alone.
 - `withIncrementalLint` projects which checks would fail if only the lint
   check were replaced. It preserves failures such as size and ratchet.
 
 Shadow mode exits 0 for either decision. Omit `--side-by-side verify.json` to
 enforce lint growth alone (exit 1 for growth, 0 otherwise). Both modes exit 2
 for usage errors, unreadable or invalid reports, file-less diagnostics, a
-mismatched verify base or an unavailable Git comparison.
+mismatched verify base or an unavailable Git comparison. A report with
+`checks` or `ok` (the JSON of `verify` or another `od-harness` gate) is not an
+Oxlint report, and neither is one whose `number_of_files` or `number_of_rules`
+is not a non-negative integer.
 
 A file going from two hits to three for one rule adds one, even if all
 three locations changed. Equal-count replacements pass. Fixes in another
 file or under another rule cannot offset growth. A Git rename
-(`git diff -M` between the committed snapshots) carries the old counts to
-the new path. Copies and transfers between existing files get no such credit.
+(`git diff -M -l0` between the committed snapshots, without Git's
+`diff.renameLimit`) carries the old counts to the new path. A head report
+that still lists the old path gets no credit for it there. Copies and
+transfers between existing files get no such credit.
