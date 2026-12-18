@@ -42,6 +42,14 @@ Fetch full history with `fetch-depth: 0`. Verify, size and ratchet report the ac
 
 For a GitHub Actions **branch push**, pass the event’s `before` SHA as `--base`. The CLI verifies the event ref, the checked-out `HEAD` against `after` and `GITHUB_SHA`, and the supplied commit against `before`. A force push can undo a reduction or remove an API, so all verify checks use that exact previous tip even when the histories diverge. A missing or unverifiable event base exits 2. Fetch the previous commit explicitly if a force push left it outside the fetched history.
 
+The reusable workflow can resolve the comparison for standalone `clones`, `unused` and `openapi-compat` before any gate runs. In a workflow with multiple triggers, restrict this option to events that supply a base. This example enables it for pull requests and merge queues in the calling job’s `with` block.
+
+```yaml
+resolve-comparison-base: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+```
+
+With this option enabled, the workflow exits 2 if the event has no base (a first push or manual dispatch) or if the resolved comparison equals `HEAD` (for example, an empty PR at the target tip). Even a force-push rollback requires a distinct comparison. A verified branch push uses the previous tip directly, so a rollback can satisfy this requirement even when the merge base is `HEAD`. Outside a branch push, `verify --ci --base <ref>` allows an explicit integration ref whose merge base is `HEAD`.
+
 For a **release tag** or a manual check on main, `od-harness verify --ci --base origin/main` uses the merge base. A branch, tag or commit SHA can also serve as the integration ref. When the checkout is at the tip of main or already in its history, that commit is `HEAD`. A clean checkout has no changes to report. Verify still runs the configured CI checks, including full lint and project commands. To check what the release commit introduced, use `--base HEAD^`.
 
 For a **manual run** with an exact base, fetch a distinct commit and pass its full SHA to compare directly, including across separate histories.

@@ -1,6 +1,8 @@
 # od-harness clones
 
-No new duplicated code. `od-harness clones --base <ref>` runs [jscpd](https://github.com/kucherenko/jscpd) on the working tree and on the base commit (in CI: `"$HARNESS_BASE_REF"`, the PR base) and fails when this change adds a clone. Clones the base already has are tolerated; there is no baseline file to maintain.
+No new duplicated code. `od-harness clones --base <ref>` runs [jscpd](https://github.com/kucherenko/jscpd) on the working tree and on the base commit and fails when this change adds a clone. Clones the base already has are tolerated; there is no baseline file to maintain.
+
+The reusable workflow passes `HARNESS_BASE_REF` (the event base) to standalone `clones` by default. With [`resolve-comparison-base: true`](verify.md#choosing-a-base-in-ci), it passes `HARNESS_COMPARISON_BASE` instead. Extra commands can read the original event SHA in both `HARNESS_EVENT_BASE_REF` and `HARNESS_BASE_REF`.
 
 Only projects running `clones` need the optional peer `jscpd`. Install exactly 5.4.3 with `pnpm add -D -E jscpd@5.4.3` or `npm install -D -E jscpd@5.4.3` and commit the lockfile. The CLI loads it when this check runs. A missing or incompatible version exits 2, including in `verify`.
 
