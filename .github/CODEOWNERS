@@ -17,3 +17,11 @@ pnpm-workspace.yaml @heggria
 src/cli/child-env.ts @heggria
 src/cli/*sandbox* @heggria
 src/hook/** @heggria
+
+# Gate implementation, regression suite and review guidance
+scripts/security-scan.ts @heggria
+test/security/** @heggria
+.semgrepignore @heggria
+.github/CODEOWNERS @heggria
+.github/security-gate.md @heggria
+AGENTS.md @heggria

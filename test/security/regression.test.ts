@@ -27,19 +27,21 @@ describe("reviewerEnv subprocess secret isolation", () => {
     expect(env["NODE_V8_COVERAGE"]).toBeUndefined();
   });
 
-  it("withholds cloud provider credentials unless the provider selector is enabled", () => {
-    vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", "0");
+  it.each([
+    ["none", false, false],
+    ["BEDROCK", true, false],
+    ["MANTLE", true, false],
+    ["FOUNDRY", false, true],
+  ] as const)("isolates credentials with %s selected", (selected, aws, foundry) => {
+    for (const selector of ["BEDROCK", "MANTLE", "FOUNDRY"]) {
+      vi.stubEnv(`CLAUDE_CODE_USE_${selector}`, "0");
+    }
+    if (selected !== "none") vi.stubEnv(`CLAUDE_CODE_USE_${selected}`, "1");
     vi.stubEnv("AWS_BEARER_TOKEN_BEDROCK", "test_dummy_key_bedrock");
-    vi.stubEnv("CLAUDE_CODE_USE_FOUNDRY", "");
     vi.stubEnv("ANTHROPIC_FOUNDRY_API_KEY", "test_dummy_key_foundry");
 
-    const disabledEnv = reviewerEnv();
-    expect(disabledEnv["AWS_BEARER_TOKEN_BEDROCK"]).toBeUndefined();
-    expect(disabledEnv["ANTHROPIC_FOUNDRY_API_KEY"]).toBeUndefined();
-
-    vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
-    const enabledEnv = reviewerEnv();
-    expect(enabledEnv["AWS_BEARER_TOKEN_BEDROCK"]).toBe("test_dummy_key_bedrock");
-    expect(enabledEnv["ANTHROPIC_FOUNDRY_API_KEY"]).toBeUndefined();
+    const env = reviewerEnv();
+    expect(env["AWS_BEARER_TOKEN_BEDROCK"]).toBe(aws ? "test_dummy_key_bedrock" : undefined);
+    expect(env["ANTHROPIC_FOUNDRY_API_KEY"]).toBe(foundry ? "test_dummy_key_foundry" : undefined);
   });
 });

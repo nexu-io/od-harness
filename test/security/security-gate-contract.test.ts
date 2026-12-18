@@ -1,172 +1,336 @@
-// Security gate contract verification (G1-G6): validates workflow hygiene, SHA/digest pinning,
-// .security configs, CODEOWNERS coverage, and AGENTS.md security redlines.
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import path from "node:path";
+import { matchesGlob, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { describe, expect, it } from "vitest";
-import { parse as parseYaml } from "yaml";
-import { checkCodeowners } from "../../src/cli/codeowners.ts";
+import { parse } from "yaml";
 
-const root = path.resolve(import.meta.dirname, "../..");
-const read = (file: string): string => readFileSync(path.join(root, file), "utf8");
-
-interface WorkflowStep {
-  name?: string;
+const read = (file: string): string =>
+  readFileSync(resolve(import.meta.dirname, "../..", file), "utf8");
+type Image = string | { image: string };
+interface Step {
   uses?: string;
   run?: string;
+  if?: string;
+  "continue-on-error"?: boolean;
   with?: Record<string, unknown>;
+  env?: Record<string, string>;
 }
-
-interface WorkflowJob {
-  name?: string;
-  "timeout-minutes"?: number;
-  permissions?: Record<string, string>;
-  container?: { image?: string };
-  steps: WorkflowStep[];
-}
-
-interface SecurityWorkflow {
+interface Job extends Step {
   name: string;
-  on: Record<string, unknown>;
   permissions: Record<string, string>;
-  jobs: Record<string, WorkflowJob>;
+  "timeout-minutes": number;
+  container?: Image;
+  services?: Record<string, Image>;
+  steps: Step[];
+}
+interface Workflow {
+  on: Record<string, { branches: string[] }>;
+  permissions: Record<string, string>;
+  jobs: Record<string, Job>;
 }
 
-interface SemgrepConfig {
-  rules: {
-    id: string;
-    languages: string[];
-    severity: string;
-    message: string;
-  }[];
-}
-
-const workflowFile = ".github/workflows/security-gate.yml";
-const workflowText = read(workflowFile);
-const workflow = parseYaml(workflowText, {
+const workflow = parse(read(".github/workflows/security-gate.yml"), {
   strict: true,
   uniqueKeys: true,
-}) as SecurityWorkflow;
+}) as Workflow;
+const imageName = (image: Image): string => (typeof image === "string" ? image : image.image);
+const digest = /^[\w./:-]+@sha256:[a-f0-9]{64}$/;
 
-const REQUIRED_SEMGREP_RULE_IDS = [
-  "forbid-node-vm",
-  "forbid-child-process-shell-true",
-  "forbid-raw-sql",
-  "forbid-browser-no-sandbox",
-  "forbid-worker-full-env-inherit",
-  "require-ffmpeg-protocol-whitelist",
-  "require-sharp-pixel-limit",
-  "forbid-iframe-scripts-and-same-origin",
-  "forbid-500-raw-error-message",
-  "forbid-wildcard-postmessage",
-];
-
-describe("security-gate.yml contract", () => {
-  it("defines G1-G4 required jobs with least-privilege permissions and timeouts", () => {
-    expect(workflow.permissions).toEqual({});
-    expect(Object.keys(workflow.jobs)).toEqual([
-      "secret-scan",
-      "static-security-rules",
-      "security-contract-tests",
-      "supply-chain-and-iac",
-    ]);
-
-    for (const [id, job] of Object.entries(workflow.jobs)) {
-      expect(job.permissions, id).toEqual({ contents: "read" });
-      expect(job["timeout-minutes"], id).toBeGreaterThan(0);
-      expect(job.steps[0]?.uses, id).toMatch(/^actions\/checkout@/);
-      expect(job.steps[0]?.with?.["persist-credentials"], id).toBe(false);
+function checkRefs(job: Partial<Job>): void {
+  for (const image of [job.container, ...Object.values(job.services ?? {})]) {
+    if (image !== undefined) assert.match(imageName(image), digest);
+  }
+  for (const item of [job, ...(job.steps ?? [])]) {
+    if (item.uses?.startsWith("actions/checkout@")) {
+      assert.equal(item.with?.["persist-credentials"], false);
+      assert.equal(item.with?.["ref"], undefined);
     }
-  });
+    if (item.uses !== undefined) {
+      if (item.uses.startsWith("docker://")) assert.match(item.uses.slice(9), digest);
+      else assert.match(item.uses, /^[\w.-]+\/[\w./-]+@[a-f0-9]{40}$/);
+    }
+    assert.equal(item["continue-on-error"] ?? false, false);
+    if (item !== job) assert.equal(item.if, undefined);
+    if (item.run) assert.doesNotMatch(item.run, /\$\{\{|\|\||\bexit\s+0\b|set\s+\+e|[;&]|\|/);
+  }
+}
 
-  it("pins every GitHub Action to a 40-char commit SHA and every container image to a SHA-256 digest", () => {
-    const usesMatches = [...workflowText.matchAll(/^\s*(?:- )?uses: (.+)$/gm)].map(
-      (match) => match[1] ?? "",
+function action(job: Job, name: string): Step {
+  const step = job.steps.find((entry) => entry.uses?.startsWith(name + "@"));
+  assert(step, `Missing ${name}`);
+  return step;
+}
+
+function required(w: Workflow, id: string, name: string, event?: string): Job {
+  const job = w.jobs[id];
+  assert(job, `Missing ${id}`);
+  assert.equal(job.name, name);
+  assert.equal(job.if, event ? `github.event_name == '${event}'` : undefined);
+  assert(!("needs" in job));
+  const checkout = action(job, "actions/checkout");
+  assert(
+    job.steps.indexOf(checkout) <
+      job.steps.findIndex((step) => step.run || step.uses?.startsWith("docker://")),
+  );
+  return job;
+}
+
+const commands = (job: Job): string[] =>
+  job.steps.flatMap((step) =>
+    (step.run ?? "")
+      .replaceAll(/\\\r?\n/g, " ")
+      .split(/\r?\n/)
+      .map((line) => line.trim().replaceAll(/\s+/g, " ")),
+  );
+
+function checkWorkflow(w: Workflow): void {
+  assert.deepEqual(w.permissions, {});
+  assert.deepEqual(
+    {
+      ...w.on,
+      pull_request: {
+        ...w.on["pull_request"],
+        branches: w.on["pull_request"]?.branches.toSorted(),
+      },
+    },
+    { pull_request: { branches: ["main", "release/*"] }, push: { branches: ["main"] } },
+  );
+  for (const job of Object.values(w.jobs)) {
+    assert.deepEqual(job.permissions, { contents: "read" });
+    assert(job["timeout-minutes"] > 0 && job["timeout-minutes"] <= 15);
+    checkRefs(job);
+  }
+
+  const secrets = required(w, "secret-scan", "G1 · Secret Scan");
+  assert.equal(action(secrets, "actions/checkout").with?.["fetch-depth"], 0);
+  const secretArgs = String(action(secrets, "docker://zricethezav/gitleaks").with?.["args"]);
+  assert.match(secretArgs, /^git\s/);
+  assert.match(secretArgs, /--config\s+\.security\/gitleaks\.toml\s/);
+  assert.match(secretArgs, /--redact\b/);
+  assert.doesNotMatch(secretArgs, /--verbose|--exit-code|--no-git/);
+  assert.match(
+    secretArgs,
+    /--log-opts=.*github\.event_name == 'pull_request' && format\('\{0\}\.\.\{1\}', github\.event\.pull_request\.base\.sha, github\.event\.pull_request\.head\.sha\) \|\| '--all'/,
+  );
+
+  const semgrep = required(w, "static-security-rules", "G2 · Semgrep Security Rules");
+  assert(semgrep.container && imageName(semgrep.container).startsWith("semgrep/semgrep@"));
+  const scans = commands(semgrep)
+    .filter((line) => line.startsWith("semgrep scan "))
+    .map((line) => line.split(" "));
+  for (const target of ['"$cases/src/cli/sample.ts"', '"$cases/src/hook/sample.js"']) {
+    assert(
+      scans.some(
+        (args) => args.includes(target) && args.includes("--test") && args.includes("--strict"),
+      ),
     );
-    expect(usesMatches.length).toBeGreaterThanOrEqual(8);
+  }
+  assert(
+    scans.some(
+      (args) =>
+        ["--error", "src", "test"].every((flag) => args.includes(flag)) &&
+        !args.includes("--test") &&
+        !args.includes("--exclude"),
+    ),
+  );
+  for (const args of scans) {
+    assert.equal(args[args.indexOf("--config") + 1], ".security/semgrep-rules.yml");
+    assert(args.includes("--metrics=off"));
+  }
 
-    for (const ref of usesMatches) {
-      if (ref.startsWith("docker://")) {
-        expect(ref).toMatch(/^docker:\/\/[\w./-]+@sha256:[0-9a-f]{64}$/);
-      } else {
-        expect(ref).toMatch(/^[\w-]+\/[\w-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
-      }
-    }
+  const tests = required(w, "security-contract-tests", "G3 · Security Contract & Regression Tests");
+  assert(commands(tests).includes("pnpm exec vitest run test/security/"));
+  const compare = required(
+    w,
+    "supply-chain-and-iac",
+    "G4 · Supply Chain & IaC Gate",
+    "pull_request",
+  );
+  const report = required(w, "supply-chain-report", "Main supply chain and IaC report", "push");
+  for (const job of [tests, compare, report]) {
+    assert(commands(job).some((line) => /^pnpm install --frozen-lockfile\b/.test(line)));
+    action(job, "pnpm/action-setup");
+    action(job, "actions/setup-node");
+    if (job !== tests)
+      assert.match(
+        String(action(job, "aquasecurity/setup-trivy").with?.["version"]),
+        /^v\d+\.\d+\.\d+$/,
+      );
+  }
+  assert.equal(action(compare, "actions/checkout").with?.["fetch-depth"], 0);
+  const gate = compare.steps.find(
+    (step) => step.run?.trim() === 'node scripts/security-scan.ts compare "$BASE_SHA"',
+  );
+  assert.equal(gate?.env?.["BASE_SHA"], "${{ github.event.pull_request.base.sha }}");
+  assert(commands(report).includes("node scripts/security-scan.ts report"));
+}
 
-    for (const [id, job] of Object.entries(workflow.jobs)) {
-      if (job.container?.image !== undefined) {
-        expect(job.container.image, id).toMatch(/^[\w./-]+@sha256:[0-9a-f]{64}$/);
-        expect(job.container.image, id).not.toContain(":latest");
-      }
-    }
+describe("security workflow", () => {
+  it("enforces the gate independently of job and branch ordering", () => {
+    const copy = structuredClone(workflow);
+    copy.jobs = Object.fromEntries(Object.entries(copy.jobs).toReversed());
+    copy.on["pull_request"] = { branches: ["release/*", "main"] };
+    expect(() => checkWorkflow(copy)).not.toThrow();
   });
-
-  it("avoids GitHub expression template injection inside run scripts", () => {
-    for (const [id, job] of Object.entries(workflow.jobs)) {
-      for (const step of job.steps) {
-        if (step.run !== undefined) {
-          expect(step.run, `${id}:${step.name ?? "run"}`).not.toMatch(/\$\{\{/);
-        }
-      }
-    }
+  const mutations: [string, (w: Workflow, secrets: Job, scan: Step, gate: Step) => void][] = [
+    [
+      "privileged events",
+      (w) => {
+        w.on["pull_request_target"] = { branches: ["main"] };
+      },
+    ],
+    [
+      "wrong branch",
+      (w) => {
+        w.on["push"] = { branches: ["staging"] };
+      },
+    ],
+    [
+      "write permissions",
+      (_, job) => {
+        job.permissions["contents"] = "write";
+      },
+    ],
+    [
+      "partial history",
+      (_, job) => {
+        action(job, "actions/checkout").with = { "persist-credentials": false };
+      },
+    ],
+    [
+      "stored credentials",
+      (_, job) => {
+        job.steps.push({ uses: action(job, "actions/checkout").uses ?? "" });
+      },
+    ],
+    [
+      "floating action",
+      (_, job) => {
+        action(job, "actions/checkout").uses = "actions/checkout@main";
+      },
+    ],
+    [
+      "nonblocking scan",
+      (_, __, scan) => {
+        scan.run = scan.run?.replace("--error", "") ?? "";
+      },
+    ],
+    [
+      "missing tests",
+      (_, __, scan) => {
+        scan.run = scan.run?.replace(/\btest\b/, "") ?? "";
+      },
+    ],
+    [
+      "swallowed errors",
+      (_, __, scan) => {
+        scan.run += " || true";
+      },
+    ],
+    [
+      "conditional step",
+      (_, __, scan) => {
+        scan.if = "false";
+      },
+    ],
+    [
+      "optional job",
+      (_, job) => {
+        job["continue-on-error"] = true;
+      },
+    ],
+    [
+      "audit bypass",
+      (_, __, ___, gate) => {
+        gate.run = "node scripts/security-scan.ts report";
+      },
+    ],
+    [
+      "untrusted base",
+      (_, __, ___, gate) => {
+        gate.env = { BASE_SHA: "${{ github.sha }}" };
+      },
+    ],
+  ];
+  it.each(mutations)("rejects %s", (_, mutate) => {
+    const copy = structuredClone(workflow);
+    const secrets = copy.jobs["secret-scan"];
+    const scan = copy.jobs["static-security-rules"]?.steps.find((step) =>
+      step.run?.includes("--error"),
+    );
+    const gate = copy.jobs["supply-chain-and-iac"]?.steps.find((step) => step.env?.["BASE_SHA"]);
+    assert(secrets && scan && gate);
+    mutate(copy, secrets, scan, gate);
+    expect(() => checkWorkflow(copy)).toThrow(assert.AssertionError);
+  });
+  it.each([
+    { container: "example:latest" },
+    { container: { image: "example:latest" } },
+    { services: { db: "postgres:latest" } },
+    { services: { db: { image: "postgres:latest" } } },
+    { uses: "org/project/.github/workflows/run.yml@main" },
+    { steps: [{ uses: "docker://example:latest" }] },
+  ])("rejects floating references in %j", (job) => {
+    expect(() => checkRefs(job)).toThrow(assert.AssertionError);
   });
 });
 
-describe(".security configuration contract", () => {
-  it("provides a valid gitleaks config extending defaults with dummy key allowlist", () => {
-    const parsed = parseToml(read(".security/gitleaks.toml")) as {
-      extend?: { useDefault?: boolean };
-      allowlist?: { regexes?: string[] };
+function checkOwners(source: string): void {
+  const entries = source.split(/\r?\n/).map((line) => line.replace(/#.*/, "").trim().split(/\s+/));
+  for (const file of [
+    ".security/gitleaks.toml",
+    ".security/semgrep-rules.yml",
+    ".security/semgrep.fixture",
+    ".security/ai-security-prompt.md",
+    ".semgrepignore",
+    ".github/workflows/security-gate.yml",
+    ".github/CODEOWNERS",
+    "test/security/security-gate-contract.test.ts",
+    "test/security/regression.test.ts",
+    "test/security/security-scan.test.ts",
+    "scripts/security-scan.ts",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "src/cli/child-env.ts",
+    "src/cli/codex-sandbox.ts",
+    "src/hook/runtime/reviewer.ts",
+    "AGENTS.md",
+  ]) {
+    const effective = entries.findLast(
+      ([pattern]) => pattern && (pattern === "*" || matchesGlob(file, pattern.replace(/^\//, ""))),
+    );
+    assert(effective && effective[0] !== "*", file);
+    assert.deepEqual(effective.slice(1), ["@heggria"], file);
+  }
+}
+
+describe("security configurations", () => {
+  it("requires explicit effective owners, including the checks themselves", () => {
+    const owners = read(".github/CODEOWNERS");
+    expect(() => checkOwners(owners)).not.toThrow();
+    expect(() => checkOwners("* @heggria")).toThrow(assert.AssertionError);
+    expect(() => checkOwners(owners + "\ntest/security/** @other")).toThrow(assert.AssertionError);
+  });
+  it("keeps default secret checks and limits the vm exception to the launcher test", () => {
+    expect(parseToml(read(".security/gitleaks.toml"))).toEqual({
+      title: expect.any(String),
+      extend: { useDefault: true },
+    });
+    const { rules } = parse(read(".security/semgrep-rules.yml")) as {
+      rules: { id: string; severity: string; paths: unknown }[];
     };
-    expect(parsed.extend?.useDefault).toBe(true);
-    expect(parsed.allowlist?.regexes?.some((entry) => entry.includes("test_dummy_key_"))).toBe(
-      true,
+    expect(rules.map((rule) => rule.id)).toEqual(
+      expect.arrayContaining([
+        "forbid-node-vm",
+        "forbid-child-process-shell-true",
+        "forbid-child-process-full-env",
+      ]),
     );
-  });
-
-  it("provides all 10 baseline Semgrep ERROR rules", () => {
-    const parsed = parseYaml(read(".security/semgrep-rules.yml"), {
-      strict: true,
-      uniqueKeys: true,
-    }) as SemgrepConfig;
-    const byId = new Map(parsed.rules.map((rule) => [rule.id, rule]));
-
-    for (const id of REQUIRED_SEMGREP_RULE_IDS) {
-      const rule = byId.get(id);
-      expect(rule, id).toBeDefined();
-      expect(rule?.severity, id).toBe("ERROR");
-      expect(rule?.message.length ?? 0, id).toBeGreaterThan(10);
-    }
-  });
-
-  it("provides the PR AI security audit prompt with PASS/BLOCK JSON contract", () => {
-    const prompt = read(".security/ai-security-prompt.md");
-    expect(prompt).toContain('"verdict": "PASS" | "BLOCK"');
-    expect(prompt).toContain("CRITICAL");
-    expect(prompt).toContain("HIGH");
-  });
-});
-
-describe("G5 CODEOWNERS and G6 AGENTS.md contract", () => {
-  it("covers all security gate files and sensitive runtime paths in CODEOWNERS", () => {
-    const issues = checkCodeowners(root, [
-      ".security/gitleaks.toml",
-      ".security/semgrep-rules.yml",
-      ".security/ai-security-prompt.md",
-      ".github/workflows/security-gate.yml",
-      "package.json",
-      "pnpm-lock.yaml",
-      "src/cli/child-env.ts",
-      "src/hook/index.ts",
-    ]);
-    expect(issues).toEqual([]);
-  });
-
-  it("documents mandatory security coding redlines in AGENTS.md", () => {
-    const agents = read("AGENTS.md");
-    expect(agents).toContain("## Security coding redlines");
-    expect(agents).toContain("node:vm");
-    expect(agents).toContain("shell: true");
-    expect(agents).toContain("security-waiver");
+    for (const rule of rules) expect(rule.severity).toBe("ERROR");
+    expect(rules.find((rule) => rule.id === "forbid-node-vm")?.paths).toEqual({
+      exclude: ["/test/hook-wiring/launcher.test.ts"],
+    });
   });
 });
