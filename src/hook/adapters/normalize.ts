@@ -345,9 +345,8 @@ function normalizeCodexPayload(event: HookEventKind, payload: JsonRecord): Norma
       const filePath = asString(toolInput["file_path"]);
       if (filePath) editTargets = [{ path: filePath }];
     }
-  } else if (toolName && toolInput) {
-    if (isPreToolEvent(event) && CODEX_EDIT_TOOLS.has(toolName))
-      validateCcEdit(toolName, toolInput);
+  } else if (toolName && toolInput && CODEX_EDIT_TOOLS.has(toolName)) {
+    if (isPreToolEvent(event)) validateCcEdit(toolName, toolInput);
     editTargets = extractCcEditTargets(toolName, toolInput);
   }
 
@@ -361,7 +360,8 @@ function normalizeCodexPayload(event: HookEventKind, payload: JsonRecord): Norma
   if (
     isPreToolEvent(event) &&
     toolName !== null &&
-    CODEX_EDIT_TOOLS.has(toolName) &&
+    // A Claude-only edit name cannot supply a valid Codex target.
+    (CODEX_EDIT_TOOLS.has(toolName) || CC_EDIT_TOOLS.has(toolName)) &&
     (editTargets.length === 0 || editTargets.some(({ path }) => !path.trim()))
   ) {
     throw new HookPayloadError(

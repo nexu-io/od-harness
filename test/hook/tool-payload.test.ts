@@ -80,6 +80,16 @@ it.each([
   expect(target?.inserted ?? target?.contentHint).toBe("");
 });
 
+it("rejects NotebookEdit on both Codex Pre routes and never extracts a Codex notebook target", () => {
+  const notebook = payload("codex", "NotebookEdit", { notebook_path: "a.ipynb" });
+  for (const event of ["pre-bash", "pre-edit"] as const) {
+    expect(() => normalizeHookPayload("codex", event, notebook)).toThrow(
+      expect.objectContaining({ code: "MISSING_FIELD" }),
+    );
+  }
+  expect(normalizeHookPayload("codex", "post-tool", notebook).editTargets).toEqual([]);
+});
+
 const patch = (args: unknown) => payload("codex", "apply_patch", args);
 
 it("H10 accepts a complete empty-line patch and keeps the Post path fallback", () => {

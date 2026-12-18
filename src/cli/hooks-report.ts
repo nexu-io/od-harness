@@ -105,7 +105,9 @@ function summarize(days: number, full: boolean) {
       skipped++;
       continue;
     }
-    const { agent, decision, ruleId, reason, command } = row;
+    const { agent, decision, reason, command } = row;
+    // Keep depth denials in the same group as logs written before the rule split.
+    const ruleId = row.ruleId === "script-depth-deny" ? "opaque-deny" : row.ruleId;
     // A watched-files notice is a Stop advisory, not a tool decision: counted on its own.
     if (ruleId === "watched-files") {
       watchedFiles++;
@@ -127,7 +129,7 @@ function summarize(days: number, full: boolean) {
       rule.count++;
       interventions.set(ruleId, rule);
       if (full && command !== undefined && commandSamples.length < 5) {
-        commandSamples.push({ agent, decision, ruleId, command });
+        commandSamples.push({ agent, decision, ruleId: row.ruleId, command });
       }
     }
   }

@@ -146,6 +146,37 @@ function rows(text: string): unknown[] {
 }
 
 describe("pre-tool decision logs", () => {
+  it("logs script depth separately while keeping the legacy opaque-deny report group", () => {
+    mkdirSync(path.join(root, ".harness"));
+    writeFileSync(
+      path.join(root, ".harness/config.json"),
+      '{"hooks":{"denyDeepPackageScripts":true}}',
+    );
+    const scripts = Object.fromEntries(
+      Array.from({ length: 9 }, (_, i) => [
+        `step${i}`,
+        i === 8 ? "echo ok" : `npm run step${i + 1}`,
+      ]),
+    );
+    writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts }));
+    invoke("cc", "pre-bash", bash("cc", "npm run step0"), "1");
+    const { file, text } = todaysLog();
+    const reason = "Package script exceeded the analysis depth";
+    expect(rows(text)).toMatchObject([{ decision: "deny", ruleId: "script-depth-deny", reason }]);
+    expect(text).not.toContain("npm run");
+
+    writeFileSync(file, text + fileRow("cc", "deny", "opaque-deny"));
+    invoke("cc", "pre-bash", bash("cc", "npm run step0"), "full");
+    const json = report(["--format", "json"], "full");
+    expect(json.status).toBe(0);
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      total: 3,
+      groups: [{ agent: "cc", decision: "deny", ruleId: "opaque-deny", count: 3 }],
+      topRules: [{ ruleId: "opaque-deny", count: 3, exampleReason: reason }],
+      commandSamples: [{ ruleId: "script-depth-deny", command: "npm run step0" }],
+    });
+  });
+
   it.each([
     ["cc", "ask"],
     ["codex", "allow-with-notice"],
