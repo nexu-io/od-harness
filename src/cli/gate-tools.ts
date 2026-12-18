@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { parseProjectJson, record } from "./agent-project.ts";
 import { declaredDevTools } from "./harness-source.ts";
 import { EnvironmentError } from "./git.ts";
 
@@ -74,10 +75,8 @@ export function loadJscpd(): typeof import("jscpd") {
 /** Resolve once from the head, even if the base later needs its own install. */
 export function knipBin(cwd: string): string {
   const file = path.join(cwd, "package.json");
-  const pkg = JSON.parse(readFileSync(file, "utf8")) as {
-    devDependencies?: Record<string, string>;
-  };
-  const alias = pkg.devDependencies?.["od-harness-knip"] !== undefined;
+  const pkg = parseProjectJson(readFileSync(file, "utf8"), "package.json");
+  const alias = record(pkg.devDependencies)?.["od-harness-knip"] !== undefined;
   return path.join(locate("knip", alias ? file : undefined), "bin/knip.js");
 }
 

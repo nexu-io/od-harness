@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import semver from "semver";
 import { parse as parseYaml } from "yaml";
-import { HARNESS_PACKAGE, record } from "./agent-project.ts";
+import { HARNESS_PACKAGE, parseProjectJson, record } from "./agent-project.ts";
 import { baselineLines } from "./baseline-lines.ts";
 import type { Diagnostic, GateOutcome } from "./diagnostic.ts";
 import {
@@ -72,16 +72,17 @@ function readWorking(cwd: string, file: string): string | null {
 
 /**
  * The harness version `package.json` (`origin` names it) depends on, or null. A file that is not
- * valid JSON fails the command: read as "no harness", it would look like an adoption or an upgrade
+ * a JSON object fails the command: read as "no harness", it would look like an adoption or an upgrade
  * and admit what only those may.
  */
 export function harnessVersion(packageJson: string | null, origin: string): string | null {
   if (packageJson === null) return null;
   let pkg: Record<string, Record<string, string> | undefined>;
   try {
-    pkg = JSON.parse(packageJson) as typeof pkg;
+    pkg = parseProjectJson(packageJson, origin) as typeof pkg;
   } catch (error) {
-    throw new EnvironmentError(`${origin} is not valid JSON: ${String(error)}`);
+    if (error instanceof UsageError) throw new EnvironmentError(error.message);
+    throw error;
   }
   return pkg.devDependencies?.[HARNESS_PACKAGE] ?? pkg.dependencies?.[HARNESS_PACKAGE] ?? null;
 }

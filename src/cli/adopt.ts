@@ -84,12 +84,18 @@ function baseline(root: string, bin: string): void {
 
 function checkBackend(root: string): void {
   const file = "node_modules/oxlint-tsgolint/package.json";
-  const text = readProjectFile(root, file);
-  const pkg = text && parseProjectJson(text, file);
   const version = "7.0.2009";
   const error = new EnvironmentError(
     `Install oxlint-tsgolint@${version} including its platform binary before adopting type-aware. Nothing written.`,
   );
+  let pkg;
+  try {
+    const text = readProjectFile(root, file);
+    pkg = text && parseProjectJson(text, file);
+  } catch (cause) {
+    if (cause instanceof UsageError) throw error;
+    throw cause;
+  }
   if (!pkg || pkg.name !== "oxlint-tsgolint" || pkg.version !== version) throw error;
   const entry = path.join(root, "node_modules/oxlint-tsgolint/bin/tsgolint.js");
   if (!existsSync(entry)) throw error;
@@ -187,7 +193,7 @@ export function runAdopt(cwd: string, names: string[], ref?: string): TextOutcom
       });
       if (result.status !== 0) {
         throw new EnvironmentError(
-          "The base already depends on the harness without a baseline. Fix the Oxlint errors and rerun adopt. Ratchet forbids a new baseline on upgrade.",
+          "The base already depends on the harness without a baseline. If Oxlint found no files to lint, check paths and ignore patterns. Fix any reported violations and rerun adopt. Ratchet forbids a new baseline on upgrade.",
         );
       }
       notes.push("No baseline created. The base already depends on the harness without one.");

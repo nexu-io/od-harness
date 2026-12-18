@@ -186,7 +186,7 @@ describe("od-harness ratchet", () => {
     expectOneLine(
       ["ratchet", "--base", "HEAD"],
       repo.dir,
-      /^od-harness ratchet: package\.json is not valid JSON/,
+      /^od-harness ratchet: package\.json must contain valid JSON/,
     );
   });
 
