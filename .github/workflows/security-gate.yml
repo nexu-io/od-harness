@@ -36,9 +36,11 @@ jobs:
       - name: Run gitleaks
         uses: docker://zricethezav/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
         with:
-          args: git --config .security/gitleaks.toml --redact --verbose
+          args: >-
+            git --config .security/gitleaks.toml --redact
+            --log-opts="--full-history --diff-merges=first-parent ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || '--all' }}"
 
-  # G2: Custom static security rules (L1, diff-aware on PRs)
+  # G2: Custom static security rules (L1)
   static-security-rules:
     name: "G2 · Semgrep Security Rules"
     runs-on: ubuntu-latest
@@ -51,27 +53,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Run custom security rules
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
+      - name: Exercise positive and negative fixtures
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
-            semgrep scan \
-              --config .security/semgrep-rules.yml \
-              --baseline-commit "origin/$BASE_REF" \
-              --error \
-              --metrics=off
-          else
-            semgrep scan \
-              --config .security/semgrep-rules.yml \
-              --error \
-              --metrics=off
-          fi
+          cases=$(mktemp -d)
+          mkdir -p "$cases/src/cli" "$cases/src/hook"
+          cp .security/semgrep.fixture "$cases/src/cli/sample.ts"
+          cp .security/semgrep.fixture "$cases/src/hook/sample.js"
+          semgrep scan --test --strict --metrics=off --config .security/semgrep-rules.yml "$cases/src/cli/sample.ts"
+          semgrep scan --test --strict --metrics=off --config .security/semgrep-rules.yml "$cases/src/hook/sample.js"
+
+      - name: Scan source and tests even on configuration-only PRs
+        run: semgrep scan --config .security/semgrep-rules.yml --error --metrics=off src test
 
   # G3: Security contract & regression tests (L0/L1)
   security-contract-tests:

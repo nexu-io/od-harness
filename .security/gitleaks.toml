@@ -1,9 +1,5 @@
-title = "od-harness gitleaks security gate configuration"
+title = "od-harness secret scan"
 
+# The current test placeholders need no exceptions. Scan lockfiles too.
 [extend]
 useDefault = true
-
-[allowlist]
-description = "Allow standardized dummy test credentials and lockfile integrity hashes"
-paths = ['''^pnpm-lock\.yaml$''']
-regexes = ['''test_dummy_key_[A-Za-z0-9_-]+''']
