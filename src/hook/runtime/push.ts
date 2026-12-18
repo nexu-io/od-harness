@@ -233,57 +233,73 @@ export function pushTargets(
   return [];
 }
 
-// Git's refspec_append_mapped for a refspec without a colon, such as `git push origin topic`:
-// a matching remote.<name>.push entry, then push.default=upstream's branch.<name>.merge.
-// undefined remote means the command names it dynamically.
-export function mappedTargets(
+// Where Git sends a refspec without a colon, such as `git push origin topic`, when a matching
+// remote.<name>.push entry or push.default=upstream's branch.<name>.merge can map it. The hook
+// resolves only exact literal cases: one local branch mapped to a full refs/heads/ or refs/tags/
+// destination. null means Git pushes the source to its own name. undefined means the mapping is
+// possible but not verifiable (a leading +, wildcards, short destinations, ambiguous sources).
+// An undefined remote means the command names it dynamically.
+export function mappedTarget(
   reads: PushReads,
   cwd: string,
   explicitRemote: string | null | undefined,
   source: string,
-): readonly PushTargetInfo[] {
+): MappedTarget | null | undefined {
   checkRepository(reads, cwd);
   const config = gitConfig(reads, cwd);
   // Decide from the config alone first: most pushes need neither the branch nor a source read.
   const mode = config.get("push.default")?.at(-1)?.toLowerCase() ?? "simple";
   const upstream = mode === "upstream" || mode === "tracking";
   const anySpecs = [...config.keys()].some((key) => /^remote\..+\.push$/.test(key));
-  if (anySpecs && explicitRemote === undefined)
-    throw new Error("A dynamic remote can map this refspec through remote.<name>.push");
+  if (anySpecs && explicitRemote === undefined) return undefined;
   const specs = anySpecs ? pushConfig(reads, cwd, explicitRemote ?? null).specs : undefined;
-  if (!specs && !upstream) return [];
-  const full = localSource(reads, cwd, source);
-  // Git pushes a source that matches no local ref, or several, without a mapping.
-  if (!full) return [];
+  if (!specs && !upstream) return null;
+  // Git looks the refspec up as written, so `+topic` can name a branch called +topic.
+  if (source.startsWith("+")) return undefined;
+  const matches = localSources(reads, cwd, source);
+  // Git pushes a source that matches no local ref without a mapping, and the push fails.
+  if (!matches.length) return null;
+  const full = matches[0];
+  // Git may still pick one of several matches by its strong/weak rules. Do not guess.
+  if (matches.length > 1) return undefined;
+  // push.default=upstream maps only branches. remote.<name>.push could map anything.
+  if (!full?.startsWith(HEADS)) return specs ? undefined : null;
   for (const spec of specs ?? []) {
     const force = spec.startsWith("+");
     const body = force ? spec.slice(1) : spec;
-    if (body.startsWith("^")) throw new Error("Git push configuration uses a negative refspec");
+    if (body.startsWith("^") || body.includes("*")) return undefined;
     const colon = body.indexOf(":");
     const key = colon === -1 ? body : body.slice(0, colon);
+    if (key !== full) continue;
     const value = colon === -1 ? "" : body.slice(colon + 1);
-    const star = key.indexOf("*");
-    if (star === -1 ? key !== full : !wildcardMatch(key, star, full)) continue;
     if (!value) break; // Git then falls back to push.default.
-    const dest =
-      star === -1
-        ? value
-        : value.replace("*", full.slice(star, full.length - (key.length - star - 1)));
-    return [target(dest, force)];
+    return fullDestination(value, force);
   }
-  const branch = full.startsWith(HEADS) ? full.slice(HEADS.length) : undefined;
-  if (!upstream || !branch) return [];
-  if (!config.get(`branch.${branch}.remote`)?.at(-1)) return [];
+  if (!upstream) return null;
+  const branch = full.slice(HEADS.length);
+  if (!config.get(`branch.${branch}.remote`)?.at(-1)) return null;
   const merges = config.get(`branch.${branch}.merge`);
-  if (merges?.length !== 1 || !merges[0]) return [];
-  return [target(merges[0])];
+  if (merges?.length !== 1 || !merges[0]) return null;
+  return fullDestination(merges[0], false);
 }
 
-// Git matches a source without a colon against local refs with count_refspec_match, not
-// rev-parse. Read only ref names, so no object is looked up and no promisor is contacted.
-function localSource(reads: PushReads, cwd: string, source: string): string | undefined {
+interface MappedTarget {
+  /** The full destination ref, refs/heads/... or refs/tags/... */
+  readonly ref: string;
+  readonly force: boolean;
+}
+
+// A short destination can match a remote tag or another namespace, so only full names count.
+function fullDestination(ref: string, force: boolean): MappedTarget | undefined {
+  const valid = validRef(ref, HEADS) || validRef(ref, TAGS);
+  return valid ? { ref, force } : undefined;
+}
+
+// Every local ref that Git's refname_match accepts for the source, compared literally. Read only
+// ref names, so no object is looked up and no promisor is contacted.
+function localSources(reads: PushReads, cwd: string, source: string): string[] {
   // A ref name cannot contain these, and for-each-ref would treat them as a pattern.
-  if (!source || /[*?[\\]/.test(source)) return undefined;
+  if (!source || /[*?[\\]/.test(source)) return [];
   const names = refNames(source);
   const output = reads.io.git(
     cwd,
@@ -293,15 +309,7 @@ function localSource(reads: PushReads, cwd: string, source: string): string | un
   );
   const refs = lines(output, "for-each-ref");
   if (refs.some((ref) => !validRef(ref, "refs/"))) invalid("for-each-ref");
-  return refspecMatch(source, refs);
-}
-
-function wildcardMatch(key: string, star: number, name: string): boolean {
-  const prefix = key.slice(0, star);
-  const suffix = key.slice(star + 1);
-  return (
-    name.length >= prefix.length + suffix.length && name.startsWith(prefix) && name.endsWith(suffix)
-  );
+  return refs.filter((ref) => names.includes(ref));
 }
 
 const localRead = {
@@ -378,14 +386,15 @@ function localTips(reads: PushReads, cwd: string, objects: string[]): string[] {
 
 // Git's ref_rev_parse_rules, which refname_match applies.
 function refNames(name: string): string[] {
+  // Concatenate: a ref name may contain `$&` or `$$`, which String.replace would expand.
   return [
-    "%s",
-    "refs/%s",
-    "refs/tags/%s",
-    "refs/heads/%s",
-    "refs/remotes/%s",
-    "refs/remotes/%s/HEAD",
-  ].map((rule) => rule.replace("%s", name));
+    name,
+    "refs/" + name,
+    TAGS + name,
+    HEADS + name,
+    "refs/remotes/" + name,
+    "refs/remotes/" + name + "/HEAD",
+  ];
 }
 
 // Git's count_refspec_match: a short name such as heads/feature on the remote refs, or a push

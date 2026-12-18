@@ -567,49 +567,47 @@ export function evaluateGitPush(
       continue;
     }
 
-    // Git can map `git push origin topic` to another branch through the host's config. It looks
-    // up the refspec as written, so `+topic` matches no local ref and is never mapped.
-    if (!spec.raw.includes(":") && !spec.force && !hasDeleteFlag) {
+    // Git can map `git push origin topic` to another destination through the host's config.
+    if (!spec.raw.includes(":") && !hasDeleteFlag) {
       if (ctx.toolTargetIsRemote) {
         verdicts.push(remotePushDenial(ctx));
         continue;
       }
-      if (ctx.resolveMappedTargets && cwd === null) {
-        verdicts.push(
-          makeVerdict(
-            "git-push-mapped",
+      if (ctx.resolveMappedTarget) {
+        const mapped =
+          cwd === null
+            ? undefined
+            : ctx.resolveMappedTarget(
+                cwd,
+                remote && (!remote.isStatic || remote.value === null)
+                  ? undefined
+                  : (remote?.value ?? null),
+                spec.raw,
+              );
+        if (mapped === undefined) {
+          verdicts.push(
+            makeVerdict(
+              "git-push-mapped",
+              ctx,
+              `Git push configuration can map '${spec.raw}' to a destination the hook cannot verify. Push with an explicit destination such as HEAD:refs/heads/<branch>.`,
+            ),
+          );
+          continue;
+        }
+        if (mapped) {
+          // The followed tag check must replace the mapped destination, not the source's namesake.
+          mappedDestinations.set(k, mapped.ref);
+          const isTag = mapped.ref.startsWith("refs/tags/");
+          evaluatePushTarget(
+            {
+              dstBranch: isTag ? mapped.ref : mapped.ref.slice("refs/heads/".length),
+              isTag,
+              isForce: mapped.force || hasForceFlag || spec.force,
+            },
             ctx,
-            `Git push configuration in an unresolved directory can map '${spec.raw}' to another branch. Give a fully qualified destination such as ${spec.raw}:refs/heads/<branch>.`,
-          ),
-        );
-        continue;
-      }
-      const mapped =
-        cwd === null
-          ? []
-          : (ctx.resolveMappedTargets?.(
-              cwd,
-              remote && (!remote.isStatic || remote.value === null)
-                ? undefined
-                : (remote?.value ?? null),
-              spec.src,
-            ) ?? []);
-      const first = mapped[0];
-      // The followed tag check must replace the mapped destination, not the source's namesake.
-      if (first)
-        mappedDestinations.set(
-          k,
-          first.dstBranch.startsWith("refs/") ? first.dstBranch : `refs/heads/${first.dstBranch}`,
-        );
-      for (const target of mapped) {
-        evaluatePushTarget(
-          {
-            ...target,
-            isForce: Boolean(target.isForce) || hasForceFlag || spec.force,
-          },
-          ctx,
-          verdicts,
-        );
+            verdicts,
+          );
+        }
       }
     }
     // Check `git push origin v1` (explicit tag without `refs/tags/`)

@@ -5,12 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HookIO } from "../../src/hook/runtime/io.ts";
 import { protectedSnapshot } from "../../src/hook/runtime/protected.ts";
-import {
-  followedTags,
-  mappedTargets,
-  pushReads,
-  pushTargets,
-} from "../../src/hook/runtime/push.ts";
+import { followedTags, mappedTarget, pushReads, pushTargets } from "../../src/hook/runtime/push.ts";
 
 function counted(): { io: HookIO; calls: string[] } {
   const io = new HookIO(30_000);
@@ -120,12 +115,13 @@ describe("real Git reads", () => {
     git("config", "branch.topic.remote", "origin");
     git("config", "branch.topic.merge", "refs/heads/main");
     const { io, calls } = counted();
-    expect(mappedTargets(pushReads(io, [root]), root, "origin", "topic")).toEqual([]);
+    expect(mappedTarget(pushReads(io, [root]), root, "origin", "topic")).toBeNull();
     expect(calls).toEqual(["config --includes --null --list"]);
     git("config", "push.default", "upstream");
-    expect(mappedTargets(pushReads(io, [root]), root, null, "topic")).toEqual([
-      { dstBranch: "main", isTag: false, isForce: false, isDelete: false },
-    ]);
+    expect(mappedTarget(pushReads(io, [root]), root, null, "topic")).toEqual({
+      ref: "refs/heads/main",
+      force: false,
+    });
   });
 
   it("PR142 P1-4 resolves a push source without fetching from a promisor remote", () => {
@@ -171,7 +167,7 @@ describe("real Git reads", () => {
       };
       expect(present()).toBe(false);
       const reads = pushReads(new HookIO(30_000));
-      expect(mappedTargets(reads, partial, "origin", `${blob}^{blob}`)).toEqual([]);
+      expect(mappedTarget(reads, partial, "origin", `${blob}^{blob}`)).toBeNull();
       expect(present()).toBe(false);
     } finally {
       rmSync(partial, { recursive: true, force: true });

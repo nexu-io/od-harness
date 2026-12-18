@@ -20,7 +20,7 @@ import { hookEnv, hookLogMode } from "../../cli/child-env.ts";
 import { recordDecision } from "./decision-log.ts";
 import { scanNewFiles } from "./new-files.ts";
 import { canonicalAlias, HookIO } from "./io.ts";
-import { followedTags, mappedTargets, pushReads, pushTargets } from "./push.ts";
+import { followedTags, mappedTarget, pushReads, pushTargets } from "./push.ts";
 import { readMessage } from "./message.ts";
 import { worktreeWarning } from "./pending.ts";
 import { repositories, worktreePolicy } from "./repository.ts";
@@ -134,8 +134,8 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
               pushCache.set(key, targets);
               return targets;
             },
-            resolveMappedTargets: (directory, remote, source) =>
-              mappedTargets(reads, directory, remote, source),
+            resolveMappedTarget: (directory, remote, refspec) =>
+              mappedTarget(reads, directory, remote, refspec),
           });
           if (outcome.decision === "deny") return outcome;
           if (outcome.decision === "ask") ask = outcome;
