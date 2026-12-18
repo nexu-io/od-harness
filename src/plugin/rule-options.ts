@@ -24,6 +24,7 @@ export interface RuleOptions {
   };
   "no-process-env": {
     allowLauncherEnv?: boolean;
+    /** Defaults to true. Setting false is deprecated. */
     requireLauncherEnvParameter?: boolean;
     registry?: string;
   };

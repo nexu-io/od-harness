@@ -131,3 +131,116 @@ it("makes jscpd usage visible to unused through the documented verify script", (
   const ok = run(args);
   expect(ok.status, ok.stderr).toBe(0);
 });
+
+it("previews script and launcher changes without running scripts, plugins or modifying files", () => {
+  const scripts = Object.fromEntries(
+    Array.from({ length: 9 }, (_, i) => [
+      "s" + i,
+      i === 8 ? "touch should-not-run" : "npm run s" + (i + 1),
+    ]),
+  );
+  repo.write(
+    "packages/ui/package.json",
+    JSON.stringify({ scripts: { ...scripts, loop: "npm run loop" } }),
+  );
+  repo.write("bad/package.json", "{");
+  repo.write("desktop/src/start.ts", "const cfg = {};\nconst env = cfg.env ?? process.env;");
+  repo.write("electron/skip.ts", "const env = cfg.env ?? process.env;");
+  repo.write("web/start.ts", "const env = cfg.env ?? process.env;");
+  const preset = "./node_modules/@opendesignai/harness/presets/node-runtime.json";
+  const config = {
+    extends: [preset],
+    jsPlugins: ["./missing-plugin.js"],
+    overrides: [{ files: ["electron/skip.ts"], rules: { "od/no-process-env": "off" } }],
+  };
+  repo.write(".oxlintrc.json", JSON.stringify(config).replace(/}$/, ", // launcher policy\n}"));
+  repo.commit();
+  const before = doctor();
+  expect(before.status, before.stderr).toBe(1);
+  expect(before.stderr).toContain('packages/ui/package.json (scripts["s0"])');
+  expect(before.stderr).toContain("Split the chain or call an inspectable sub-script directly");
+  expect(before.stderr).toContain("hooks.denyDeepPackageScripts=false");
+  expect(before.stderr).toContain("desktop/src/start.ts:2 od/no-process-env");
+  expect(before.stderr).toContain(
+    "Move the env default into a function parameter or pass env explicitly",
+  );
+  expect(before.stderr).toContain("requireLauncherEnvParameter=false");
+  expect(before.stderr).not.toMatch(/s1"|loop|skip.ts|web\/start/);
+  expect(repo.git("status", "--porcelain")).toBe("");
+
+  repo.write(".harness/config.json", '{"hooks":{"denyDeepPackageScripts":false}}');
+  const split = doctor();
+  expect(split.status).toBe(1);
+  expect(split.stderr).not.toContain("pre-bash");
+  expect(split.stderr).toContain("desktop/src/start.ts");
+  repo.write(
+    ".oxlintrc.json",
+    JSON.stringify({
+      ...config,
+      overrides: [
+        ...config.overrides,
+        {
+          files: ["desktop/src/**"],
+          rules: {
+            "od/no-process-env": [
+              "error",
+              { allowLauncherEnv: true, requireLauncherEnvParameter: false },
+            ],
+          },
+        },
+      ],
+    }),
+  );
+  const after = doctor();
+  expect(after.status, after.stderr).toBe(0);
+  expect(after.stdout).toContain("hooks.denyDeepPackageScripts: false is deprecated");
+  expect(after.stdout).toContain("requireLauncherEnvParameter: false is deprecated");
+  expect(after.stdout).toContain("no earlier than 0.10");
+  expect(after.stdout).toContain("desktop/src/start.ts:2");
+  expect(after.stdout).toContain('scripts["s0"]');
+});
+
+it("checks custom launcher overrides, lexical shadowing and multiline defaults", () => {
+  repo.write(
+    ".oxlintrc.json",
+    JSON.stringify({
+      ignorePatterns: ["bin/ignored.ts"],
+      overrides: [
+        {
+          files: ["bin/**"],
+          rules: { "od/no-process-env": ["error", { allowLauncherEnv: true }] },
+        },
+      ],
+    }),
+  );
+  repo.write("bin/ignored.ts", "const env = get().env ?? process.env;");
+  repo.write(
+    "bin/pass.ts",
+    [
+      "function run(o = {}) { const env = o.env ?? process.env; }",
+      "const start = ({o}) => { const env = o.env ?? process.env; };",
+      "function other(process) { const env = get().env ?? process.env; }",
+      "function inject(env = process.env, path = process.env.PATH) {}",
+      "spawn(app, {env: process.env});",
+      "// const env = options.env ?? process.env;",
+    ].join("\n"),
+  );
+  expect(doctor().status).toBe(0);
+  repo.write(
+    "bin/start.ts",
+    [
+      "import p from 'node:process';",
+      "function run(o) { { const o = {}; const env = o.env ?? process.env; } }",
+      "function start(o) { return () => { const env = o.env ?? process.env; }; }",
+      "const env = get()['env'] ??",
+      "  p.env;",
+    ].join("\n"),
+  );
+  const result = doctor();
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr.match(/bin\/start.ts:\d/g)).toEqual([
+    "bin/start.ts:2",
+    "bin/start.ts:3",
+    "bin/start.ts:5",
+  ]);
+});

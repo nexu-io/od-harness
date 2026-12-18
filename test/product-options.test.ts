@@ -270,7 +270,7 @@ it("diagnoses replaced launcher options and preserves strict cleanup and registr
   expect(check().status).toBe(0);
 });
 
-it("restricts launcher fallback receivers only with a later opt-in override", () => {
+it("restricts launcher fallback receivers by default and permits a later opt-out", () => {
   const files = {
     "electron/port.ts":
       "const cfg = {}; const env = cfg.env ?? process.env; export const port = env.PORT;",
@@ -278,8 +278,11 @@ it("restricts launcher fallback receivers only with a later opt-in override", ()
     "electron/param.ts":
       "export function run(options = {}) { const env = options.env ?? process.env; return env.PORT; }",
   };
-  expect(lint(files, ["node-runtime"]).hits).toEqual([]);
-  const strict = lint(
+  expect(lint(files, ["node-runtime"]).hits).toEqual([
+    "electron/call.ts:1 od/no-process-env",
+    "electron/port.ts:1 od/no-process-env",
+  ]);
+  const legacy = lint(
     files,
     ["node-runtime"],
     [
@@ -288,14 +291,11 @@ it("restricts launcher fallback receivers only with a later opt-in override", ()
         rules: {
           "od/no-process-env": [
             "error",
-            { allowLauncherEnv: true, requireLauncherEnvParameter: true },
+            { allowLauncherEnv: true, requireLauncherEnvParameter: false },
           ],
         },
       },
     ],
   );
-  expect(strict.hits).toEqual([
-    "electron/call.ts:1 od/no-process-env",
-    "electron/port.ts:1 od/no-process-env",
-  ]);
+  expect(legacy.hits).toEqual([]);
 });

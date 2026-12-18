@@ -194,7 +194,7 @@ export function ruleChanges(cwd: string, commit: string, lintConfig: string): Ru
   };
 }
 
-const launcherPaths = ["**/desktop/src/**", "**/electron/**", "**/launchers/**"];
+export const launcherPaths: string[] = ["**/desktop/src/**", "**/electron/**", "**/launchers/**"];
 
 // A single file cannot replace a whole launcher override. A glob rooted in a
 // different directory still leaves the top-level launcher uncovered. Treat

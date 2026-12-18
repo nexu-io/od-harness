@@ -3,7 +3,10 @@
     {
       "files": ["**/desktop/src/**", "**/electron/**", "**/launchers/**"],
       "rules": {
-        "od/no-process-env": ["error", { "allowLauncherEnv": true }],
+        "od/no-process-env": [
+          "error",
+          { "allowLauncherEnv": true, "requireLauncherEnvParameter": true }
+        ],
         "od/no-swallowed-catch": ["error", { "allowPromisifiedProbes": true }]
       }
     }

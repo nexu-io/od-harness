@@ -4,7 +4,7 @@ const M = "processEnv";
 const generic = { registry: "the env registry module" };
 
 const launcher = { options: [{ allowLauncherEnv: true }] };
-const strict = { options: [{ allowLauncherEnv: true, requireLauncherEnvParameter: true }] };
+const legacy = { options: [{ allowLauncherEnv: true, requireLauncherEnvParameter: false }] };
 const configFallback =
   "const cfg = {}; const env = cfg.env ?? process.env; export const port = env.PORT;";
 const factoryFallback = "const env = getConfig().env ?? process.env; export const port = env.PORT;";
@@ -13,31 +13,26 @@ const forwarded =
 
 export const cases: RuleCases = {
   valid: [
-    { code: configFallback, ...launcher },
-    { code: factoryFallback, ...launcher },
-    {
-      code: configFallback,
-      options: [{ allowLauncherEnv: true, requireLauncherEnvParameter: false }],
-    },
+    { code: configFallback, ...legacy },
+    { code: factoryFallback, ...legacy },
     {
       code: "function run(options = {}) { const env = options.env ?? process.env; return env.PORT; }",
-      ...strict,
+      ...launcher,
     },
-    { code: "const run = (cfg) => { const env = cfg.env ?? process.env; };", ...strict },
+    { code: "const run = (cfg) => { const env = cfg.env ?? process.env; };", ...launcher },
     {
       code: "const run = function({ cfg }) { const env = cfg['env'] ?? process.env; };",
-      ...strict,
+      ...launcher,
     },
     {
       code: "function run(cfg) { return (cfg) => { const env = cfg.env ?? process.env; }; }",
-      ...strict,
+      ...launcher,
     },
     {
       code: "function run({ env = process.env } = {}, path = process.env.PATH ?? '') {}",
-      ...strict,
+      ...launcher,
     },
-    { code: forwarded, ...strict },
-    { code: "spawn(bin, { env: process.env });", ...strict },
+    { code: "spawn(bin, { env: process.env });", ...launcher },
     { code: "function start({ env = process.env } = {}) {}", ...launcher },
     { code: forwarded, ...launcher },
     { code: "function start({ env = process.env }) {}", ...launcher },
@@ -45,7 +40,6 @@ export const cases: RuleCases = {
       code: "function start(basePath = process.env.PATH || '', env = process.env) {}",
       ...launcher,
     },
-    { code: "const env = options.env ?? process.env;", ...launcher },
     { code: "spawn(bin, {env: process.env}); fork(file, {env: {...process.env}});", ...launcher },
     "const env = config.env;",
     "function f(process: { env: Record<string, string> }) { return process.env.X; }",
@@ -71,7 +65,10 @@ export const cases: RuleCases = {
       "function run(options) { return () => { const env = options.env ?? process.env; }; }",
       "function run(options) { const env = options.config.env ?? process.env; }",
       "function run(getConfig) { const env = getConfig().env ?? process.env; }",
-    ].map((code) => invalid(code, [["process.env", M, generic]], strict)),
+    ].map((code) => invalid(code, [["process.env", M, generic]], launcher)),
+    invalid(configFallback, [["process.env", M, generic]], {
+      options: [{ allowLauncherEnv: true, requireLauncherEnvParameter: true }],
+    }),
     invalid(
       "function run(cfg) { const env = cfg.env ?? process.env; }",
       [["process.env", M, generic]],

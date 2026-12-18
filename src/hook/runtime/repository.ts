@@ -18,9 +18,8 @@ export function worktreePolicy(project: HookConfig, worktree: HookConfig): HookC
   return {
     // The project that installed the hook owns the mode for the whole session.
     mode: project.mode ?? "enforce",
-    ...(project.denyDeepPackageScripts || worktree.denyDeepPackageScripts
-      ? { denyDeepPackageScripts: true }
-      : {}),
+    denyDeepPackageScripts:
+      project.denyDeepPackageScripts !== false || worktree.denyDeepPackageScripts !== false,
     kubeWriteContexts: (project.kubeWriteContexts ?? []).filter((name) =>
       worktree.kubeWriteContexts?.includes(name),
     ),

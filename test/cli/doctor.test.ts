@@ -366,3 +366,27 @@ describe("guardrail summary", () => {
     ]);
   });
 });
+
+it("warns about each 0.9 transition setting without failing trust checks", async () => {
+  server();
+  repo.write(".harness/config.json", '{"hooks":{"denyDeepPackageScripts":false}}');
+  repo.write(
+    ".oxlintrc.json",
+    JSON.stringify({
+      rules: {
+        "od/no-process-env": [
+          "error",
+          { allowLauncherEnv: true, requireLauncherEnvParameter: false },
+        ],
+      },
+    }),
+  );
+  const result = await runDoctor(repo.dir);
+  expect(result.ok).toBe(true);
+  expect(result.notes).toContainEqual(
+    expect.stringMatching(/denyDeepPackageScripts.*deprecated.*0\.10/),
+  );
+  expect(result.notes).toContainEqual(
+    expect.stringMatching(/requireLauncherEnvParameter.*deprecated.*0\.10/),
+  );
+});

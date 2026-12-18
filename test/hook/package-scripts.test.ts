@@ -292,7 +292,7 @@ describe("package script policy", () => {
       Array.from({ length: 12 }, (_, i) => [`step${i}`, `npm run step${i + 1}`]),
     );
     manifest(".", { ...scripts, step12: "oxlint --suppress-all" });
-    expect(evaluate("npm run step0").verdict.logNotice).toContain("nesting depth exceeded");
+    expect(evaluate("npm run step0").verdict.reason).toContain("nesting depth exceeded");
   });
 
   it("appends forwarded arguments to the last command in the main script", () => {
@@ -569,25 +569,26 @@ function chain(length: number, last: string): Record<string, string> {
   );
 }
 
+const run = (command: string, config = {}) =>
+  evaluateShellCommand(command, { agent: "cc", repoRoot: root, cwd: root, config }).verdict;
+
 describe("resolved package script depth", () => {
   const strict = { denyDeepPackageScripts: true };
-  const run = (command: string, config = strict) =>
-    evaluateShellCommand(command, { agent: "cc", repoRoot: root, cwd: root, config }).verdict;
   it.each(["cc", "codex", "agy"] as const)(
-    "denies a truncated script only on opt-in for %s",
+    "denies a truncated script by default unless explicitly disabled for %s",
     (agent) => {
       manifest(".", chain(12, "git push origin main"));
       const ctx = { agent, repoRoot: root, cwd: root };
       const command = "npm run step0";
-      const original = evaluateShellCommand(command, ctx);
-      expect(original.verdict.decision).toBe("allow");
-      expect(
-        evaluateShellCommand(command, { ...ctx, config: { denyDeepPackageScripts: false } }),
-      ).toEqual(original);
-      write(".harness/config.json", JSON.stringify({ hooks: strict }));
-      expect(
-        evaluateShellCommand(command, { ...ctx, config: readHarnessHooks(root) }).verdict,
-      ).toMatchObject({
+      write(".harness/config.json", JSON.stringify({ hooks: { denyDeepPackageScripts: false } }));
+      const legacy = evaluateShellCommand(command, { ...ctx, config: readHarnessHooks(root) });
+      expect(legacy.verdict).toMatchObject({
+        decision: "allow",
+        logNotice: expect.stringContaining("nesting depth exceeded"),
+      });
+      const current = evaluateShellCommand(command, ctx);
+      expect(current).toEqual(evaluateShellCommand(command, { ...ctx, config: strict }));
+      expect(current.verdict).toMatchObject({
         ruleId: "script-depth-deny",
         decision: "deny",
         reason: expect.stringContaining("package script"),
@@ -602,6 +603,12 @@ describe("resolved package script depth", () => {
     expect(run("npm run step0").ruleId).toBe("git-push-integration");
     manifest(".", chain(9, "echo ok"));
     expect(run("npm run step0").decision).toBe("deny");
+  });
+
+  it("denies even a long test-only chain and allows a shorter entry point", () => {
+    manifest(".", chain(12, "vitest run"));
+    expect(run("npm run step0").reason).toContain("Shorten the chain");
+    expect(run("npm run step4").decision).toBe("allow");
   });
 
   it.each(["pre", "post"])("counts %s scripts in a workspace", (phase) => {
@@ -628,13 +635,16 @@ describe("resolved package script depth", () => {
       "npm run missing",
       "cd bad && npm run build",
     ]) {
-      expect(run(command)).toEqual(evaluate(command).verdict);
+      expect(run(command)).toEqual(run(command, { denyDeepPackageScripts: false }));
       expect(run(command).decision).toBe("allow");
     }
   });
 
   it("preserves either checkout's stricter policy", () => {
     const off = { denyDeepPackageScripts: false };
+    expect(worktreePolicy({}, off).denyDeepPackageScripts).toBe(true);
+    expect(worktreePolicy(off, {}).denyDeepPackageScripts).toBe(true);
+    expect(worktreePolicy(off, off).denyDeepPackageScripts).toBe(false);
     expect(worktreePolicy(strict, off).denyDeepPackageScripts).toBe(true);
     expect(worktreePolicy(off, strict).denyDeepPackageScripts).toBe(true);
   });
