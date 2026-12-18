@@ -249,6 +249,7 @@ describe.each(ALL_AGENTS)("%s adoption the parser cannot place", (agent) => {
     "od-harness a$(echo dopt)",
     'od-harness adop"$T"',
     'pwsh -c "od-harness ad$rest"',
+    "node node_modules/@opendesignai/harness/dist/cli.mjs a$(echo dopt)",
   ])("denies a dynamic subcommand in %s", (command) => {
     expect(evaluate(command)).toMatchObject({ ruleId: "opaque-deny", decision: "deny" });
     write(baseline, "{}");
@@ -275,6 +276,11 @@ describe.each(ALL_AGENTS)("%s adoption the parser cannot place", (agent) => {
     `node -pe "require('fs').writeFileSync('.github/workflows/ci.yml','')//node_modules/@opendesignai/harness/dist/cli.mjs"`,
     `node --eval="require('fs').writeFileSync('oxlint-suppressions.json','{}')" node_modules/.bin/x`,
     `node -i -e "require('fs').writeFileSync('oxlint-suppressions.json','{}')//node_modules/.bin/x"`,
+    `node node_modules/.bin/tsx -e "require('fs').writeFileSync('.harness/config.json','{}')"`,
+    `node node_modules/.bin/ts-node -e "require('fs').writeFileSync('oxlint-suppressions.json','{}')"`,
+    `node ./node_modules/.bin/vite-node -e "require('fs').writeFileSync('.github/workflows/ci.yml','')"`,
+    `node node_modules/.bin/tsx --eval="require('fs').writeFileSync('.harness/config.json','{}')"`,
+    `node --require -e "require('fs').writeFileSync('oxlint-suppressions.json','{}')//node_modules/.bin/x"`,
   ])("keeps inline code checks for %s", (command) => {
     expect(evaluate(command).decision).toBe("deny");
   });

@@ -47,8 +47,11 @@ const GNU_PREFIXED: ReadonlySet<string> = new Set([
 /** The installed `od-harness` bin target, which also runs directly through its shebang. */
 const HARNESS_ENTRY =
   /(?:^|[\\/])node_modules[\\/]@opendesignai[\\/]harness[\\/]dist[\\/]cli\.mjs$/i;
-/** Package scripts `node` can run in place of the command they install. */
-const NODE_BIN_SCRIPT = /(?:^|[\\/])node_modules[\\/]\.bin[\\/][^\\/]+$/i;
+/**
+ * Installed bins of the baseline-writing CLIs that `node` can run directly. Other bins (`tsx`,
+ * `ts-node`, `vite-node`) accept inline code, so they stay with the `node` inline-code checks.
+ */
+const NODE_BIN_SCRIPT = /(?:^|[\\/])node_modules[\\/]\.bin[\\/](?:od-harness|oxlint)$/i;
 /** `node` options that take the next word as their value. */
 const NODE_VALUE_OPTIONS: ReadonlySet<string> = new Set([
   "-r",
@@ -87,8 +90,11 @@ function consumeNode(rest: readonly ResolvedArg[]): WrapperStep | null {
     const value = word.value;
     if (value === "--") i++;
     else if (value.startsWith("-")) {
-      if (NODE_VALUE_OPTIONS.has(value)) i++;
-      else if (
+      if (NODE_VALUE_OPTIONS.has(value)) {
+        // `--require -e ...` fails in Node; keep the inline-code checks for it.
+        if (rest[i + 1]?.value?.startsWith("-") !== false) return null;
+        i++;
+      } else if (
         !NODE_FLAG_OPTIONS.has(value) &&
         !(/^--[\w-]+=/.test(value) && !/^--(?:eval|print)=/.test(value))
       )

@@ -43,7 +43,7 @@ export function evaluatePowerShellIdioms(
   return matched;
 }
 
-const HARNESS_CLI = String.raw`(?:^|[^\w@.-])(?:od-harness(?:\.(?:cmd|exe|ps1))?|@opendesignai\/harness(?:@\S+)?)\s+`;
+const HARNESS_CLI = String.raw`(?:^|[^\w@.-])(?:od-harness(?:\.(?:cmd|exe|ps1))?|@opendesignai\/harness(?:@\S+|\/dist\/cli\.mjs)?)\s+`;
 const ADOPT_WORD = new RegExp(HARNESS_CLI + String.raw`adopt(?:$|[^\w.-])`);
 // A substitution or variable anywhere in the subcommand word can expand to `adopt`.
 const DYNAMIC_SUBCOMMAND = new RegExp(HARNESS_CLI + "[^\\s;&|]*[$`%!(]");
