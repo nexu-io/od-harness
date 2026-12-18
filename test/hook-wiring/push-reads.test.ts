@@ -128,6 +128,56 @@ describe("real Git reads", () => {
     ]);
   });
 
+  it("PR142 P1-4 resolves a push source without fetching from a promisor remote", () => {
+    git("config", "uploadpack.allowFilter", "true");
+    git("config", "uploadpack.allowAnySHA1InWant", "true");
+    execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: "seed\n" });
+    const blob = execFileSync("git", ["hash-object", "--stdin"], {
+      cwd: root,
+      input: "seed\n",
+      encoding: "utf8",
+    }).trim();
+    const tree = execFileSync("git", ["mktree"], {
+      cwd: root,
+      input: `100644 blob ${blob}\tsample\n`,
+      encoding: "utf8",
+    }).trim();
+    const commit = execFileSync("git", ["commit-tree", "-m", "seed", "-p", "HEAD", tree], {
+      cwd: root,
+      encoding: "utf8",
+    }).trim();
+    git("update-ref", "refs/heads/main", commit);
+    const partial = `${root}-partial`;
+    try {
+      execFileSync("git", [
+        "clone",
+        "-q",
+        "--no-checkout",
+        "--filter=blob:none",
+        `file://${root}`,
+        partial,
+      ]);
+      execFileSync("git", ["config", "push.default", "upstream"], { cwd: partial });
+      const present = (): boolean => {
+        try {
+          execFileSync("git", ["--no-lazy-fetch", "cat-file", "-t", blob], {
+            cwd: partial,
+            stdio: "pipe",
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      expect(present()).toBe(false);
+      const reads = pushReads(new HookIO(30_000));
+      expect(mappedTargets(reads, partial, "origin", `${blob}^{blob}`)).toEqual([]);
+      expect(present()).toBe(false);
+    } finally {
+      rmSync(partial, { recursive: true, force: true });
+    }
+  });
+
   it("128-P3-2 reads remote.<name>.mirror with Git boolean semantics", () => {
     git("remote", "add", "origin", root);
     git("config", "remote.origin.mirror", "1k");
@@ -291,6 +341,6 @@ it("128-P2-1 reports a remote ref limit apart from malformed output", () => {
     (_, i) => `${(i + 1).toString(16).padStart(40, "0")}\trefs/heads/b${i}\n`,
   ).join("");
   expect(() => tagReads({ "ls-remote": refs })).toThrow(
-    /^Too many remote refs to verify \(10001 > 10000\)\. Push the branch with --no-follow-tags$/,
+    /^Too many distinct remote objects to verify \(10001 > 10000\)\. Push the branch with --no-follow-tags$/,
   );
 });

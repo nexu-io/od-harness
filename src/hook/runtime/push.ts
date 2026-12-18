@@ -159,13 +159,12 @@ function configuredTargets(
       source === "HEAD" || source === "@"
         ? branch && `${HEADS}${branch}`
         : single(
-            reads.io.git(cwd, [
-              "rev-parse",
-              "--symbolic-full-name",
-              "--verify",
-              "--end-of-options",
-              source,
-            ]),
+            reads.io.git(
+              cwd,
+              ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", source],
+              [],
+              { env: localRead.env },
+            ),
             "rev-parse",
           );
     if (fullSource && !validRef(fullSource, "refs/")) invalid("rev-parse");
@@ -253,15 +252,9 @@ export function mappedTargets(
     throw new Error("A dynamic remote can map this refspec through remote.<name>.push");
   const specs = anySpecs ? pushConfig(reads, cwd, explicitRemote ?? null).specs : undefined;
   if (!specs && !upstream) return [];
-  const output = reads.io.git(
-    cwd,
-    ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", source],
-    128,
-  );
-  // An unknown, ambiguous or object name source is pushed unmapped, or the push fails.
-  if (output === null || output === "") return [];
-  const full = single(output, "rev-parse");
-  if (!validRef(full, "refs/")) invalid("rev-parse");
+  const full = localSource(reads, cwd, source);
+  // Git pushes a source that matches no local ref, or several, without a mapping.
+  if (!full) return [];
   for (const spec of specs ?? []) {
     const force = spec.startsWith("+");
     const body = force ? spec.slice(1) : spec;
@@ -284,6 +277,23 @@ export function mappedTargets(
   const merges = config.get(`branch.${branch}.merge`);
   if (merges?.length !== 1 || !merges[0]) return [];
   return [target(merges[0])];
+}
+
+// Git matches a source without a colon against local refs with count_refspec_match, not
+// rev-parse. Read only ref names, so no object is looked up and no promisor is contacted.
+function localSource(reads: PushReads, cwd: string, source: string): string | undefined {
+  // A ref name cannot contain these, and for-each-ref would treat them as a pattern.
+  if (!source || /[*?[\\]/.test(source)) return undefined;
+  const names = refNames(source);
+  const output = reads.io.git(
+    cwd,
+    ["for-each-ref", "--format=%(refname)", "--", ...names],
+    [],
+    localRead,
+  );
+  const refs = lines(output, "for-each-ref");
+  if (refs.some((ref) => !validRef(ref, "refs/"))) invalid("for-each-ref");
+  return refspecMatch(source, refs);
 }
 
 function wildcardMatch(key: string, star: number, name: string): boolean {
@@ -336,7 +346,7 @@ function remoteRefs(reads: PushReads, cwd: string, url: string): Map<string, str
 // contributes no tip, but a present tag that cannot be peeled is a read failure.
 function localTips(reads: PushReads, cwd: string, objects: string[]): string[] {
   if (!objects.length) return [];
-  if (objects.length > 10000) tooMany("remote refs", objects.length, 10000);
+  if (objects.length > 10000) tooMany("distinct remote objects", objects.length, 10000);
   const input = objects.map((oid) => `${oid}\n${oid}^{}\n`).join("");
   const records = lines(
     reads.io.git(cwd, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], [], {
@@ -366,16 +376,26 @@ function localTips(reads: PushReads, cwd: string, objects: string[]): string[] {
   return tips;
 }
 
-// Git's count_refspec_match on the remote refs for a short destination such as heads/feature.
-// A short name that matches nothing creates a new ref, and an ambiguous one fails the push.
-function remoteMatch(name: string, remote: Iterable<string>): string | undefined {
-  const rules = ["%s", "refs/%s", "refs/tags/%s", "refs/heads/%s", "refs/remotes/%s"];
+// Git's ref_rev_parse_rules, which refname_match applies.
+function refNames(name: string): string[] {
+  return [
+    "%s",
+    "refs/%s",
+    "refs/tags/%s",
+    "refs/heads/%s",
+    "refs/remotes/%s",
+    "refs/remotes/%s/HEAD",
+  ].map((rule) => rule.replace("%s", name));
+}
+
+// Git's count_refspec_match: a short name such as heads/feature on the remote refs, or a push
+// source on the local refs. A name that matches nothing or several refs has no single match.
+function refspecMatch(name: string, refs: Iterable<string>): string | undefined {
+  const names = new Set(refNames(name));
   const strong: string[] = [];
   const weak: string[] = [];
-  for (const ref of remote) {
-    const hit =
-      rules.some((rule) => rule.replace("%s", name) === ref) || ref === `refs/remotes/${name}/HEAD`;
-    if (!hit) continue;
+  for (const ref of refs) {
+    if (!names.has(ref)) continue;
     const full = ref.length === name.length || ref.length === name.length + 5;
     (full || ref.startsWith(HEADS) || ref.startsWith(TAGS) ? strong : weak).push(ref);
   }
@@ -424,7 +444,7 @@ function reachableTags(
     const name = dest ?? source;
     if (name.startsWith("refs/")) retained.delete(name);
     else if (dest) {
-      const matched = remoteMatch(dest, refs.keys());
+      const matched = refspecMatch(dest, refs.keys());
       if (matched) retained.delete(matched);
     } else {
       const ref = reads.io.git(

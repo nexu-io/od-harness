@@ -75,11 +75,8 @@ function setup(): void {
 
 // Compare with what Git itself would update, then with every agent and a remote workspace.
 function expectPush(args: string, toMain: boolean): void {
-  const dryRun = execFileSync("git", ["push", "--dry-run", "--porcelain", ...args.split(" ")], {
-    cwd: root,
-    encoding: "utf8",
-  });
-  expect(dryRun.includes(":refs/heads/main\t"), dryRun).toBe(toMain);
+  const preview = dryRun(args);
+  expect(preview.includes(":refs/heads/main\t"), preview).toBe(toMain);
   for (const agent of ["cc", "codex", "agy"] as const) {
     const result = invoke(agent, "pre-bash", bash(agent, `git push ${args}`));
     expect(result.status).toBe(0);
@@ -118,5 +115,106 @@ describe("explicit branch refspecs that the host config maps elsewhere", () => {
     const result = invoke("cc", "pre-bash", bash("cc", 'git push --no-follow-tags "$R" topic'));
     expect(decision(result)).toBe("deny");
     expect(JSON.stringify(result.output)).toContain("dynamic remote");
+  });
+});
+
+function decisions(command: string): unknown[] {
+  return (["cc", "codex", "agy"] as const).map((agent) => {
+    const result = invoke(agent, "pre-bash", bash(agent, command));
+    expect(result.status).toBe(0);
+    return decision(result);
+  });
+}
+
+function dryRun(args: string): string {
+  return execFileSync("git", ["push", "--dry-run", "--porcelain", ...args.split(" ")], {
+    cwd: root,
+    encoding: "utf8",
+  });
+}
+
+describe("PR142 review regressions", () => {
+  it.each(["upstream", "remote.<name>.push"])(
+    "P1-1 checks followed tags against the %s destination, not the source's namesake",
+    (mapping) => {
+      setup();
+      const origin = path.join(sandbox, "origin.git");
+      if (mapping === "upstream") {
+        git("config", "push.default", "upstream");
+        git("config", "branch.topic.merge", "refs/heads/feature");
+      } else {
+        git("config", "remote.origin.push", "refs/heads/topic:refs/heads/feature");
+      }
+      git("config", "push.followTags", "true");
+      git("config", "remote.origin.promisor", "false");
+      // The remote's old topic is the only ref that reaches v99. Git replaces feature instead.
+      git("-C", origin, "update-ref", "refs/heads/topic", "refs/heads/main");
+      git("-C", origin, "update-ref", "-d", "refs/heads/main");
+      git("tag", "-am", "release", "v99", "main");
+      const unrelated = execFileSync("git", ["commit-tree", "-m", "unrelated", "HEAD^{tree}"], {
+        cwd: root,
+        encoding: "utf8",
+      }).trim();
+      git("update-ref", "refs/heads/topic", unrelated);
+      const preview = dryRun("origin topic");
+      expect(preview).toContain("refs/heads/topic:refs/heads/feature");
+      expect(preview).toContain("refs/tags/v99:refs/tags/v99");
+      expect(decisions("git push origin topic")).toEqual(["deny", "deny", "deny"]);
+      expect(decisions("git push origin topic:refs/heads/feature")).toEqual([
+        "deny",
+        "deny",
+        "deny",
+      ]);
+      expect(decisions("git push --no-follow-tags origin topic")).toEqual([
+        "allow",
+        "allow",
+        "allow",
+      ]);
+    },
+  );
+
+  it("P1-2 picks the branch over a weaker namesake like Git does", () => {
+    setup();
+    git("config", "push.default", "upstream");
+    git("update-ref", "refs/remotes/topic/HEAD", "main");
+    expectPush("--no-follow-tags origin topic", true);
+    git("update-ref", "-d", "refs/remotes/topic/HEAD");
+    git("branch", "origin/topic", "topic");
+    git("update-ref", "refs/remotes/origin/topic", "main");
+    git("config", "branch.origin/topic.remote", "origin");
+    git("config", "branch.origin/topic.merge", "refs/heads/main");
+    expectPush("--no-follow-tags origin origin/topic", true);
+  });
+
+  it("P1-3 denies a mappable refspec in a dynamic directory even without tag following", () => {
+    setup();
+    git("config", "push.default", "upstream");
+    expect(dryRun("--no-follow-tags origin topic")).toContain("refs/heads/topic:refs/heads/main");
+    expect(decisions('git -C "$DIR" push --no-follow-tags origin topic')).toEqual([
+      "deny",
+      "deny",
+      "deny",
+    ]);
+    // A fully qualified destination does not depend on the configuration.
+    expect(decisions('git -C "$DIR" push --no-follow-tags origin topic:refs/heads/topic')).toEqual([
+      "allow",
+      "allow",
+      "allow",
+    ]);
+  });
+
+  it("P2-1 does not map a forced refspec, which Git looks up as written", () => {
+    setup();
+    git("config", "push.default", "upstream");
+    expect(dryRun("--no-follow-tags origin +topic")).toContain("refs/heads/topic:refs/heads/topic");
+    expect(decisions("git push --no-follow-tags origin +topic")).toEqual(["ask", "allow", "allow"]);
+    expect(dryRun("--no-follow-tags --force origin topic")).toContain(
+      "refs/heads/topic:refs/heads/main",
+    );
+    expect(decisions("git push --no-follow-tags --force origin topic")).toEqual([
+      "deny",
+      "deny",
+      "deny",
+    ]);
   });
 });

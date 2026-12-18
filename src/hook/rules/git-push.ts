@@ -402,6 +402,7 @@ export function evaluateGitPush(
     if (cwd === null || (remote && (!remote.isStatic || remote.value === null))) return undefined;
     return ctx.resolvePushTargets(cwd, remote?.value ?? null, implicit);
   };
+  const mappedDestinations = new Map<number, string>();
   function checkFollowedTags(): void {
     if (
       !ctx.resolveFollowedTags ||
@@ -424,7 +425,8 @@ export function evaluateGitPush(
         const name = refspecArgs[++i];
         sources.push(name?.isStatic && name.value !== null ? `refs/tags/${name.value}` : null);
       } else {
-        sources.push(ref.value);
+        const dest = mappedDestinations.get(i);
+        sources.push(dest ? `${ref.value}:${dest}` : ref.value);
       }
     }
     const tags =
@@ -565,10 +567,21 @@ export function evaluateGitPush(
       continue;
     }
 
-    if (!spec.raw.replace(/^\+/, "").includes(":") && !hasDeleteFlag) {
-      // Git can map `git push origin topic` to another branch through the host's config.
+    // Git can map `git push origin topic` to another branch through the host's config. It looks
+    // up the refspec as written, so `+topic` matches no local ref and is never mapped.
+    if (!spec.raw.includes(":") && !spec.force && !hasDeleteFlag) {
       if (ctx.toolTargetIsRemote) {
         verdicts.push(remotePushDenial(ctx));
+        continue;
+      }
+      if (ctx.resolveMappedTargets && cwd === null) {
+        verdicts.push(
+          makeVerdict(
+            "git-push-mapped",
+            ctx,
+            `Git push configuration in an unresolved directory can map '${spec.raw}' to another branch. Give a fully qualified destination such as ${spec.raw}:refs/heads/<branch>.`,
+          ),
+        );
         continue;
       }
       const mapped =
@@ -581,6 +594,13 @@ export function evaluateGitPush(
                 : (remote?.value ?? null),
               spec.src,
             ) ?? []);
+      const first = mapped[0];
+      // The followed tag check must replace the mapped destination, not the source's namesake.
+      if (first)
+        mappedDestinations.set(
+          k,
+          first.dstBranch.startsWith("refs/") ? first.dstBranch : `refs/heads/${first.dstBranch}`,
+        );
       for (const target of mapped) {
         evaluatePushTarget(
           {
