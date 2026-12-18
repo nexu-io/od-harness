@@ -179,13 +179,46 @@ function checkWorkflow(w: Workflow): void {
 }
 
 describe("security workflow", () => {
+  it("enforces the checked-in workflow without rewriting its triggers", () => {
+    expect(() => checkWorkflow(workflow)).not.toThrow();
+  });
   it("enforces the gate independently of job and branch ordering", () => {
     const copy = structuredClone(workflow);
     copy.jobs = Object.fromEntries(Object.entries(copy.jobs).toReversed());
-    copy.on["pull_request"] = { branches: ["release/*", "main"] };
+    const pr = copy.on["pull_request"];
+    assert(pr);
+    pr.branches = pr.branches.toReversed();
     expect(() => checkWorkflow(copy)).not.toThrow();
   });
   const mutations: [string, (w: Workflow, secrets: Job, scan: Step, gate: Step) => void][] = [
+    [
+      "missing PR trigger",
+      (w) => {
+        delete w.on["pull_request"];
+      },
+    ],
+    [
+      "missing release branches",
+      (w) => {
+        w.on["pull_request"] = { branches: ["main"] };
+      },
+    ],
+    [
+      "PR path filters",
+      (w) => {
+        const trigger = w.on["pull_request"];
+        assert(trigger);
+        Object.assign(trigger, { paths: ["docs/**"] });
+      },
+    ],
+    [
+      "PR event type filters",
+      (w) => {
+        const trigger = w.on["pull_request"];
+        assert(trigger);
+        Object.assign(trigger, { types: ["closed"] });
+      },
+    ],
     [
       "privileged events",
       (w) => {
