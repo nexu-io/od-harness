@@ -11,12 +11,15 @@ Remove-Item Env:OD_HARNESS_TEST_TIMINGS
 ```
 
 The variable names an existing directory. Each measured CC or Codex Pre writes
-one JSON file, including on a decision mismatch. Keep the original failures.
+one JSON file, including on a decision mismatch. A write error fails an otherwise
+successful measurement but preserves any original launch or observation error.
 Repeat with `--maxConcurrency=1 --hookTimeout=30000` to match the Windows job. Vary `--maxWorkers`
 with at least two active files to isolate file concurrency.
 
 - Parent times are milliseconds since launch. An empty allow has no stdout byte.
-  A killed process or failed launch can have no child sample.
+  Missing, unreadable or truncated phase data produces `child: null`.
+- A normal allow has `reason: "allow"`. Policy denials and notices use
+  `reason: "policy"`. Check `decision` and `ruleId` for the specific outcome.
 - Child times separate Node startup through probe setup, runtime loading and
   `runHook`. Phase totals include nested calls. Git times overlap those phases,
   and the Git budget is the remaining timeout at launch. Never add all columns.
