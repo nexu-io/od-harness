@@ -245,10 +245,12 @@ async function runTests(
     if (
       strict &&
       (!/^# (pass|fail) [1-9]\d*\s*$/m.test(output.stdout) ||
-        /^\s+exitCode: \d+/m.test(output.stdout) ||
+        // File failures have adjacent top-level TAP fields. Assertion diffs can nest exitCode.
+        /^  exitCode: \d+\r?\n  signal:/m.test(output.stdout) ||
         (output.code === 1) !== /^# fail [1-9]\d*\s*$/m.test(output.stdout))
     ) {
-      throw new EnvironmentError("Node did not report a completed test run.");
+      const detail = commandOutput(output).slice(-8000);
+      throw new EnvironmentError(`Node did not report a completed test run.\n${detail}`);
     }
     return checkCommand(id, shellCommand("node", args), output, strict ? [1] : undefined);
   }
@@ -290,8 +292,16 @@ async function runTests(
               (suite.status === "failed") !==
                 suite.assertionResults.some((test) => test.status === "failed"),
           )
-        )
-          throw new EnvironmentError("Vitest did not report a completed test run.");
+        ) {
+          const detail = testResults
+            .filter(({ status, message }) => status === "failed" && message?.trim())
+            .map(({ name, message }) => `${name}: ${message}`)
+            .join("\n")
+            .slice(0, 8000);
+          throw new EnvironmentError(
+            `Vitest did not report a completed test run.\n${detail || commandOutput(output)}`,
+          );
+        }
       }
       if (testResults.length === 0) return noTests(id, "Vitest ran zero test files.");
       if (output.code !== 0) {
@@ -312,6 +322,7 @@ async function runTests(
         }
       }
     } catch (error) {
+      if (strict && error instanceof EnvironmentError) throw error;
       if (strict)
         throw new EnvironmentError(
           `Invalid Vitest result: ${String(error)}. ${commandOutput(output)}`,
