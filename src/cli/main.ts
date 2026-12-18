@@ -191,8 +191,8 @@ function run(command: string | undefined, rest: string[], cwd: string): number |
   if (REPOSITORY_COMMANDS.some((candidate) => candidate === command)) requireWorkTree(cwd);
   if (command === "config-check") {
     parseArgs({ args: rest, strict: true });
-    const errors = checkLauncherOptions(cwd);
-    return print(command, { ok: errors.length === 0, errors, notes: [] }, "");
+    const { errors, notes } = checkLauncherOptions(cwd);
+    return print(command, { ok: errors.length === 0, errors, notes }, "");
   }
   if (command === "lint-scope") {
     const { values } = parseArgs({ args: rest, options: { format: formatOption }, strict: true });

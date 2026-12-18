@@ -133,4 +133,4 @@ Add this entry **last** in the root `overrides` array. Copy your own root values
 }
 ```
 
-Run `od-harness config-check` from the root to inspect `oxlint --print-config`. It exits 1 for an omitted root option in a matching launcher tuple and 2 if inspection fails. It checks each of the three exact globs above separately for each rule. A single-file exemption such as `shared/env.ts` leaves the launcher check intact. A later glob with uncertain coverage skips the affected launcher checks. Review custom patterns and explicitly different values manually.
+Run `od-harness config-check` anywhere in the repository to inspect `oxlint --print-config` for the root `.oxlintrc.json`. It exits 1 for an omitted root option in a matching launcher tuple and 2 if inspection fails. It checks each of the three exact globs above separately for each rule. A single-file exemption such as `shared/env.ts` leaves the launcher check intact. A later glob with uncertain coverage skips the affected launcher checks. Review custom patterns and explicitly different values manually.
