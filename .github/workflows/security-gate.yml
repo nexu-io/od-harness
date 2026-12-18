@@ -1,0 +1,130 @@
+# Repository Security Gate (G1-G4).
+# Branch protection should require:
+#   - G1 · Secret Scan
+#   - G2 · Semgrep Security Rules
+#   - G3 · Security Contract & Regression Tests
+#   - G4 · Supply Chain & IaC Gate
+name: Security Gate
+
+on:
+  pull_request:
+    branches: [main, release/*]
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: security-gate-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # G1: Secret scan (L0)
+  secret-scan:
+    name: "G1 · Secret Scan"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # zricethezav/gitleaks:v8.30.1, pinned by digest (no org license key required).
+      - name: Run gitleaks
+        uses: docker://zricethezav/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+        with:
+          args: git --config .security/gitleaks.toml --redact --verbose
+
+  # G2: Custom static security rules (L1, diff-aware on PRs)
+  static-security-rules:
+    name: "G2 · Semgrep Security Rules"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    container:
+      # semgrep/semgrep:1.190.0, pinned by digest.
+      image: semgrep/semgrep@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run custom security rules
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            semgrep scan \
+              --config .security/semgrep-rules.yml \
+              --baseline-commit "origin/$BASE_REF" \
+              --error \
+              --metrics=off
+          else
+            semgrep scan \
+              --config .security/semgrep-rules.yml \
+              --error \
+              --metrics=off
+          fi
+
+  # G3: Security contract & regression tests (L0/L1)
+  security-contract-tests:
+    name: "G3 · Security Contract & Regression Tests"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Run security contract & regression suite
+        run: pnpm exec vitest run test/security/
+
+  # G4: Production dependency & IaC/config gate (L1)
+  supply-chain-and-iac:
+    name: "G4 · Supply Chain & IaC Gate"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run Trivy filesystem & misconfig scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Audit production dependencies
+        run: pnpm audit --prod --audit-level=high

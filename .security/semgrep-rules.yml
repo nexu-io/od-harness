@@ -1,0 +1,88 @@
+rules:
+  # 1. Forbid unsafe code execution and injection primitives
+  - id: forbid-node-vm
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Do not use node:vm (not a security sandbox and prone to escape). Use isolated WASM or a dedicated sandboxed process."
+    pattern-either:
+      - pattern: "import ... from 'node:vm'"
+      - pattern: "import ... from 'vm'"
+      - pattern: "require('node:vm')"
+      - pattern: "require('vm')"
+
+  - id: forbid-child-process-shell-true
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Do not pass shell: true to execFile/spawn. Pass an argument array instead to prevent command injection."
+    pattern: "$FN($CMD, $ARGS, { ..., shell: true, ... })"
+
+  - id: forbid-raw-sql
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Do not use sql.raw() to build SQL queries. Use parameterized queries or an explicit allowlist."
+    pattern: "sql.raw(...)"
+
+  # 2. Forbid disabling the browser sandbox
+  - id: forbid-browser-no-sandbox
+    languages: [typescript, javascript, python]
+    severity: ERROR
+    message: "Do not hardcode --no-sandbox or --disable-setuid-sandbox. Use the repository's shared sandboxed browser launcher."
+    pattern-regex: "--(no-sandbox|disable-setuid-sandbox)"
+
+  # 3. Forbid inheriting full process.env in worker/render subprocesses
+  - id: forbid-worker-full-env-inherit
+    languages: [typescript, javascript]
+    severity: ERROR
+    paths:
+      include:
+        - "**/workers/**"
+        - "**/render/**"
+    message: "Worker subprocesses must not inherit or forward full process.env. Use an explicit env allowlist builder."
+    pattern-either:
+      - pattern: "spawn($CMD, $ARGS, { ..., env: process.env, ... })"
+      - pattern: "execFile($CMD, $ARGS, { ..., env: process.env, ... })"
+      - pattern: |
+          spawn($CMD, $ARGS, { ..., env: { ...process.env, ... }, ... })
+
+  # 4. Media and image parser redlines
+  - id: require-ffmpeg-protocol-whitelist
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Calls to ffmpeg/ffprobe on untrusted or external media must explicitly pass '-protocol_whitelist' with 'file' to prevent SSRF or local file exfiltration."
+    patterns:
+      - pattern-either:
+          - pattern: "execFile('ffmpeg', $ARGS, ...)"
+          - pattern: "spawn('ffmpeg', $ARGS, ...)"
+          - pattern: "execFile('ffprobe', $ARGS, ...)"
+          - pattern: "spawn('ffprobe', $ARGS, ...)"
+      - pattern-not-regex: "protocol_whitelist"
+
+  - id: require-sharp-pixel-limit
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Calls to sharp() must explicitly specify limitInputPixels to prevent decompression bomb OOM."
+    patterns:
+      - pattern: "sharp($INPUT)"
+      - pattern-not: "sharp($INPUT, { ..., limitInputPixels: ..., ... })"
+
+  # 5. Web and preview security redlines
+  - id: forbid-iframe-scripts-and-same-origin
+    languages: [typescript, javascript, html]
+    severity: ERROR
+    message: "Do not combine allow-scripts and allow-same-origin on a sandboxed iframe (effectively disables sandboxing)."
+    pattern-regex: 'sandbox=["''][^"'']*(allow-scripts[^"'']*allow-same-origin|allow-same-origin[^"'']*allow-scripts)[^"'']*["'']'
+
+  - id: forbid-500-raw-error-message
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Do not return raw error.message in HTTP 500 responses. Sanitize errors or delegate to the global error handler."
+    pattern-either:
+      - pattern: "$C.json({ ..., error: $ERR.message, ... }, 500)"
+      - pattern: "$C.json({ ..., message: $ERR.message, ... }, 500)"
+      - pattern: "$RES.status(500).json({ ..., error: $ERR.message, ... })"
+
+  - id: forbid-wildcard-postmessage
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Do not broadcast sensitive data with postMessage(..., '*'). Specify an explicit target origin."
+    pattern: "$TARGET.postMessage($DATA, '*')"

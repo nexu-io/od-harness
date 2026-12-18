@@ -14,3 +14,11 @@ Lint rules (`od/*`, ESLint plugin format, run by Oxlint), presets, the `od-harne
 - Dependencies are pinned exactly through the pnpm catalog. `tools/ts-eslint-parser` exists only because typescript-eslint does not support TypeScript 7.0; do not import it outside tests and `scripts/hit-compare.ts`.
 - Docs, messages and commits are in English.
 - `.trial/` is local output of `pnpm trial` and `scripts/hit-compare.ts`; it is ignored and never committed.
+
+## Security coding redlines
+
+1. **Do not bypass security primitives**: Never call `puppeteer.launch`, `node:vm`, `sql.raw`, or `execFile`/`spawn` with `shell: true`, and never forward full `process.env` to untrusted subprocesses or workers. Reuse the repository's shared environment allowlist (`src/cli/child-env.ts`), sandbox wrappers, and error handling.
+2. **Default-deny for new routes and entrypoints**: Any externally exposed API, RPC, or bridge route must explicitly declare authentication, role/PAT scope, workspace writable/frozen-state enforcement, rate limiting, and body size limits, with matching regression tests under `test/security/`.
+3. **Explicit tenant and billing binding**: Never rely on implicit cross-request caches to determine the billed tenant; invalidate dependent caches on workspace/tenant switches and enforce atomic or locked quota deductions.
+4. **Validate untrusted inputs before processing**: User-supplied media, archives, or code entering FFmpeg, Sharp, browsers, or disk must enforce size limits, magic-byte/format validation, and protocol/network isolation (`-protocol_whitelist file`, `limitInputPixels`, `Content-Security-Policy: sandbox`).
+5. **No silent security waivers**: Never remove or weaken `.security/`, `.github/workflows/security-gate.yml`, or add a `security-waiver` comment without explicit security owner approval and an expiration date.
