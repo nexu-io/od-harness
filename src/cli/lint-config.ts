@@ -251,10 +251,10 @@ export function checkLauncherOptions(cwd: string): LauncherCheck {
             `.oxlintrc.json: ${rule} replaces root ${key} for ${active.join(", ")}. Include ${key} alongside ${flag} in a later override. See ${combiningDocs}.`,
           );
         }
-      } else if (dependent && options[dependent] === true) {
+      } else if (dependent && Object.hasOwn(options, dependent)) {
         const lost = keyAtRoot && !Object.hasOwn(options, key) ? ` and the root ${key}` : "";
         notes.push(
-          `note: ${where} sets ${dependent} without ${flag}, so it has no effect and the override drops ${flag}${lost}. Include ${flag}: true${lost ? ` and ${key}` : ""} in the same tuple. See ${parameterDocs}.`,
+          `note: ${where} sets ${dependent}: ${JSON.stringify(options[dependent])} without ${flag}, so it has no effect and the override drops ${flag}${lost}. Include ${flag}: true${lost ? ` and ${key}` : ""} in the same tuple. See ${parameterDocs}.`,
         );
       }
     }
