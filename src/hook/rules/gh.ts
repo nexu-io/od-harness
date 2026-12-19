@@ -1,55 +1,12 @@
-// Structured `gh` CLI policy evaluator (Plan 2.1.2 rows 9, 10, 11, 12, 13 & 2.1.4(d)).
+// Structured `gh` CLI policy evaluator (Plan 2.1.2 rows 9, 10, 11, 11b, 12, 13 & 2.1.4(d)).
 import type { AnalyzedCommand, ResolvedArg } from "../shell/types.ts";
 import type { HookEvalContext, RuleVerdict } from "../types.ts";
 import { SENSITIVE_GRAPHQL_MUTATIONS, SENSITIVE_REST_ENDPOINTS, mayBeReleaseTag } from "./data.ts";
 import { checkMessage } from "./attribution.ts";
 import { evaluateOpaqueKeywordFallback } from "./opaque.ts";
 import { makeVerdict } from "./verdict.ts";
-
-const FALSE_BOOL_VALUES: ReadonlySet<string> = new Set(["false", "f", "0"]);
-
-// The shell resolver coalesces adjacent literal pieces, even across quotes. An unknown
-// suffix makes the whole value null, but the literal option name remains usable.
-function literalPrefix(arg: ResolvedArg | undefined): string {
-  return arg?.value ?? arg?.segments?.[0] ?? "";
-}
-
-function hasBoolFlag(args: readonly ResolvedArg[], long: string, short?: string): boolean {
-  return args.some((arg) => {
-    if (arg.value === long || (short !== undefined && arg.value === short)) return true;
-    const prefix = literalPrefix(arg);
-    const flag = [long, short].find((name) => name && prefix.startsWith(`${name}=`));
-    if (!flag) return false;
-    // Only a fully resolved false value can opt out of the flag's policy.
-    return (
-      arg.value === null || !FALSE_BOOL_VALUES.has(arg.value.slice(flag.length + 1).toLowerCase())
-    );
-  });
-}
-
-// A bare static flag consumes the next word. In -X"$METHOD" the prefix alone
-// looks bare, but consuming the next word would hide the endpoint.
-function readOption(args: readonly ResolvedArg[], index: number, flags: ReadonlySet<string>) {
-  const arg = args[index];
-  const prefix = literalPrefix(arg);
-  if (!arg || !prefix.startsWith("-")) return null;
-  const long = prefix.startsWith("--");
-  const eq = prefix.indexOf("=");
-  const flag = long ? prefix.slice(0, eq < 0 ? prefix.length : eq) : prefix.slice(0, 2);
-  if (!flags.has(flag)) return null;
-
-  const detached = arg.value === flag;
-  if (long && !detached && eq < 0) return null;
-  const last = detached ? index + 1 : index;
-  const operand = args[last];
-  const offset = detached ? 0 : eq === flag.length ? eq + 1 : flag.length;
-  return {
-    flag,
-    last,
-    value: operand?.value?.slice(offset) ?? null,
-    prefix: literalPrefix(operand).slice(offset),
-  };
-}
+import { hasBoolFlag, literalPrefix, readOption } from "./gh-options.ts";
+import { apiMayWrite, isAmbiguousOption } from "./gh-ambiguous.ts";
 
 const RELEASE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "-n",
@@ -125,8 +82,13 @@ const API_VALUE_FLAGS = new Set([
   "-p",
 ]);
 
+function isGraphqlPath(endpoint: string): boolean {
+  return /(?:^|\/)graphql(?:\?|$)/i.test(endpoint);
+}
+
 function evaluateGhApi(
   args: readonly ResolvedArg[],
+  start: number,
   ctx: HookEvalContext,
   verdicts: RuleVerdict[],
 ): void {
@@ -138,10 +100,10 @@ function evaluateGhApi(
   let hasBypassParam = false;
   const positionals: ResolvedArg[] = [];
 
-  for (let i = 0; i < args.length; i++) {
+  for (let i = start; i < args.length; i++) {
     const arg = args[i];
     if (!arg) continue;
-    const option = readOption(args, i, API_VALUE_FLAGS);
+    const option = readOption(args, i, API_VALUE_FLAGS, "i");
     if (!option) {
       const prefix = literalPrefix(arg);
       if (!prefix.startsWith("-")) positionals.push(arg);
@@ -172,7 +134,7 @@ function evaluateGhApi(
 
   const endpointArg = positionals[0];
   const endpoint = endpointArg?.value ?? endpointArg?.raw ?? "";
-  const isGraphql = /(?:^|\/)graphql(?:\?|$)/i.test(endpoint);
+  const isGraphql = isGraphqlPath(endpoint);
 
   if (hasBypassParam) {
     verdicts.push(
@@ -191,9 +153,7 @@ function evaluateGhApi(
           "`gh api graphql` with an unreadable or external query (`@file`, `--input`, or dynamic variable) is treated as a write operation.",
         ),
       );
-      return;
-    }
-    if (graphqlQuery !== null) {
+    } else if (graphqlQuery !== null) {
       const clean = stripGraphqlComments(graphqlQuery);
       if (/\bmutation\b/.test(clean)) {
         if (isSensitiveGraphqlMutation(clean)) {
@@ -290,6 +250,38 @@ function extractGhSubAndAction(
   return sub === null ? null : { sub, subIdx, action, actionIdx };
 }
 
+function isGatedInvocation(sub: string, action: string | null): boolean {
+  if (sub === "pr") return ["create", "edit", "merge", "review"].includes(action ?? "");
+  if (sub === "release") return action === "create";
+  if (sub === "workflow") return action === "run";
+  if (sub === "run") return action === "rerun";
+  return false;
+}
+
+// Words after an option that may shift the command position. Only gated verbs and flags
+// count, so read-only commands such as gh -q"$Q" release list stay allowed.
+const GATED_WORDS = /^(?:merge|review|create|edit|rerun|--(?:admin|approve|bypass)\S*)$/i;
+
+function mayRunGated(args: readonly ResolvedArg[], from: number): boolean {
+  for (let i = from; i < args.length; i++) {
+    const word = literalPrefix(args[i]);
+    if (GATED_WORDS.test(word)) return true;
+    if (word === "api" && apiMayWrite(args, i + 1)) return true;
+    if (word === "workflow" && args.slice(i + 1).some((arg) => arg.value === "run")) return true;
+  }
+  return false;
+}
+
+const REVIEW_VALUE_FLAGS = new Set(["-b", "--body", "-F", "--body-file", "-R", "--repo"]);
+const MERGE_VALUE_FLAGS = new Set([
+  ...REVIEW_VALUE_FLAGS,
+  "-t",
+  "--subject",
+  "-A",
+  "--author-email",
+  "--match-head-commit",
+]);
+
 export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): RuleVerdict[] {
   const verdicts: RuleVerdict[] = [];
   const args = cmd.args;
@@ -299,7 +291,32 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
     return verdicts;
   }
   if (!parsed) return verdicts;
-  const { sub, subIdx, action } = parsed;
+  const { sub, subIdx, action, actionIdx } = parsed;
+
+  // An option value glued to an expansion that may be empty (-t"$T", -X"$M") may instead
+  // take the next word. Which word is not modeled: a gated invocation is denied with a hint.
+  const ambiguous = args.findIndex(isAmbiguousOption);
+  if (ambiguous >= 0) {
+    // Before the subcommand or its action (gh -t"$T" xyz pr merge), an ambiguous option
+    // makes the command position unknown, so any later gated verb or flag counts.
+    const commandAt = actionIdx >= 0 ? actionIdx : subIdx;
+    const shifting = args.findIndex((arg, i) => i < commandAt && isAmbiguousOption(arg));
+    const gated =
+      shifting >= 0
+        ? mayRunGated(args, shifting + 1)
+        : isGatedInvocation(sub, action) || (sub === "api" && apiMayWrite(args, subIdx + 1));
+    if (gated) {
+      const word = literalPrefix(args[ambiguous]);
+      verdicts.push(
+        makeVerdict(
+          "gh-ambiguous-option",
+          ctx,
+          `\`${word}\` glues an option value to a shell expansion that may be empty, so \`gh\` may read the next word as its value instead. Use the long form \`--flag=value\` or a literal value.`,
+        ),
+      );
+      return verdicts;
+    }
+  }
 
   // Global check for explicit bypass flags on any `gh` command (Row 11)
   if (args.some((a) => /^--bypass/i.test(literalPrefix(a)))) {
@@ -319,7 +336,11 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
         verdicts,
       );
     if (action === "merge") {
-      const isAdmin = hasBoolFlag(args, "--admin");
+      const isAdmin = hasBoolFlag(args, {
+        long: "--admin",
+        bools: "dmrs",
+        values: MERGE_VALUE_FLAGS,
+      });
       if (isAdmin) {
         verdicts.push(
           makeVerdict(
@@ -341,7 +362,12 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
     }
 
     if (action === "review") {
-      const isApprove = hasBoolFlag(args, "--approve", "-a");
+      const isApprove = hasBoolFlag(args, {
+        long: "--approve",
+        short: "-a",
+        bools: "cr",
+        values: REVIEW_VALUE_FLAGS,
+      });
       if (isApprove) {
         verdicts.push(
           makeVerdict(
@@ -356,24 +382,20 @@ export function evaluateGhCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): R
   }
 
   if (sub === "api") {
-    evaluateGhApi(args.slice(subIdx + 1), ctx, verdicts);
+    evaluateGhApi(args, subIdx + 1, ctx, verdicts);
     return verdicts;
   }
 
   if (sub === "release" && action === "create") {
     // The first operand is the tag; `gh release create` creates it on the remote when missing (row 9).
     for (let i = parsed.actionIdx + 1; i < args.length; i++) {
-      const option = readOption(args, i, RELEASE_VALUE_FLAGS);
+      // Draft and prerelease can precede a value flag in a cluster such as -dn.
+      const option = readOption(args, i, RELEASE_VALUE_FLAGS, "dp");
       if (option) {
         i = option.last;
         continue;
       }
       const tag = args[i];
-      // Draft and prerelease can precede a value flag in a cluster such as -dn.
-      if (tag?.value && /^-[dp]+[nFtR]$/.test(tag.value)) {
-        i++;
-        continue;
-      }
       if (!tag || literalPrefix(tag).startsWith("-")) continue;
       if (mayBeReleaseTag(tag.value, tag.segments?.[0])) {
         verdicts.push(
