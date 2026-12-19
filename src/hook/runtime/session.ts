@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parseSuppressions, SUPPRESSIONS } from "../../cli/suppressions.ts";
+import { SUPPRESSIONS } from "../../cli/suppressions.ts";
 import { childEnv } from "../../cli/child-env.ts";
 import { hintsFor } from "../../history/known.ts";
 import { consumeNotice } from "../../perf/notice.ts";
@@ -10,7 +10,6 @@ import { stopEvidence } from "./evidence.ts";
 import { verifyBase } from "../../cli/verify-config.ts";
 import type { HookOutcome, NormalizedHookInput, PlatformKind } from "../types.ts";
 import { isTrackedTool } from "../adapters/normalize.ts";
-import { analyzeShellCommand } from "../shell/expand.ts";
 import {
   changesFingerprint,
   untrackedFiles,
@@ -26,7 +25,13 @@ import {
   trimPending,
   worktreeWarning,
 } from "./pending.ts";
-import { HookIO, readOptional } from "./io.ts";
+import { HookIO } from "./io.ts";
+import {
+  baselineVerdict,
+  managedBaselineCommand,
+  refreshSnapshot,
+  sameRoot,
+} from "./managed-baseline.ts";
 import { lintEditedFile } from "./lint.ts";
 import { protectedSnapshot } from "./protected.ts";
 import { canReuseVerifyReceipt } from "./receipt.ts";
@@ -59,11 +64,7 @@ export async function beforeTool(
 ): Promise<void> {
   if (!input.sessionId) return;
   try {
-    const managed =
-      input.command?.includes("refresh") ||
-      (!input.toolUseId && input.command?.includes("--prune-suppressions"))
-        ? managedBaselineCommand(input)
-        : undefined;
+    const managed = managedBaselineCommand(input);
     const created = Date.now();
     const snapshots = repos.map((repo) => {
       const projectRoot = repo.projectRoot;
@@ -71,7 +72,7 @@ export async function beforeTool(
       const status = worktreeStatus(io, repo.root);
       const files = protectedSnapshot(io, repo, platform, untrackedFiles(status));
       const refresh =
-        managed?.refreshRoot === repo.root
+        managed && sameRoot(managed.root, repo.root)
           ? refreshSnapshot(repo.root, files[SUPPRESSIONS]?.hash)
           : undefined;
       return {
@@ -88,95 +89,6 @@ export async function beforeTool(
     );
   } catch (error) {
     if (!(error instanceof UnsafeTempDirectoryError)) throw error;
-  }
-}
-
-function managedBaselineCommand(input: NormalizedHookInput): { refreshRoot?: string } | undefined {
-  if (!input.command) return undefined;
-  const analysis = analyzeShellCommand(input.command, input.cwd);
-  if (
-    analysis.opaqueSegments.length ||
-    analysis.writeTargets.length ||
-    analysis.pipesToInterpreter.length
-  ) {
-    return undefined;
-  }
-  const commands = analysis.commands.filter(
-    (command) => command.name !== "npm" && command.name !== "pnpm" && command.name !== "yarn",
-  );
-  const [command] = commands;
-  if (
-    commands.length !== 1 ||
-    !command ||
-    command.rawCommand.trim() !== input.command.trim() ||
-    analysis.envAssignments.length > 0 ||
-    command.cwdUnknown
-  )
-    return undefined;
-  const args = command.args.map((arg) => arg.value);
-  if (command.name === "oxlint" && args.includes("--prune-suppressions")) {
-    if (args.some((arg) => arg?.startsWith("--suppress"))) return undefined;
-    return input.toolUseId ? {} : { refreshRoot: command.cwd };
-  }
-  if (command.name === "od-harness" && args[0] === "baseline" && args[1] === "move") {
-    return {};
-  }
-  if (
-    command.name === "od-harness" &&
-    args.length === 2 &&
-    args[0] === "baseline" &&
-    args[1] === "refresh"
-  )
-    return { refreshRoot: command.cwd };
-  return undefined;
-}
-
-// Retain the baseline for refresh and ID-less prune. Bind the comparison to the
-// same regular file contents and mode that protectedSnapshot fingerprinted.
-function refreshSnapshot(root: string, hash: string | undefined) {
-  if (!hash) return undefined;
-  try {
-    const file = path.join(root, SUPPRESSIONS);
-    const stat = lstatSync(file);
-    if (!stat.isFile() || stat.nlink !== 1) return undefined;
-    const contents = readOptional(file);
-    if (
-      contents === undefined ||
-      createHash("sha256").update(String(stat.mode)).update("\0").update(contents).digest("hex") !==
-        hash
-    )
-      return undefined;
-    return { mode: stat.mode, contents };
-  } catch {
-    // fail-open: An unreadable baseline keeps its normal protection.
-    return undefined;
-  }
-}
-
-function shrank(
-  before: ReturnType<typeof refreshSnapshot>,
-  after: ReturnType<typeof refreshSnapshot>,
-): boolean {
-  if (!before || !after || before.mode !== after.mode) return false;
-  try {
-    const previous = parseSuppressions(before.contents, SUPPRESSIONS);
-    const current = parseSuppressions(after.contents, SUPPRESSIONS);
-    if (!isDeepStrictEqual(JSON.parse(after.contents), current)) return false;
-    let removed = Object.keys(current).length < Object.keys(previous).length;
-    for (const [file, rules] of Object.entries(current)) {
-      const prior = previous[file];
-      if (!prior || !Object.hasOwn(previous, file)) return false;
-      removed ||= Object.keys(rules).length < Object.keys(prior).length;
-      for (const [rule, { count }] of Object.entries(rules)) {
-        const old = prior[rule];
-        if (!old || !Object.hasOwn(prior, rule) || count > old.count) return false;
-        removed ||= count < old.count;
-      }
-    }
-    return removed;
-  } catch {
-    // fail-open: A malformed baseline is never a managed shrink.
-    return false;
   }
 }
 
@@ -219,19 +131,14 @@ export async function afterTool(
   const command = managedBaselineCommand(input);
   const apply =
     prior &&
-    preparePending(
-      io,
-      input,
-      project,
-      repos,
-      platform,
-      prior,
-      (before, after) =>
-        !!command &&
-        (command.refreshRoot === undefined ||
-          (command.refreshRoot === before.root &&
-            !isPostToolError(input) &&
-            shrank(before.refresh, refreshSnapshot(before.root, after[SUPPRESSIONS]?.hash)))),
+    preparePending(io, input, project, repos, platform, prior, (before, after) =>
+      baselineVerdict(
+        command,
+        before.root,
+        isPostToolError(input),
+        before.refresh,
+        after[SUPPRESSIONS]?.hash,
+      ),
     );
   await updateState(io, input.agent, input.sessionId, (state) => {
     const pending = apply?.(state);
@@ -368,8 +275,8 @@ async function checkChangesForStop(
       needsCheck && !reused && command
         ? await runStopCheck(checkIO, repo, command, fingerprint, !!repo.config.evidence)
         : undefined;
-    const stillCurrent =
-      !checked || changesFingerprint(checkIO, repo.root, resolveBase()) === fingerprint;
+    const after = checked ? changesFingerprint(checkIO, repo.root, resolveBase()) : fingerprint;
+    const stillCurrent = after === fingerprint;
     const evidence =
       repo.config.evidence && fingerprint && stillCurrent
         ? stopEvidence(
@@ -379,7 +286,7 @@ async function checkChangesForStop(
             sandbox,
           )
         : undefined;
-    return { base, fingerprint, checked, stillCurrent, reused, evidence };
+    return { base, fingerprint, checked, stillCurrent, cleaned: after === null, reused, evidence };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const checked = {
@@ -387,7 +294,7 @@ async function checkChangesForStop(
       status: 2 as const,
       notice: `The od-harness Stop check could not complete.\n${detail}`,
     };
-    return { fingerprint: null, checked, stillCurrent: true, reused: false };
+    return { fingerprint: null, checked, stillCurrent: true, cleaned: false, reused: false };
   }
 }
 
@@ -594,7 +501,7 @@ export async function stop(
       }
     }
 
-    const { base, fingerprint, checked, stillCurrent, reused, evidence } =
+    const { base, fingerprint, checked, stillCurrent, cleaned, reused, evidence } =
       await checkChangesForStop(
         io,
         repo,
@@ -606,20 +513,28 @@ export async function stop(
       const entry = state.repositories[repo.root];
       const progress = state.stopProgress[project.root];
       if (!entry?.dirty || progress?.round !== snapshot.round) return ALLOW;
-      if (checked?.status === 0 && !stillCurrent) {
+      const moving = checked?.status === 0 && !stillCurrent;
+      const reason =
+        "The worktree changed during the od-harness Stop check. Recheck the final change.";
+      if (entry.revision !== original.revision) {
+        // A concurrent tool Post owns the new revision. Report the moving
+        // tree without spending this round's block budget.
+        if (!moving) return ALLOW;
+        setStopUnverified(repo.root, true);
+        return advisory(`NOT VERIFIED: ${reason}`);
+      }
+      if (moving && !(cleaned && repo.config.mode === "advisory")) {
         // Retry on the next Stop with a fresh base, fingerprint and evidence.
         // A check can edit paths that were absent from the tool snapshots.
         delete entry.checked;
         delete entry.reviewPaths;
         entry.stopChecks = (entry.stopChecks ?? 0) + 1;
-        const reason =
-          "The worktree changed during the od-harness Stop check. Recheck the final change.";
         if (takeStopBlock(progress, repo)) return { decision: "block", reason };
         setStopUnverified(repo.root, true);
         return advisory(`NOT VERIFIED: ${reason}`);
       }
-      if (entry.revision !== original.revision) return ALLOW;
-      if (fingerprint === null && !checked) {
+      // An advisory check that restored the base leaves nothing to verify.
+      if (moving || (fingerprint === null && !checked)) {
         setStopUnverified(repo.root, failures.has(repo.root));
         entry.dirty = false;
         delete entry.checked;

@@ -86,7 +86,8 @@ export function trimPending(state: SessionState): void {
     const first = snapshots[0];
     if (index >= keys.length - 64 && (!first?.created || first.created > cutoff)) continue;
     for (const { root, projectRoot } of snapshots) {
-      const entry = repoState(state, root, projectRoot ?? root);
+      // v1 lists put the project's own snapshot last, as pendingCalls reads them.
+      const entry = repoState(state, root, projectRoot ?? snapshots.at(-1)?.root ?? root);
       entry.lostSnapshot = true;
       markDirty(entry, undefined);
       entry.revision = (entry.revision ?? 0) + 1;
@@ -145,7 +146,7 @@ function canAdvance(history: Snapshot[], call: Snapshot): boolean {
 }
 
 type Apply = (entry: RepositoryState, guards: Snapshot[]) => string[];
-type Managed = (before: Snapshot, after: Snapshot["files"]) => boolean;
+type Managed = (before: Snapshot, after: Snapshot["files"]) => "advance" | "accept" | undefined;
 
 function compare(
   io: HookIO,
@@ -188,8 +189,9 @@ function compare(
       };
     }
     const changed = before === earliest ? changedProtected(before.files, after) : [];
-    const accepted =
-      !before.completed && changed.includes(SUPPRESSIONS) && managed?.(before, after);
+    const verdict =
+      !before.completed && changed.includes(SUPPRESSIONS) ? managed?.(before, after) : undefined;
+    const accepted = verdict !== undefined;
     const unexpected = changed.filter((file) => file !== SUPPRESSIONS || !accepted);
     const dirty = before.worktree !== current?.worktree;
     const paths = dirty
@@ -199,7 +201,7 @@ function compare(
       // Stop uses the earliest shell stamp. Advance the whole verified
       // chain together, including guards left by earlier commands.
       const result = after[SUPPRESSIONS];
-      if (accepted && before.refresh && result) {
+      if (verdict === "advance" && before.refresh && result) {
         for (const guard of guards) guard.files[SUPPRESSIONS] = result;
       }
       for (const file of unexpected) {
