@@ -10,10 +10,15 @@ const end = "*** End Patch";
 const safe = [begin, "*** Add File: safe.txt", "+ok"];
 const protectedFile = ".codex/hooks.json";
 
-async function preTool(command: string, event: "pre-edit" | "pre-bash" = "pre-bash") {
+async function preTool(
+  command: string,
+  event: "pre-edit" | "pre-bash" = "pre-bash",
+  mode: "enforce" | "advisory" = "enforce",
+) {
   const { output } = await dispatchHook(createCoreHookRegistry(), {
     agent: "codex",
     event,
+    config: { mode },
     repoRoot: "/repo",
     platform: "linux",
     rawStdin: JSON.stringify({
@@ -38,6 +43,30 @@ describe("Codex 0.177.4 apply_patch", () => {
       protectedFile,
     ]);
   });
+
+  it.each(["pre-bash", "pre-edit"] as const)(
+    "keeps advisory denials and notices for indented headers on %s",
+    async (event) => {
+      const patch = (target: string) =>
+        preTool([...safe, " *** Delete File: " + target, end].join("\n"), event, "advisory");
+      for (const [target, reason] of [
+        [protectedFile, protectedFile],
+        ["", "requires a complete patch"],
+      ] as const) {
+        expect(JSON.parse(await patch(target))).toMatchObject({
+          hookSpecificOutput: {
+            permissionDecision: "deny",
+            permissionDecisionReason: expect.stringContaining(reason),
+          },
+        });
+      }
+
+      const notice = JSON.parse(await patch(".oxlintrc.json"));
+      expect(notice.systemMessage).toContain(".oxlintrc.json");
+      expect(notice.hookSpecificOutput.additionalContext).toBe(notice.systemMessage);
+      expect(notice.hookSpecificOutput).not.toHaveProperty("permissionDecision");
+    },
+  );
 
   it.each([
     ["add", ["\t*** Add File: .codex/hooks.json", "+{}"]],
