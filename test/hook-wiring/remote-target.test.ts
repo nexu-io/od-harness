@@ -305,7 +305,19 @@ describe("PR142 second review regressions", () => {
     (mapping) => {
       setup();
       const origin = path.join(sandbox, "origin.git");
-      git("-C", origin, "tag", "-am", "release", "v99", "main");
+      git(
+        "-C",
+        origin,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "tag",
+        "-am",
+        "release",
+        "v99",
+        "main",
+      );
       git("config", "remote.origin.push", mapping);
       expect(dryRun("--no-follow-tags origin topic")).toContain("refs/heads/topic:refs/tags/v99");
       expect(decisions("git push --no-follow-tags origin topic")).toEqual(["deny", "deny", "deny"]);
