@@ -3,7 +3,14 @@
 import type { TSESTree } from "@typescript-eslint/types";
 import { CONFIG_EXEMPTION, docsUrl, message } from "../meta.ts";
 import type { RuleOptions } from "../rule-options.ts";
-import type { Node, RuleContext, RuleListener, RuleModule, Variable } from "../types.ts";
+import type {
+  Definition,
+  Node,
+  RuleContext,
+  RuleListener,
+  RuleModule,
+  Variable,
+} from "../types.ts";
 import {
   calleeName,
   definitionOf,
@@ -47,13 +54,31 @@ function keyName(property: TSESTree.Property): string | null {
   return staticString(property.key);
 }
 
+/**
+ * The definitions of the value an identifier reads. A `type` or `interface` with the same name
+ * shares the variable or sits in an inner scope, but declares no value, so it is skipped.
+ */
+function valueDefinitions(context: RuleContext, node: TSESTree.Identifier): Definition[] | null {
+  let scope: ReturnType<RuleContext["sourceCode"]["getScope"]> | null =
+    context.sourceCode.getScope(node);
+  for (; scope; scope = scope.upper) {
+    const defs = scope.set.get(node.name)?.defs.filter((def) => def.type !== "Type");
+    if (defs?.length) return defs;
+  }
+  return null;
+}
+
 /** Only the nearest function can supply the launcher options for this fallback. */
 function isLauncherParameter(context: RuleContext, member: Node): boolean {
-  if (member.type !== "MemberExpression" || member.object.type !== "Identifier") return false;
-  const receiver = member.object;
-  const defs = findVariable(context, receiver, receiver.name)?.defs;
+  if (member.type !== "MemberExpression") return false;
+  // `options!.env`, `(options as T).env` and `(options satisfies T).env` read the same binding.
+  const receiver = unwrap(member.object);
+  if (receiver?.type !== "Identifier") return false;
+  const defs = valueDefinitions(context, receiver);
   if (defs?.length !== 1 || defs[0]?.type !== "Parameter") return false;
   for (let node: Node | undefined = member.parent; node; node = node.parent) {
+    // A class static block runs in its own scope, so it cannot see the options as its own input.
+    if (node.type === "StaticBlock") return false;
     if (
       node.type === "FunctionDeclaration" ||
       node.type === "FunctionExpression" ||

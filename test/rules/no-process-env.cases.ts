@@ -11,23 +11,54 @@ const factoryFallback = "const env = getConfig().env ?? process.env; export cons
 const forwarded =
   "const env = { ...process.env, PATH: process.env.PATH === '' ? '' : augmentDesktopPath(process.env.PATH) }; spawn(bin, args, { env });";
 
+/**
+ * Launcher fallbacks that `od-harness doctor --upgrade` previews lexically
+ * (src/cli/upgrade-launchers.ts). test/cli/upgrade-launchers.test.ts checks that the preview
+ * agrees with the rule on every entry, so add new receiver or scope edges here.
+ */
+export const launcherFallbacks: { valid: string[]; invalid: string[] } = {
+  valid: [
+    "function run(options = {}) { const env = options.env ?? process.env; return env.PORT; }",
+    "const run = (cfg) => { const env = cfg.env ?? process.env; };",
+    "const run = function({ cfg }) { const env = cfg['env'] ?? process.env; };",
+    "function run(cfg) { return (cfg) => { const env = cfg.env ?? process.env; }; }",
+    "function run(options?: { env?: NodeJS.ProcessEnv }) { const env = options!.env ?? process.env; }",
+    "function run(options: unknown) { const env = (options as { env?: NodeJS.ProcessEnv }).env ?? process.env; }",
+    "function run(options: Config) { const env = (options satisfies Config).env ?? process.env; }",
+    "function run(options: Config) { const env = ((options!) as Config).env ?? process.env; }",
+    "function run(options: { env?: NodeJS.ProcessEnv } = {}) { type options = { env?: NodeJS.ProcessEnv }; const env = options.env ?? process.env; }",
+    "function run(options: Config) { interface options { env?: string } const env = options.env ?? process.env; }",
+    "function run(options: Config) { { type options = {}; const env = options.env ?? process.env; } }",
+    "function run(options: Config) { if (true) { interface options {} const env = options.env ?? process.env; } }",
+    "function run(options) { class C { static { function g(options) { const env = options.env ?? process.env; } } } }",
+    "function run() { class C { static { const g = (options) => { const env = options!.env ?? process.env; }; } } }",
+  ],
+  invalid: [
+    configFallback,
+    factoryFallback,
+    "const env = options.env ?? process.env;",
+    "function run() { const options = {}; const env = options.env ?? process.env; }",
+    "function run(options) { { const options = {}; const env = options.env ?? process.env; } }",
+    "function run(options) { return () => { const env = options.env ?? process.env; }; }",
+    "function run(options) { const env = options.config.env ?? process.env; }",
+    "function run(getConfig) { const env = getConfig().env ?? process.env; }",
+    "function run(options) { class C { static { const env = options.env ?? process.env; } } }",
+    "function run(options) { class C { static { const env = options!.env ?? process.env; } } }",
+    "function run(options) { class C { static { if (options) { const env = options.env ?? process.env; } } } }",
+    "function run(options) { class C { static { { const env = (options as Config).env ?? process.env; } } } }",
+    "function run() { const options = {}; const env = options!.env ?? process.env; }",
+    "function run(options) { return () => { const env = (options as Config).env ?? process.env; }; }",
+    "function run(options) { { const options = {}; const env = (options satisfies Config).env ?? process.env; } }",
+    "function run() { type options = Config; const env = options.env ?? process.env; }",
+    "function run(options: Config) { { const options = {}; type options = {}; const env = options.env ?? process.env; } }",
+  ],
+};
+
 export const cases: RuleCases = {
   valid: [
     { code: configFallback, ...legacy },
     { code: factoryFallback, ...legacy },
-    {
-      code: "function run(options = {}) { const env = options.env ?? process.env; return env.PORT; }",
-      ...launcher,
-    },
-    { code: "const run = (cfg) => { const env = cfg.env ?? process.env; };", ...launcher },
-    {
-      code: "const run = function({ cfg }) { const env = cfg['env'] ?? process.env; };",
-      ...launcher,
-    },
-    {
-      code: "function run(cfg) { return (cfg) => { const env = cfg.env ?? process.env; }; }",
-      ...launcher,
-    },
+    ...launcherFallbacks.valid.map((code) => ({ code, ...launcher })),
     {
       code: "function run({ env = process.env } = {}, path = process.env.PATH ?? '') {}",
       ...launcher,
@@ -56,16 +87,9 @@ export const cases: RuleCases = {
     "function g(process: { env: object }) { const { env } = process; return env; }",
   ],
   invalid: [
-    ...[
-      configFallback,
-      factoryFallback,
-      "const env = options.env ?? process.env;",
-      "function run() { const options = {}; const env = options.env ?? process.env; }",
-      "function run(options) { { const options = {}; const env = options.env ?? process.env; } }",
-      "function run(options) { return () => { const env = options.env ?? process.env; }; }",
-      "function run(options) { const env = options.config.env ?? process.env; }",
-      "function run(getConfig) { const env = getConfig().env ?? process.env; }",
-    ].map((code) => invalid(code, [["process.env", M, generic]], launcher)),
+    ...launcherFallbacks.invalid.map((code) =>
+      invalid(code, [["process.env", M, generic]], launcher),
+    ),
     invalid(configFallback, [["process.env", M, generic]], {
       options: [{ allowLauncherEnv: true, requireLauncherEnvParameter: true }],
     }),

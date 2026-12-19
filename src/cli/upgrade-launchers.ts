@@ -35,8 +35,8 @@ function bind(scope: Scope, target: ParamPattern, kind: "parameter" | "local"): 
   }
 }
 
-// Match the rule's unwrap() for the process object, without changing which
-// launcher receivers qualify for the exemption.
+// Match the rule's unwrap() for the process object and the launcher receiver
+// (`options!.env`, `(options as T).env`).
 function unwrap(node: Expression): Expression {
   while (
     node.type === "TSAsExpression" ||
@@ -114,6 +114,12 @@ export function launcherFallbacks(file: string, source: string): number[] {
     "FunctionExpression:exit": leave,
     ArrowFunctionExpression: fn,
     "ArrowFunctionExpression:exit": leave,
+    // Like the rule, a class static block is a boundary: it has no parameters of its own, and
+    // `var` declarations inside it stay inside it.
+    StaticBlock() {
+      enter().fn = true;
+    },
+    "StaticBlock:exit": leave,
     BlockStatement: enter,
     "BlockStatement:exit": leave,
     CatchClause(node) {
@@ -164,12 +170,14 @@ export function launcherFallbacks(file: string, source: string): number[] {
       )
         continue;
     }
+    // Type aliases and interfaces are never bound, so a same-named type cannot hide a parameter.
     const nearest = chain.findLast((s) => s.fn);
+    const target = unwrap(receiver);
     if (
-      receiver.type === "Identifier" &&
+      target.type === "Identifier" &&
       nearest &&
-      binding(receiver.name) === nearest &&
-      nearest.bindings.get(receiver.name) === "parameter"
+      binding(target.name) === nearest &&
+      nearest.bindings.get(target.name) === "parameter"
     )
       continue;
     lines.push(source.slice(0, env.start).split("\n").length);
