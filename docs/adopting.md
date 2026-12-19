@@ -340,12 +340,12 @@ Set `clones: true` and `unused: true` in the change that adopts or upgrades to a
 
 ### Advisory adoption
 
-For a CI-only trial, keep the dependency and configuration from the steps above. Skip hook installation and leave `harness-gates / harness-gates` **optional** in branch rules. In the workflow above, replace the job with the following and substitute the full reviewed commit SHA that introduces or includes `advisory`. The existing `v1` tag does not include this input.
+For a CI-only trial, keep the dependency and configuration from the steps above. Skip hook installation and leave `harness-gates / harness-gates` **optional** in branch rules. In the workflow above, replace the job with the following. This example uses the same reviewed commit as `od-harness adopt` in 0.9.0-alpha.0. The existing `v1` tag does not include this input.
 
 ```yaml
 jobs:
   harness-gates:
-    uses: nexu-io/od-harness/.github/workflows/gates.yml@<full-commit-sha>
+    uses: nexu-io/od-harness/.github/workflows/gates.yml@bf27abe3a6918502506ac67cd7800fc422977ba4
     with:
       advisory: true
       use-verify: true # omit for individual gates
