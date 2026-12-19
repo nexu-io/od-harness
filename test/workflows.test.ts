@@ -270,7 +270,7 @@ describe("gates.yml gate script", () => {
   const STUBS = `stub() {
   echo "$*" >> "$LOG"
   if [ -n "$OX_OUTPUT" ] && [[ " $* " == *" oxlint "* ]]; then printf '%s' "$OX_OUTPUT"; return 1; fi
-  if [ -n "$REAL_VERIFY" ] && [[ " $* " == *" verify "* ]]; then node "$REAL_VERIFY" "\${@:4}"; return; fi
+  if [ -n "$REAL_CLI" ] && [[ "$3" = od-harness ]]; then node "$REAL_CLI" "\${@:4}"; return; fi
   if [ -n "$VERIFY_LOG" ] && [[ " $* " == *" verify "* ]]; then echo "$VERIFY_LOG"; fi
   if [ -n "$GATE_EXIT" ] && [[ " $* " == *" --format json "* ]]; then echo "$GATE_JSON"; return "$GATE_EXIT"; fi
   case " $* " in *" oxlint "*)
@@ -284,6 +284,10 @@ describe("gates.yml gate script", () => {
 pnpm() { stub pnpm "$@"; }
 npx() { stub npx "$@"; }
 export -f stub pnpm npx
+grep() {
+  if [ "$REQUIRE_C_LOCALE" = true ] && [ "$LC_ALL" != C ]; then return 2; fi
+  command grep "$@"
+}
 `;
 
   function runGates(
@@ -389,18 +393,40 @@ export -f stub pnpm npx
     },
   );
 
+  it("preserves the strict ratchet error for a missing base without parsing empty stdout", () => {
+    const result = runGates({
+      ...strict,
+      ...report,
+      HARNESS_SIZE: "false",
+      HARNESS_RATCHET: "true",
+      HARNESS_BASE_REF: "missing-base-l20",
+      REAL_CLI: path.join(root, "src/cli/index.ts"),
+    });
+    expect(result.status, result.output).toBe(2);
+    expect(result.outputs).toContain("verdict=unverified\nraw-exit=2");
+    expect(result.output).toContain('cannot resolve base ref "missing-base-l20"');
+    expect(result.output).not.toMatch(/SyntaxError|No consistent JSON|Check the pinned CLI/);
+  });
+
   it.each([
     ["1", "not json"],
+    ["1", "null"],
+    ["1", '{"ok":false,"diagnostics":[null]}'],
     ["1", success],
     ["1", '{"ok":false,"diagnostics":[]}'],
     ["1", '{"ok":false,"diagnostics":[{}]}'],
     ["1", JSON.stringify({ ok: false, diagnostics: [{ ...finding, severity: "notice" }] })],
+    ["0", '{"ok":true,"diagnostics":[],"notes":"oops"}'],
     ["0", failure],
     ["0", ""],
     ["0", JSON.stringify({ ok: true, diagnostics: [finding] })],
     ["2", failure],
   ])("rejects contradictory or missing gate evidence on exit %s (%s)", (code, json) => {
-    expect(runGates({ ...strict, GATE_JSON: json, GATE_EXIT: code }).status).toBe(2);
+    const result = runGates({ ...strict, GATE_JSON: json, GATE_EXIT: code });
+    expect(result.status, result.output).toBe(2);
+    expect(result.output).not.toMatch(/SyntaxError|TypeError/);
+    if (code === "2") expect(result.output).not.toContain("No consistent JSON gate result");
+    else expect(result.output).toContain("No consistent JSON gate result");
   });
 
   it("accepts consistent JSON, escapes annotations and preserves shadow notices", () => {
@@ -510,6 +536,19 @@ export -f stub pnpm npx
     expect(run.output).toContain("anymore." + ending);
   });
 
+  it.each([
+    "::warning title=oxlint::Warning: 1 unused suppression. Baseline slack remains.",
+    "::notice::Shadow diagnostic",
+  ])("detects %s with a grep that requires the C locale", (line) => {
+    const run = runGates({
+      ...report,
+      HARNESS_USE_VERIFY: "true",
+      REQUIRE_C_LOCALE: "true",
+      VERIFY_LOG: line,
+    });
+    expect(run.outputs).toContain("has-notices=true");
+  });
+
   it("reports a real verify slack warning as maintenance without changing the verdict", () => {
     const repo = createRepo();
     try {
@@ -524,17 +563,14 @@ export -f stub pnpm npx
       };
       repo.write("legacy.ts", "debugger;\n");
       repo.commit("fix one violation without pruning");
-      const run = runGates({ ...env, REAL_VERIFY: path.join(root, "src/cli/index.ts") }, repo.dir);
+      const run = runGates({ ...env, REAL_CLI: path.join(root, "src/cli/index.ts") }, repo.dir);
       expect(run.status, run.output).toBe(0);
       expect(run.output).toContain("::warning title=oxlint::Warning: 1 unused suppression.");
       expect(run.outputs).toContain("verdict=clean");
       expect(run.outputs).toContain("has-notices=true");
       expect(run.summary).toContain("baseline refresh");
       repo.write("new.ts", "debugger;\n");
-      const mixed = runGates(
-        { ...env, REAL_VERIFY: path.join(root, "src/cli/index.ts") },
-        repo.dir,
-      );
+      const mixed = runGates({ ...env, REAL_CLI: path.join(root, "src/cli/index.ts") }, repo.dir);
       expect(mixed.status, mixed.output).toBe(1);
       expect(mixed.output).toContain("::error file=new.ts");
       expect(mixed.outputs).toContain("verdict=findings");
@@ -786,6 +822,11 @@ export -f stub pnpm npx
           `
         curl() {
           local output
+          if [ "$CURL_404" = true ]; then
+            echo "curl: (22) The requested URL returned error: 404" >&2
+            return 22
+          fi
+          [[ " $* " == *" --max-time 30 "* ]] || return 28
           while [ "$#" -gt 1 ]; do
             if [ "$1" = --output ]; then output=$2; shift; fi
             shift
@@ -824,6 +865,14 @@ export -f stub pnpm npx
         ) as Record<string, string>,
       };
     }
+    it("annotates a resolver download failure without exporting a partial base", () => {
+      const result = resolveBase(root, { PR_BASE: workflowSha, CURL_404: "true" });
+      expect(result.status).toBe(2);
+      expect(result.output).toContain("curl: (22) The requested URL returned error: 404");
+      expect(result.output).toMatch(/::error title=harness-gates::.*git\.ts/);
+      expect(result.values).toEqual({});
+    });
+
     it("preserves event defaults and pins the resolver to the reusable workflow", () => {
       expect(inputs["resolve-comparison-base"]).toMatchObject({ type: "boolean", default: false });
       expect(resolve?.env?.HARNESS_RESOLVE_BASE).toBe("${{ inputs.resolve-comparison-base }}");
