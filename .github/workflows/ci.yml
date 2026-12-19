@@ -21,6 +21,7 @@ jobs:
   harness-gates:
     uses: ./.github/workflows/gates.yml
     with:
+      runs-on: blacksmith-4vcpu-ubuntu-2404
       lint-scope: false
       size: false
       ratchet: false
@@ -59,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [blacksmith-4vcpu-ubuntu-2404, windows-latest]
         manager: [npm, pnpm]
         version: ["0.4.0-alpha.0", "0.7.0-alpha.2"]
     steps:

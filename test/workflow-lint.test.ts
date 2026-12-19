@@ -30,10 +30,11 @@ describe("workflow-lint.yml", () => {
     expect(lint.on).toEqual({ pull_request: null, push: { branches: ["main"] } });
   });
 
-  it("runs actionlint and zizmor with read access to the contents only", () => {
+  it("runs actionlint and zizmor on Blacksmith with read access to the contents only", () => {
     expect(lint.permissions).toEqual({});
     expect(Object.keys(lint.jobs)).toEqual(["actionlint", "zizmor"]);
     for (const job of Object.values(lint.jobs)) {
+      expect(job).toHaveProperty("runs-on", "blacksmith-4vcpu-ubuntu-2404");
       expect(job.permissions).toEqual({ contents: "read" });
       expect(job.steps[0]?.uses).toMatch(/^actions\/checkout@/);
       expect(job.steps[0]?.with).toEqual({ "persist-credentials": false });
