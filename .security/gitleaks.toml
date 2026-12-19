@@ -1,0 +1,5 @@
+title = "od-harness secret scan"
+
+# The current test placeholders need no exceptions. Scan lockfiles too.
+[extend]
+useDefault = true

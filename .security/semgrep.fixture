@@ -1,0 +1,40 @@
+// ruleid: forbid-node-vm
+import vm from 'node:vm';
+// ruleid: forbid-node-vm
+import * as vm from 'node:vm';
+// ruleid: forbid-node-vm
+import { runInContext } from 'node:vm';
+// ruleid: forbid-node-vm
+import 'node:vm';
+// ruleid: forbid-node-vm
+import('node:vm');
+// ruleid: forbid-node-vm
+require('node:vm');
+// ruleid: forbid-node-vm
+import vm from 'vm';
+// ruleid: forbid-node-vm
+import * as vm from 'vm';
+// ruleid: forbid-node-vm
+import { runInContext } from 'vm';
+// ruleid: forbid-node-vm
+import 'vm';
+// ruleid: forbid-node-vm
+import('vm');
+// ruleid: forbid-node-vm
+require('vm');
+// ok: forbid-node-vm
+import fs from "node:fs";
+// ruleid: forbid-child-process-shell-true
+spawn(cmd, { shell: true });
+// ruleid: forbid-child-process-shell-true
+cp.execFileSync(cmd, args, { cwd, shell: true });
+// ok: forbid-child-process-shell-true
+spawn(cmd, args, { shell: false });
+// ok: forbid-child-process-shell-true
+unrelated(cmd, args, { shell: true });
+// ruleid: forbid-child-process-full-env
+execFile(cmd, { env: process.env }, callback);
+// ruleid: forbid-child-process-full-env
+cp.spawnSync(cmd, args, { env: { ...process.env, LANG: "C" } });
+// ok: forbid-child-process-full-env
+spawn(cmd, args, { env: { LANG: "C" } });

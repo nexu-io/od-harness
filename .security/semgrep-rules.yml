@@ -1,0 +1,54 @@
+rules:
+  - id: forbid-node-vm
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Node vm is not a sandbox. Isolate untrusted code outside the host process.
+    paths:
+      # This test runs the repository's own generated launcher with a mock host.
+      exclude: [/test/hook-wiring/launcher.test.ts]
+    pattern-either:
+      - pattern: "import $X from 'node:vm'"
+      - pattern: "import * as $X from 'node:vm'"
+      - pattern: "import { ... } from 'node:vm'"
+      - pattern: "import 'node:vm'"
+      - pattern: "import('node:vm')"
+      - pattern: "require('node:vm')"
+      - pattern: "import $X from 'vm'"
+      - pattern: "import * as $X from 'vm'"
+      - pattern: "import { ... } from 'vm'"
+      - pattern: "import 'vm'"
+      - pattern: "import('vm')"
+      - pattern: "require('vm')"
+
+  - id: forbid-child-process-shell-true
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Pass an argument array and leave the shell disabled.
+    paths:
+      include: ["**/src/cli/**", "**/src/hook/**"]
+    patterns:
+      - pattern-either:
+          - pattern: "$F(..., { ..., shell: true, ... }, ...)"
+          - pattern: "$CP.$F(..., { ..., shell: true, ... }, ...)"
+      - metavariable-regex:
+          metavariable: $F
+          regex: ^(spawn|execFile)(Sync)?$
+
+  - id: forbid-child-process-full-env
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Supply an explicit environment allowlist for the child.
+    paths:
+      include: ["**/src/cli/**", "**/src/hook/**"]
+    patterns:
+      - pattern-either:
+          - pattern: "$F(..., { ..., env: $ENV, ... }, ...)"
+          - pattern: "$CP.$F(..., { ..., env: $ENV, ... }, ...)"
+      - metavariable-regex:
+          metavariable: $F
+          regex: ^(spawn|execFile)(Sync)?$
+      - metavariable-pattern:
+          metavariable: $ENV
+          pattern-either:
+            - pattern: process.env
+            - pattern: "({ ..., ...process.env, ... })"

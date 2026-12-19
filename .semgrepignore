@@ -1,0 +1,3 @@
+# Override Semgrep's default exclusions so tracked tests are scanned too.
+node_modules/
+dist/

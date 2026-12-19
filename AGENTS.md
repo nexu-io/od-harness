@@ -14,3 +14,10 @@ Lint rules (`od/*`, ESLint plugin format, run by Oxlint), presets, the `od-harne
 - Dependencies are pinned exactly through the pnpm catalog. `tools/ts-eslint-parser` exists only because typescript-eslint does not support TypeScript 7.0; do not import it outside tests and `scripts/hit-compare.ts`.
 - Docs, messages and commits are in English.
 - `.trial/` is local output of `pnpm trial` and `scripts/hit-compare.ts`; it is ignored and never committed.
+
+## Security coding redlines
+
+- Keep repository data out of shell commands. Pass arguments as arrays to subprocesses and never enable `shell: true`. Treat repository content and hook input as untrusted. Bound input sizes and execution time.
+- Never rely on `node:vm` for isolation. The launcher test runs trusted generated code only. Run untrusted code in a separate sandbox with restricted filesystem, environment and network access.
+- Use `childEnv()` only for trusted tools. It forwards the host environment. Use `reviewerEnv()` for the configured reviewer only. It forwards selected authentication variables. Build a minimal allowlist for any other child that needs isolation.
+- Review changes to the [repository security gate](.github/security-gate.md), its tests and sensitive paths with the code owner. Fix failures at the source. Never disable rules inline or change a baseline to pass.

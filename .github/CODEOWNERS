@@ -1,1 +1,27 @@
+# Default repository owner
 * @heggria
+
+# Security gate definitions and CI enforcement (anti-bypass)
+.security/** @heggria
+.github/workflows/security-gate.yml @heggria
+.github/workflows/workflow-lint.yml @heggria
+.github/workflows/gates.yml @heggria
+.github/zizmor.yml @heggria
+
+# Supply chain manifests
+package.json @heggria
+pnpm-lock.yaml @heggria
+pnpm-workspace.yaml @heggria
+
+# Subprocess environment, sandbox boundaries, and agent hooks
+src/cli/child-env.ts @heggria
+src/cli/*sandbox* @heggria
+src/hook/** @heggria
+
+# Gate implementation, regression suite and review guidance
+scripts/security-scan.ts @heggria
+test/security/** @heggria
+.semgrepignore @heggria
+.github/CODEOWNERS @heggria
+.github/security-gate.md @heggria
+AGENTS.md @heggria
