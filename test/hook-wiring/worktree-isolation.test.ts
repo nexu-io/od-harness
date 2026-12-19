@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { symlinkSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, symlinkSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { HARNESS_CONFIG } from "../../src/cli/config.ts";
@@ -69,6 +69,27 @@ it("keeps the project check and linked protection when a shell removes linked po
   const after = invoke("cc", "stop", stop("cc"));
   expect(decision(after)).toBe("block");
   expect(after.output["reason"]).toContain(file);
+});
+
+it("reports a broken linked root once when PostToolUse stays in the same worktree", () => {
+  const linked = realpathSync.native(setup());
+  const payload = bash("cc", command, linked);
+  expect(decision(invoke("cc", "pre-bash", payload))).toBe("allow");
+  disconnect(linked);
+  const post = invoke("cc", "post-tool", payload);
+  expect(post.status).toBe(0);
+  expect(post.output["systemMessage"]).toBe(
+    `NOT VERIFIED: ${linked}: Git could not resolve the linked worktree root`,
+  );
+});
+
+it("keeps the broken root warning when PostToolUse has no pending snapshot", () => {
+  const linked = setup();
+  disconnect(linked);
+  const post = invoke("cc", "post-tool", bash("cc", command, linked));
+  expect(post.output["systemMessage"]).toContain(
+    "NOT VERIFIED: Git could not resolve the linked worktree root",
+  );
 });
 
 it("commits both shell snapshots when linked Git breaks before returning to the project", () => {

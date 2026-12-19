@@ -45,6 +45,7 @@ interface Repositories {
   readonly project: Repository;
   readonly active: Repository;
   readonly notice: string | undefined;
+  readonly failedRoot: string | undefined;
 }
 
 function top(io: HookIO, cwd: string): string | null {
@@ -206,7 +207,7 @@ export function repositories(
   } else if (linked && !project.stopError) {
     active = load(linked);
   }
-  return { cwd, project, active, notice };
+  return { cwd, project, active, notice, failedRoot };
 }
 
 export function knownWorktree(

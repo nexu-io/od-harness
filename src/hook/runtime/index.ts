@@ -22,6 +22,7 @@ import { scanNewFiles } from "./new-files.ts";
 import { canonicalAlias, HookIO } from "./io.ts";
 import { followedTags, pushReads, pushTargets } from "./push.ts";
 import { readMessage } from "./message.ts";
+import { worktreeWarning } from "./pending.ts";
 import { repositories, worktreePolicy } from "./repository.ts";
 import { checkInstalled } from "./installed.ts";
 import { advisory, afterTool, beforeTool, preInvocation, stop } from "./session.ts";
@@ -51,7 +52,7 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
       },
       async handler(input) {
         if (event === "pre-invocation") return preInvocation(io, input);
-        const { project, active, cwd, notice } = repositories(input, processCwd, io);
+        const { project, active, cwd, notice, failedRoot } = repositories(input, processCwd, io);
         if (log) {
           // Log the resolved directory that policy used, so edit targets hash the same everywhere.
           log.input = { ...input, cwd };
@@ -70,11 +71,25 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
           return message ? advisory(message) : ALLOW;
         }
         if (event === "stop") return stop(io, normalized, project, repos, platform);
-        if (event === "post-tool" && input.toolTargetIsRemote) {
-          return advisory("NOT VERIFIED: host checks cannot verify changes in a remote workspace.");
+        if (event === "post-tool") {
+          if (input.toolTargetIsRemote) {
+            const remote = "NOT VERIFIED: host checks cannot verify changes in a remote workspace.";
+            return advisory(notice ? `${remote}\n${notice}` : remote);
+          }
+          const result = await afterTool(io, normalized, repos, active, platform, notice);
+          // A pending snapshot can report the same failure with its path. Keep the
+          // initial notice if there was no snapshot or a different root failed.
+          if (
+            failedRoot &&
+            notice &&
+            result.decision === "allow-with-notice" &&
+            result.notice.startsWith(`${notice}\n`) &&
+            `${result.notice}\n`.includes(`\n${worktreeWarning(failedRoot, notice)}\n`)
+          ) {
+            return { ...result, notice: result.notice.slice(notice.length + 1) };
+          }
+          return result;
         }
-        if (event === "post-tool")
-          return afterTool(io, normalized, repos, active, platform, notice);
 
         let warning = notice;
         let warningRule: string | undefined;
