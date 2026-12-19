@@ -43,6 +43,11 @@ export function evaluatePowerShellIdioms(
   return matched;
 }
 
+const HARNESS_CLI = String.raw`(?:^|[^\w@.-])(?:od-harness(?:\.(?:cmd|exe|ps1))?|@opendesignai\/harness(?:@\S+|\/dist\/cli\.mjs)?)\s+`;
+const ADOPT_WORD = new RegExp(HARNESS_CLI + String.raw`adopt(?:$|[^\w.-])`);
+// A substitution or variable anywhere in the subcommand word can expand to `adopt`.
+const DYNAMIC_SUBCOMMAND = new RegExp(HARNESS_CLI + "[^\\s;&|]*[$`%!(]");
+
 // Check the entire input because a pipeline can pass a display command's output to a shell.
 // Only accept literal arguments. Separators, redirections, substitutions, cmd variable
 // expansion and escape operators all keep the conservative keyword fallback.
@@ -68,9 +73,8 @@ export function evaluateOpaqueKeywordFallback(
   const lower = rawText.toLowerCase();
   // Opaque shells can quote either word or run the single-bin package by name.
   const adoption =
-    /(?:^|[^\w@.-])(?:od-harness(?:\.(?:cmd|exe|ps1))?|@opendesignai\/harness(?:@\S+)?)\s+adopt(?:$|[^\w.-])/.test(
-      lower.replace(/\\?["'`^]/g, ""),
-    );
+    ADOPT_WORD.test(lower.replace(/\\?["'`^]/g, "")) ||
+    DYNAMIC_SUBCOMMAND.test(lower.replace(/\\?["'^]/g, ""));
   const keyword =
     adoption && !isStaticWindowsDisplay(source)
       ? "od-harness adopt"

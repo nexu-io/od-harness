@@ -44,6 +44,71 @@ const GNU_PREFIXED: ReadonlySet<string> = new Set([
   "gfind",
 ]);
 
+/** The installed `od-harness` bin target, which also runs directly through its shebang. */
+const HARNESS_ENTRY =
+  /(?:^|[\\/])node_modules[\\/]@opendesignai[\\/]harness[\\/]dist[\\/]cli\.mjs$/i;
+/**
+ * Installed bins of the baseline-writing CLIs that `node` can run directly. Other bins (`tsx`,
+ * `ts-node`, `vite-node`) accept inline code, so they stay with the `node` inline-code checks.
+ */
+const NODE_BIN_SCRIPT = /(?:^|[\\/])node_modules[\\/]\.bin[\\/](?:od-harness|oxlint)$/i;
+/** `node` options that take the next word as their value. */
+const NODE_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  "-r",
+  "--require",
+  "--import",
+  "--loader",
+  "--experimental-loader",
+  "-C",
+  "--conditions",
+  "--env-file",
+  "--title",
+]);
+/** `node` options known to take no value. */
+const NODE_FLAG_OPTIONS: ReadonlySet<string> = new Set([
+  "--enable-source-maps",
+  "--experimental-strip-types",
+  "--no-experimental-strip-types",
+  "--no-deprecation",
+  "--no-warnings",
+  "--preserve-symlinks",
+  "--preserve-symlinks-main",
+  "--trace-deprecation",
+  "--trace-uncaught",
+  "--trace-warnings",
+]);
+
+/**
+ * `node [options] <script>`: unwrap an installed CLI only when the script operand is certain.
+ * Inline code (`-e`, `-p`, `-pe`, `--eval`, `--print`), stdin, short option clusters and
+ * options whose value form is unknown keep the existing `node` checks.
+ */
+function consumeNode(rest: readonly ResolvedArg[]): WrapperStep | null {
+  for (let i = 0; i < rest.length; i++) {
+    const word = rest[i];
+    if (!word?.isStatic || word.value === null) return null;
+    const value = word.value;
+    if (value === "--") i++;
+    else if (value.startsWith("-")) {
+      if (NODE_VALUE_OPTIONS.has(value)) {
+        // `--require -e ...` fails in Node; keep the inline-code checks for it.
+        if (rest[i + 1]?.value?.startsWith("-") !== false) return null;
+        i++;
+      } else if (
+        !NODE_FLAG_OPTIONS.has(value) &&
+        !(/^--[\w-]+=/.test(value) && !/^--(?:eval|print)=/.test(value))
+      )
+        return null;
+      continue;
+    }
+    const script = rest[i];
+    if (!script?.isStatic || !script.value) return null;
+    const path = script.value;
+    return HARNESS_ENTRY.test(path) || NODE_BIN_SCRIPT.test(path) ? { nextIndex: i } : null;
+  }
+  return null;
+}
+
 /**
  * Normalize a command word to the name rules compare against: basename, lowercase (macOS and
  * Windows resolve `GIT` to `git`; no Linux system ships an upper-case `GIT`), no `.exe`, and
@@ -56,6 +121,7 @@ function commandBasename(rawName: string, runner: string | undefined): string {
     /^@opendesignai\/harness(?:@.+)?$/i.test(rawName)
   )
     return "od-harness";
+  if (HARNESS_ENTRY.test(rawName)) return "od-harness";
   const base = pathBasename(rawName).toLowerCase();
   const name = base.endsWith(".exe") ? base.slice(0, -4) : base;
   return GNU_PREFIXED.has(name) ? name.slice(1) : name;
@@ -398,6 +464,9 @@ function consumeWrapper(
     }
     case "env":
       return consumeEnv(rest, sink);
+
+    case "node":
+      return consumeNode(rest);
 
     case "sudo":
       return consumeSudo(rest, SUDO_OPTIONS, sink);
