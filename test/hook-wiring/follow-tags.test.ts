@@ -40,6 +40,13 @@ it("H02 excludes the old tip of a replaced branch", () => {
   expect(check("origin +other:refs/heads/feature")).toBe(false);
 });
 
+it.each(["+other:heads/feature", "+other:feature"])(
+  "128-P2-2 excludes the old tip of a branch replaced through the short name %s",
+  (spec) => {
+    expect(check(`origin ${spec}`)).toBe(false);
+  },
+);
+
 it.each(["1k", "0x1", "0k", ""])("H02 uses Git boolean semantics for %j", (value) => {
   git("config", "--add", "push.followTags", value);
   expect(check("origin feature:refs/heads/topic")).toBe(value === "1k" || value === "0x1");

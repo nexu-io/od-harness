@@ -20,7 +20,7 @@ import { hookEnv, hookLogMode } from "../../cli/child-env.ts";
 import { recordDecision } from "./decision-log.ts";
 import { scanNewFiles } from "./new-files.ts";
 import { canonicalAlias, HookIO } from "./io.ts";
-import { followedTags, pushReads, pushTargets } from "./push.ts";
+import { followedTags, mappedTarget, pushReads, pushTargets } from "./push.ts";
 import { readMessage } from "./message.ts";
 import { worktreeWarning } from "./pending.ts";
 import { repositories, worktreePolicy } from "./repository.ts";
@@ -96,7 +96,11 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
         let ask: HookOutcome | undefined;
         const pushCache = new Map<string, ReturnType<typeof pushTargets>>();
         const tagCache = new Map<string, ReturnType<typeof followedTags>>();
-        const reads = pushReads(io);
+        // repositories() already verified these roots, so skip the repository check for them.
+        const reads = pushReads(
+          io,
+          repos.map((repo) => repo.root),
+        );
         const { kubeConfigOverride, helmOverride, externalKubeDiff, externalKubeEditor } =
           hookEnv();
         for (const repo of repos) {
@@ -130,6 +134,8 @@ function registry(io: HookIO, processCwd: string, log: DecisionContext | undefin
               pushCache.set(key, targets);
               return targets;
             },
+            resolveMappedTarget: (directory, remote, refspec) =>
+              mappedTarget(reads, directory, remote, refspec),
           });
           if (outcome.decision === "deny") return outcome;
           if (outcome.decision === "ask") ask = outcome;

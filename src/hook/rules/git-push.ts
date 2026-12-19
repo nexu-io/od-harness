@@ -402,6 +402,7 @@ export function evaluateGitPush(
     if (cwd === null || (remote && (!remote.isStatic || remote.value === null))) return undefined;
     return ctx.resolvePushTargets(cwd, remote?.value ?? null, implicit);
   };
+  const mappedDestinations = new Map<number, string>();
   function checkFollowedTags(): void {
     if (
       !ctx.resolveFollowedTags ||
@@ -424,7 +425,8 @@ export function evaluateGitPush(
         const name = refspecArgs[++i];
         sources.push(name?.isStatic && name.value !== null ? `refs/tags/${name.value}` : null);
       } else {
-        sources.push(ref.value);
+        const dest = mappedDestinations.get(i);
+        sources.push(dest ? `${ref.value}:${dest}` : ref.value);
       }
     }
     const tags =
@@ -565,6 +567,49 @@ export function evaluateGitPush(
       continue;
     }
 
+    // Git can map `git push origin topic` to another destination through the host's config.
+    if (!spec.raw.includes(":") && !hasDeleteFlag) {
+      if (ctx.toolTargetIsRemote) {
+        verdicts.push(remotePushDenial(ctx));
+        continue;
+      }
+      if (ctx.resolveMappedTarget) {
+        const mapped =
+          cwd === null
+            ? undefined
+            : ctx.resolveMappedTarget(
+                cwd,
+                remote && (!remote.isStatic || remote.value === null)
+                  ? undefined
+                  : (remote?.value ?? null),
+                spec.raw,
+              );
+        if (mapped === undefined) {
+          verdicts.push(
+            makeVerdict(
+              "git-push-mapped",
+              ctx,
+              `Git push configuration can map '${spec.raw}' to a destination the hook cannot verify. Push with an explicit destination such as HEAD:refs/heads/<branch>, or the full ref your remote expects (for example HEAD:refs/for/<branch>).`,
+            ),
+          );
+          continue;
+        }
+        if (mapped) {
+          // The followed tag check must replace the mapped destination, not the source's namesake.
+          mappedDestinations.set(k, mapped.ref);
+          const isTag = mapped.ref.startsWith("refs/tags/");
+          evaluatePushTarget(
+            {
+              dstBranch: isTag ? mapped.ref : mapped.ref.slice("refs/heads/".length),
+              isTag,
+              isForce: mapped.force || hasForceFlag || spec.force,
+            },
+            ctx,
+            verdicts,
+          );
+        }
+      }
+    }
     // Check `git push origin v1` (explicit tag without `refs/tags/`)
     const isTagSpec = spec.isTag || (!spec.dst.includes("/") && isProtectedTag(spec.dst));
     evaluatePushTarget(

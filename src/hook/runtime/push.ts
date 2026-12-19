@@ -17,8 +17,9 @@ export interface PushReads {
   readonly cache: Map<string, unknown>;
 }
 
-export function pushReads(io: HookIO): PushReads {
-  return { io, cache: new Map() };
+/** roots are work trees that the runtime already resolved for this decision. */
+export function pushReads(io: HookIO, roots: readonly string[] = []): PushReads {
+  return { io, cache: new Map(roots.map((root) => [JSON.stringify(["inside", root]), undefined])) };
 }
 
 function once<T>(reads: PushReads, key: readonly string[], read: () => T): T {
@@ -31,6 +32,10 @@ function once<T>(reads: PushReads, key: readonly string[], read: () => T): T {
 
 function invalid(read: string): never {
   throw new Error(`Invalid Git ${read} output while checking push targets`);
+}
+
+function tooMany(what: string, count: number, limit: number): never {
+  throw new Error(`Too many ${what} to verify (${count} > ${limit})`);
 }
 
 function lines(output: string | null, read: string): string[] {
@@ -112,6 +117,16 @@ function gitConfig(reads: PushReads, cwd: string): ReadonlyMap<string, readonly 
   });
 }
 
+// Read a boolean the way Git does. Skip the process when the key is absent.
+function configBool(reads: PushReads, cwd: string, key: string): boolean {
+  return once(reads, ["bool", cwd, key], () => {
+    if (!gitConfig(reads, cwd).has(key)) return false;
+    const value = reads.io.git(cwd, ["config", "--includes", "--type=bool", "--get", key]);
+    if (value !== "true\n" && value !== "false\n") invalid("config");
+    return value === "true\n";
+  });
+}
+
 function target(ref: string, force = false, deletion = false): PushTargetInfo {
   return {
     dstBranch: ref.startsWith(HEADS) ? ref.slice(HEADS.length) : ref,
@@ -144,13 +159,12 @@ function configuredTargets(
       source === "HEAD" || source === "@"
         ? branch && `${HEADS}${branch}`
         : single(
-            reads.io.git(cwd, [
-              "rev-parse",
-              "--symbolic-full-name",
-              "--verify",
-              "--end-of-options",
-              source,
-            ]),
+            reads.io.git(
+              cwd,
+              ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", source],
+              [],
+              { env: localRead.env },
+            ),
             "rev-parse",
           );
     if (fullSource && !validRef(fullSource, "refs/")) invalid("rev-parse");
@@ -174,16 +188,13 @@ function pushConfig(reads: PushReads, cwd: string, explicitRemote: string | null
     get("remote.pushdefault") ??
     upstream ??
     "origin";
-  const enabled = (key: string): boolean =>
-    /^(true|yes|on|[+-]?\d*[1-9]\d*)$/i.test(get(key) ?? "");
   return {
     branch,
     remote,
     upstream,
     specs: config.get(`remote.${remote}.push`),
     merges: branch ? config.get(`branch.${branch}.merge`) : undefined,
-    mirror: enabled(`remote.${remote}.mirror`),
-
+    mirror: configBool(reads, cwd, `remote.${remote}.mirror`),
     mode: get("push.default")?.toLowerCase() ?? "simple",
   };
 }
@@ -222,26 +233,95 @@ export function pushTargets(
   return [];
 }
 
+// Where Git sends a refspec without a colon, such as `git push origin topic`, when a matching
+// remote.<name>.push entry or push.default=upstream's branch.<name>.merge can map it. The hook
+// resolves only exact literal cases: one local branch mapped to a full refs/heads/ or refs/tags/
+// destination. null means Git pushes the source to its own name. undefined means the mapping is
+// possible but not verifiable (a leading +, wildcards, short destinations, ambiguous sources).
+// An undefined remote means the command names it dynamically.
+export function mappedTarget(
+  reads: PushReads,
+  cwd: string,
+  explicitRemote: string | null | undefined,
+  source: string,
+): MappedTarget | null | undefined {
+  checkRepository(reads, cwd);
+  const config = gitConfig(reads, cwd);
+  // Decide from the config alone first: most pushes need neither the branch nor a source read.
+  const mode = config.get("push.default")?.at(-1)?.toLowerCase() ?? "simple";
+  const upstream = mode === "upstream" || mode === "tracking";
+  const anySpecs = [...config.keys()].some((key) => /^remote\..+\.push$/.test(key));
+  if (anySpecs && explicitRemote === undefined) return undefined;
+  const specs = anySpecs ? pushConfig(reads, cwd, explicitRemote ?? null).specs : undefined;
+  if (!specs && !upstream) return null;
+  // Git looks the refspec up as written, so `+topic` can name a branch called +topic.
+  if (source.startsWith("+")) return undefined;
+  const matches = localSources(reads, cwd, source);
+  // Git pushes a source that matches no local ref without a mapping, and the push fails.
+  if (!matches.length) return null;
+  const full = matches[0];
+  // Git may still pick one of several matches by its strong/weak rules. Do not guess.
+  if (matches.length > 1) return undefined;
+  // push.default=upstream maps only branches. remote.<name>.push could map anything.
+  if (!full?.startsWith(HEADS)) return specs ? undefined : null;
+  // Git's query_refspecs skips entries without a destination, applies negative entries to the
+  // whole list and expands wildcards. Do not model that: any entry other than a plain
+  // refs/heads/X:refs/heads/Y or refs/heads/X:refs/tags/Y line makes the mapping unknown.
+  const entries: { key: string; dest: MappedTarget }[] = [];
+  for (const spec of specs ?? []) {
+    const force = spec.startsWith("+");
+    const body = force ? spec.slice(1) : spec;
+    const colon = body.indexOf(":");
+    if (colon === -1 || body.includes("*")) return undefined;
+    const key = body.slice(0, colon);
+    const dest = fullDestination(body.slice(colon + 1), force);
+    if (!validRef(key, HEADS) || !dest) return undefined;
+    entries.push({ key, dest });
+  }
+  const entry = entries.find(({ key }) => key === full);
+  if (entry) return entry.dest;
+  if (!upstream) return null;
+  const branch = full.slice(HEADS.length);
+  if (!config.get(`branch.${branch}.remote`)?.at(-1)) return null;
+  const merges = config.get(`branch.${branch}.merge`);
+  if (merges?.length !== 1 || !merges[0]) return null;
+  return fullDestination(merges[0], false);
+}
+
+interface MappedTarget {
+  /** The full destination ref, refs/heads/... or refs/tags/... */
+  readonly ref: string;
+  readonly force: boolean;
+}
+
+// A short destination can match a remote tag or another namespace, so only full names count.
+function fullDestination(ref: string, force: boolean): MappedTarget | undefined {
+  const valid = validRef(ref, HEADS) || validRef(ref, TAGS);
+  return valid ? { ref, force } : undefined;
+}
+
+// Every local ref that Git's refname_match accepts for the source, compared literally. Read only
+// ref names, so no object is looked up and no promisor is contacted.
+function localSources(reads: PushReads, cwd: string, source: string): string[] {
+  // A ref name cannot contain these, and for-each-ref would treat them as a pattern.
+  if (!source || /[*?[\\]/.test(source)) return [];
+  const names = refNames(source);
+  const output = reads.io.git(
+    cwd,
+    ["for-each-ref", "--format=%(refname)", "--", ...names],
+    [],
+    localRead,
+  );
+  const refs = lines(output, "for-each-ref");
+  if (refs.some((ref) => !validRef(ref, "refs/"))) invalid("for-each-ref");
+  return refs.filter((ref) => names.includes(ref));
+}
+
 const localRead = {
   env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
   rejectStderr: true,
 };
 const tagFormat = ["--format=%(objecttype)%09%(refname)", "refs/tags/v*", "refs/tags/v*/**"];
-
-function followsTags(reads: PushReads, cwd: string): boolean {
-  return once(reads, ["followTags", cwd], () => {
-    if (!gitConfig(reads, cwd).has("push.followtags")) return false;
-    const value = reads.io.git(cwd, [
-      "config",
-      "--includes",
-      "--type=bool",
-      "--get",
-      "push.followTags",
-    ]);
-    if (value !== "true\n" && value !== "false\n") invalid("config");
-    return value === "true\n";
-  });
-}
 
 function remoteRefs(reads: PushReads, cwd: string, url: string): Map<string, string> {
   const advertisement = reads.io.git(
@@ -279,7 +359,7 @@ function remoteRefs(reads: PushReads, cwd: string, url: string): Map<string, str
 // contributes no tip, but a present tag that cannot be peeled is a read failure.
 function localTips(reads: PushReads, cwd: string, objects: string[]): string[] {
   if (!objects.length) return [];
-  if (objects.length > 10000) invalid("remote ref count");
+  if (objects.length > 10000) tooMany("distinct remote objects", objects.length, 10000);
   const input = objects.map((oid) => `${oid}\n${oid}^{}\n`).join("");
   const records = lines(
     reads.io.git(cwd, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], [], {
@@ -309,21 +389,52 @@ function localTips(reads: PushReads, cwd: string, objects: string[]): string[] {
   return tips;
 }
 
+// Git's ref_rev_parse_rules, which refname_match applies.
+function refNames(name: string): string[] {
+  // Concatenate: a ref name may contain `$&` or `$$`, which String.replace would expand.
+  return [
+    name,
+    "refs/" + name,
+    TAGS + name,
+    HEADS + name,
+    "refs/remotes/" + name,
+    "refs/remotes/" + name + "/HEAD",
+  ];
+}
+
+// Git's count_refspec_match: a short name such as heads/feature on the remote refs, or a push
+// source on the local refs. A name that matches nothing or several refs has no single match.
+function refspecMatch(name: string, refs: Iterable<string>): string | undefined {
+  const names = new Set(refNames(name));
+  const strong: string[] = [];
+  const weak: string[] = [];
+  for (const ref of refs) {
+    if (!names.has(ref)) continue;
+    const full = ref.length === name.length || ref.length === name.length + 5;
+    (full || ref.startsWith(HEADS) || ref.startsWith(TAGS) ? strong : weak).push(ref);
+  }
+  const matches = strong.length ? strong : weak;
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 function reachableTags(
   reads: PushReads,
   cwd: string,
   refs: Map<string, string>,
   updates: readonly (string | null)[],
 ): Set<string> {
-  const config = gitConfig(reads, cwd);
-  if (
-    reads.io.git(cwd, ["rev-parse", "--is-shallow-repository"]) !== "false\n" ||
-    [...config.keys()].some(
-      (key) =>
-        key === "extensions.partialclone" ||
-        /^remote\..+\.(promisor|partialclonefilter)$/.test(key),
-    )
-  )
+  const shallow = once(reads, ["shallow", cwd], () => {
+    const output = reads.io.git(cwd, ["rev-parse", "--is-shallow-repository"]);
+    if (output !== "true\n" && output !== "false\n") invalid("rev-parse");
+    return output === "true\n";
+  });
+  const partial = [...gitConfig(reads, cwd).keys()].some(
+    (key) =>
+      key === "extensions.partialclone" ||
+      /^remote\..+\.partialclonefilter$/.test(key) ||
+      (/^remote\..+\.promisor$/.test(key) && configBool(reads, cwd, key)),
+  );
+  if (shallow || partial)
     throw new Error("Cannot verify tag reachability in a shallow or partial clone");
   const tips = new Set<string>();
   const retained = new Map(refs);
@@ -346,8 +457,10 @@ function reachableTags(
     if (dest === "") continue; // Unknown destination. Do not discard any old tip.
     const name = dest ?? source;
     if (name.startsWith("refs/")) retained.delete(name);
-    else if (dest) retained.delete(HEADS + dest);
-    else {
+    else if (dest) {
+      const matched = refspecMatch(dest, refs.keys());
+      if (matched) retained.delete(matched);
+    } else {
       const ref = reads.io.git(
         cwd,
         ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", source],
@@ -358,17 +471,16 @@ function reachableTags(
     }
   }
   for (const tip of localTips(reads, cwd, [...new Set(retained.values())])) tips.add(tip);
-  if (!tips.size) return new Set();
-  // Keep the single traversal within the Windows command line limit, including SHA-256.
-  if (tips.size > 384) invalid("push tip count");
-  return tagRefs(
-    reads.io.git(
-      cwd,
-      ["for-each-ref", ...[...tips].flatMap((tip) => ["--merged", tip]), ...tagFormat],
-      [],
-      localRead,
-    ),
-  );
+  // Keep each traversal within the Windows command line limit, including SHA-256.
+  // Repeated --merged lists the refs reachable from any of the tips, so batches add up.
+  const all = [...tips];
+  const reachable = new Set<string>();
+  for (let i = 0; i < all.length; i += 384) {
+    const batch = all.slice(i, i + 384).flatMap((tip) => ["--merged", tip]);
+    const output = reads.io.git(cwd, ["for-each-ref", ...batch, ...tagFormat], [], localRead);
+    for (const tag of tagRefs(output)) reachable.add(tag);
+  }
+  return reachable;
 }
 
 function checkTags(
@@ -378,7 +490,7 @@ function checkTags(
   explicitSources: readonly (string | null)[] | null,
 ): readonly PushTargetInfo[] | null {
   checkRepository(reads, cwd);
-  if (!followsTags(reads, cwd)) return [];
+  if (!configBool(reads, cwd, "push.followtags")) return [];
   const tags = tagRefs(reads.io.git(cwd, ["for-each-ref", ...tagFormat], [], localRead));
   if (!tags.size) return [];
 

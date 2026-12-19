@@ -204,6 +204,12 @@ export const RULE_TABLE: Readonly<Record<string, RuleDefinition>> = {
     category: "Push requiring unavailable remote workspace state",
     decisions: DENY_ALL,
   },
+  "git-push-mapped": {
+    id: "git-push-mapped",
+    row: "7",
+    category: "Push whose configured destination cannot be read",
+    decisions: DENY_ALL,
+  },
   "git-push-all": {
     id: "git-push-all",
     row: "7b",
