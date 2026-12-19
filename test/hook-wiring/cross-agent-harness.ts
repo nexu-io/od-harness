@@ -157,7 +157,8 @@ export class Fixture {
   }
 
   dispose(): void {
-    rmSync(this.sandbox, { recursive: true, force: true });
+    // A timed-out Windows shell can leave its child holding a directory handle briefly.
+    rmSync(this.sandbox, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   /** The agent's own payload for a call; paths keep their `..` segments as written. */
@@ -230,7 +231,7 @@ export class Fixture {
       }),
       input: JSON.stringify(payload),
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: hook.command === "powershell.exe" ? 45_000 : 15_000,
     });
   }
 

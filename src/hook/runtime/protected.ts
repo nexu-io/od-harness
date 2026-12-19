@@ -79,6 +79,27 @@ function manifests(io: HookIO, root: string, untracked?: readonly string[]): str
   return listed.filter((file) => path.posix.basename(file) === "package.json");
 }
 
+function gitDirectories(io: HookIO, root: string): [string, string] {
+  const args = ["rev-parse", "--path-format=absolute"];
+  const output = io.git(root, [...args, "--git-dir", "--git-common-dir"]);
+  const invalid = "Invalid Git directory output";
+  if (!output?.endsWith("\n")) throw new Error(invalid);
+  const lines = output.slice(0, -1).split("\n");
+  let [local, common] = lines;
+  if (lines.length > 2) {
+    // rev-parse has no NUL delimiter for paths. Only ambiguous names need separate reads.
+    const first = io.git(root, [...args, "--git-dir"]);
+    const second = io.git(root, [...args, "--git-common-dir"]);
+    if (!first?.endsWith("\n") || !second?.endsWith("\n") || first + second !== output)
+      throw new Error(invalid);
+    local = first.slice(0, -1);
+    common = second.slice(0, -1);
+  }
+  if (!local || !common || !path.isAbsolute(local) || !path.isAbsolute(common))
+    throw new Error(invalid);
+  return [local, common];
+}
+
 export function protectedSnapshot(
   io: HookIO,
   repo: Repository,
@@ -118,12 +139,9 @@ export function protectedSnapshot(
   if (!lstatSync(dotGit).isDirectory()) visit(dotGit);
 
   // Git updates its index, refs, object store and reflogs during ordinary commits and checkouts.
-  const metadata = new Set<string>();
-  for (const option of ["--git-dir", "--git-common-dir"]) {
-    const directory = io.git(root, ["rev-parse", "--path-format=absolute", option])?.trimEnd();
-    if (!directory || metadata.has(directory)) continue;
-    metadata.add(directory);
-    const label = option === "--git-dir" ? ".git" : "common Git directory";
+  const [local, common] = gitDirectories(io, root);
+  for (const directory of new Set([local, common])) {
+    const label = directory === local ? ".git" : "common Git directory";
     for (const item of ["config", "config.worktree"]) {
       const value = gitConfigStamp(io, root, path.join(directory, item));
       if (value) snapshot[`${label}/${item}`] = value;
