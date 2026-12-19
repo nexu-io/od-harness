@@ -12,6 +12,8 @@ od-harness unused --base <ref>
 
 Exit codes: 0 nothing new, 1 new findings (or a new tag that hides an export, below), 2 usage or environment error (an unknown ref, no `package.json`, knip failed or printed no report).
 
+In CI, a self-reference such as `--base HEAD` exits 2. The standalone command compares the supplied commit directly, even on a branch push. For example, pass `--base origin/main` to check the whole topic branch. Under [verify --ci](verify.md#choosing-a-base-in-ci), a branch push uses the event’s previous tip. Local runs can use `--base HEAD` to check uncommitted edits.
+
 ## What counts
 
 | knip issue type                                               | Reported as       |

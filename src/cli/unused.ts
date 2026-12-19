@@ -22,7 +22,7 @@ import {
 } from "./checkout.ts";
 import type { Diagnostic, GateOutcome } from "./diagnostic.ts";
 import { knipBin } from "./gate-tools.ts";
-import { EnvironmentError, UsageError, changedLines, renamesSince, resolveRef } from "./git.ts";
+import { EnvironmentError, UsageError, changedLines, directGateBase, renamesSince } from "./git.ts";
 import { SCRIPT_EXTENSIONS, changedIgnoredFiles, hidingTags, scriptPathspecs } from "./hiding.ts";
 
 const UNUSED_DOCS = "https://github.com/nexu-io/od-harness/blob/main/docs/unused.md";
@@ -274,7 +274,7 @@ function analyseBase(
 export function runUnused(options: UnusedOptions): UnusedResult {
   const { cwd } = options;
   if (!options.base) throw new UsageError("missing --base <ref>");
-  const commit = resolveRef(cwd, options.base);
+  const commit = directGateBase(cwd, options.base);
   const at = `${options.base} (${commit.slice(0, 10)})`;
   if (!existsSync(path.join(cwd, "package.json"))) {
     throw new EnvironmentError(

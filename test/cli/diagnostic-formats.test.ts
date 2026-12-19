@@ -71,7 +71,7 @@ const cases = [
     text: "od/no-raw-storage grew from 1 to 2",
   },
   {
-    command: ["clones", "--base", "HEAD"],
+    command: ["clones", "--base", "HEAD^"],
     setup: () => {
       repo.write("src/original.ts", source);
       repo.commit("base");
@@ -81,10 +81,10 @@ const cases = [
     line: 2,
     kind: "duplicate-fragment",
     text: "A new duplicated fragment",
-    summary: expect.stringMatching(/^2 files, 1 clones, 1 new against HEAD /),
+    summary: expect.stringMatching(/^2 files, 1 clones, 1 new against HEAD\^ /),
   },
   {
-    command: ["unused", "--base", "HEAD"],
+    command: ["unused", "--base", "HEAD^"],
     setup: () => {
       repo.write("package.json", '{"name":"fixture","private":true,"main":"src/main.ts"}');
       repo.write("src/main.ts", 'import { used } from "./lib.ts";\nconsole.log(used);\n');
@@ -96,7 +96,7 @@ const cases = [
     line: 2,
     kind: "unused-export",
     text: "src/lib.ts:2 unused",
-    summary: expect.stringMatching(/^1 findings, 1 new against HEAD /),
+    summary: expect.stringMatching(/^1 findings, 1 new against HEAD\^ /),
   },
   {
     command: ["agents", "docs"],
@@ -122,7 +122,7 @@ const cases = [
 
 it.each(cases)("reports $kind in all three formats", (test) => {
   test.setup();
-  if (test.command[0] === "size" || test.command[0] === "ratchet") {
+  if (test.command.includes("HEAD^")) {
     repo.git("commit", "--allow-empty", "-qm", "CI head");
   }
   const cwd = path.join(repo.dir, test.directory ?? ".");

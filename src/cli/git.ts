@@ -279,6 +279,16 @@ function distinctBase(cwd: string, commit: string): string {
   return commit;
 }
 
+// Git accepts HEAD@{date}, @{date} and @@{date}. Only the resolved revision can
+// tell us whether a HEAD expression picked the checkout. A different commit may
+// still have HEAD as its merge base, for example when checking an older release.
+function checkHeadReference(cwd: string, ref: string, sha: string): void {
+  const fromHead = /^(?:HEAD|@)(?:$|[~^])/i.test(ref);
+  // The upstream, push and previous checkout shorthands select independent refs.
+  const reflog = /^(?:HEAD|@)?@\{(?!(?:u|upstream|push|-\d+)\})/i.test(ref);
+  if (fromHead || reflog) distinctBase(cwd, sha);
+}
+
 /** An explicit integration ref can contain HEAD. An implicit event base must be distinct. */
 export function comparisonBase(
   cwd: string,
@@ -299,17 +309,21 @@ export function comparisonBase(
   if (exact && sha !== ref.toLowerCase())
     throw new UsageError("--base-sha requires a full commit SHA");
   if (isPushBase(cwd, sha) || exact) return distinctBase(cwd, sha);
-  const commit = direct ? sha : sharedAncestor(cwd, eventTarget(cwd, sha), ref);
-  // Let Git interpret revision operators. HEAD^ selects a parent, but HEAD~0, @^0 and
-  // HEAD^{commit} still select the checkout and cannot prove that CI supplied a base.
-  const fromHead = /^(?:HEAD|@)(?:$|[~^])|^(?:HEAD)?@\{(?:0+|now)\}/.test(ref);
   const env = childEnv({});
-  if (fromHead && (ci || env.HARNESS_BASE_REF === "HEAD")) return distinctBase(cwd, commit);
+  if (ci || env.HARNESS_BASE_REF === "HEAD") checkHeadReference(cwd, ref, sha);
+  const commit = direct ? sha : sharedAncestor(cwd, eventTarget(cwd, sha), ref);
   // Bare size may inherit verify's explicit comparison only as the same full SHA.
   if (implicit && (ref !== commit || env.OD_HARNESS_VERIFY_BASE_SHA !== commit)) {
     return distinctBase(cwd, commit);
   }
   return commit;
+}
+
+/** Clones and unused compare the supplied commit directly, including a SHA pinned by verify. */
+export function directGateBase(cwd: string, ref: string): string {
+  const sha = resolveRef(cwd, ref);
+  if (inCI()) checkHeadReference(cwd, ref, sha);
+  return sha;
 }
 
 /** The local --merge-base flag must still validate CI input when used in a workflow. */
@@ -326,6 +340,10 @@ function revPath(commit: string, file: string): string {
  * Contents of `file` (relative to `cwd`) at `commit`, or null when the file does not exist there.
  */
 export function showFile(cwd: string, commit: string, file: string): string | null {
+  // A trailing slash makes ls-tree list children, even with literal pathspecs.
+  if (file.endsWith("/")) {
+    throw new EnvironmentError(`Expected a blob at ${JSON.stringify(revPath(commit, file))}.`);
+  }
   // Only a successful tree lookup can prove absence. A missing blob also makes git show fail.
   const entry = git(cwd, ["--literal-pathspecs", "ls-tree", "-z", commit, "--", file]);
   if (!entry) return null;
