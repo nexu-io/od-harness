@@ -87,11 +87,10 @@ Oxlint resolves `extends` as file paths, so the `./node_modules/…` prefix is r
 ## CLI
 
 ```text
-od-harness lint-scope                reject alternate lint configs and ignored tracked files
-od-harness size [--base <ref>]        file size budget against the comparison commit
-                [--merge-base <ref>]  local branch point (default integration ref: origin/main)
-od-harness ratchet --base <ref>       check baseline changes since the comparison commit
-                 --merge-base <ref>   … relative to `git merge-base HEAD <ref>` (local runs)
+od-harness config-check               detect root rule options lost in node-runtime overrides
+od-harness lint-scope                 reject alternate lint configs and ignored tracked files
+od-harness size [--base <ref> | --merge-base <ref> | --base-sha <sha>]   check file size budgets
+od-harness ratchet (--base <ref> | --merge-base <ref> | --base-sha <sha>) check baseline changes
 od-harness clones --base <ref>        no duplicated code that <ref> does not have (jscpd)
 od-harness unused --base <ref>        no unused files, exports, dependencies that <ref> does not have (knip)
 od-harness compare --base <ref> --base-report <file> --head-report <file> [--side-by-side <verify.json>]
@@ -101,14 +100,17 @@ od-harness baseline refresh [--check] prune unused lint suppressions or check wi
 od-harness baseline move <from> <to>  move lint suppression entries along with moved files
 od-harness init [--check]             generate or check repository agent configuration
 od-harness doctor                     check the installed version and Codex hook trust; list guardrail states
+od-harness doctor --upgrade           check tools, generated files and breaking defaults without writing
 od-harness perf run|baseline|report   optional timing samples and performance hints
 od-harness hooks report [--days N] [--format text|json]  summarize local hook decisions
-od-harness verify [--quick | --ci --base <ref>] [--skip lint-scope] [--format text|json|github]
+od-harness verify [--quick | --ci (--base <ref> | --base-sha <sha>)] [--skip lint-scope] [--format text|json|github]
 od-harness --version                  print the version
 od-harness --help                     print the full command reference
 ```
 
-See the [lint scope policy](docs/adopting.md#lint-scope) and the command guides for [size](docs/size.md), [ratchet](docs/ratchet.md), [compare](docs/compare.md), [clones](docs/clones.md), [unused](docs/unused.md), [openapi-compat](docs/openapi-compat.md), [baseline move](docs/baseline-move.md) and [verify](docs/verify.md).
+See the [lint scope policy](docs/adopting.md#lint-scope) and the command guides for [size](docs/size.md), [ratchet](docs/ratchet.md), [compare](docs/compare.md), [clones](docs/clones.md), [unused](docs/unused.md), [openapi-compat](docs/openapi-compat.md), [baseline move](docs/baseline-move.md), [verify](docs/verify.md) and [doctor --upgrade](docs/upgrading.md).
+
+For size and ratchet, `--merge-base <ref>` selects the local branch point. Local size checks default to `origin/main` unless configured otherwise. For an exact comparison on a manual run, use `--base-sha` with a full commit SHA. See [Choosing a base in CI](docs/verify.md#choosing-a-base-in-ci).
 
 Size follows Git renames automatically. If the suppressions file is absent or has no entries for the old path, `baseline move` exits successfully with a one-line explanation.
 
@@ -162,7 +164,11 @@ The workflow picks pnpm or npm from the lockfile and sets up Node from `.node-ve
 
 After a frozen install, `Check harness bin` verifies that `node_modules/.bin/od-harness` resolves to the CLI declared inside the installed harness package.
 
-Workflow revisions with lint scope run `od-harness lint-scope`, `oxlint --deny-warnings --format github`, `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"` by default. The workflow exports the event commit in `HARNESS_BASE_REF` for size. Each gate can be disabled independently. `clones` and `unused` default to false and use the same base when enabled. Oxlint and the harness gates annotate offending files on GitHub pull requests.
+Workflow revisions with lint scope run `od-harness lint-scope`, `oxlint --deny-warnings --format github`, `od-harness size` and `od-harness ratchet --base "$HARNESS_BASE_REF"` by default. Each gate can be disabled independently. Oxlint and the harness gates annotate offending files on GitHub pull requests.
+
+The workflow sets `HARNESS_BASE_REF` to the PR base, merge queue base or previous push tip, falling back to `HEAD` when no base is available. Size reads this variable. Standalone `clones`, `unused` and `openapi-compat` use it by default when enabled.
+
+With `resolve-comparison-base: true`, those three standalone gates use `HARNESS_COMPARISON_BASE` computed by the workflow revision. Extra `commands` can read `HARNESS_COMPARISON_BASE` too. Both `HARNESS_BASE_REF` and `HARNESS_EVENT_BASE_REF` retain the original event SHA. Resolution requires full history and a comparison distinct from `HEAD`, even with all three gates off. In a multi-event workflow, [enable resolution by event](docs/verify.md#choosing-a-base-in-ci) to avoid failing on first pushes and manual runs without a base.
 
 `use-verify` defaults to `false`. With a workflow ref that supports it and harness `0.3.0-alpha.0` or newer, set `use-verify: true` to run `od-harness verify --ci --base "$HARNESS_BASE_REF"` using `.harness/config.json`. Verify runs lint scope by default. Verify, size and ratchet use the [previous tip on branch pushes and the merge base on PRs](docs/verify.md#choosing-a-base-in-ci). It ignores the individual workflow inputs `lint-scope`, `lint`, `size`, `ratchet`, `clones`, `unused` and `openapi-compat`. The workflow warns when their values differ from the defaults.
 
@@ -173,6 +179,9 @@ Workflow inputs on revisions that support [advisory adoption](docs/adopting.md#a
 | Input                                   | Default         | Effect                                                                                               |
 | --------------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------- |
 | `advisory`                              | `false`         | Report findings as warnings in either mode. Setup failures and unverified checks still fail the job. |
+| `strict-results`                        | `false`         | Check standalone harness CLI startup and JSON results. Incompatible pins exit 2.                     |
+| `report-verdict`                        | `false`         | Publish the verdict in either mode. Redundant suppressions alone are maintenance notices.            |
+| `resolve-comparison-base`               | `false`         | Resolve a distinct comparison for standalone clones, unused and OpenAPI checks.                      |
 | `use-verify`                            | `false`         | Run the configured verify checks in place of the individual gates.                                   |
 | `lint-scope`, `lint`, `size`, `ratchet` | `true`          | Enable each default gate independently.                                                              |
 | `clones`, `unused`, `openapi-compat`    | `false`         | Enable additional gates independently.                                                               |
@@ -183,6 +192,14 @@ Workflow inputs on revisions that support [advisory adoption](docs/adopting.md#a
 | `fetch-depth`                           | `0`             | Fetch all history for base comparisons.                                                              |
 | `timeout-minutes`                       | `15`            | Limit job duration.                                                                                  |
 | `runs-on`                               | `ubuntu-latest` | Choose the runner label.                                                                             |
+
+With `report-verdict: true`, the workflow publishes three outputs. An empty verdict means reporting did not complete.
+
+| Output        | Meaning                                                                                        |
+| ------------- | ---------------------------------------------------------------------------------------------- |
+| `verdict`     | Aggregate result before advisory policy applies (`clean`, `findings` or `unverified`).         |
+| `raw-exit`    | Corresponding status before advisory policy applies (`0`, `1` or `2`, respectively).           |
+| `has-notices` | `true` if gates reported notices or baseline maintenance warnings, independent of the verdict. |
 
 This repository's own workflows are linted by `.github/workflows/workflow-lint.yml` (actionlint with shellcheck, and zizmor; known findings are listed in `.github/zizmor.yml`), and Dependabot (`.github/dependabot.yml`) proposes updates of the pinned action SHAs once a week; the actionlint image digest and the zizmor version are updated by hand.
 
@@ -196,7 +213,7 @@ This repository's own workflows are linted by `.github/workflows/workflow-lint.y
 - The eslint-comments plugin (`@eslint-community/eslint-plugin-eslint-comments`) and its two dependencies are bundled into `dist/eslint-comments.mjs`, so installing the harness does not install the plugin's peer dependency `eslint`. Their version is part of the harness release, and their licenses ship in `dist/THIRD-PARTY-LICENSES.md`.
 - Releases go to the public npm registry under the dist-tag in `publishConfig.tag` (`alpha`). npm set `latest` to 0.1.0-alpha.0 on the first publish and alpha releases do not move it, so install with `@alpha` until the first stable release.
 - Releases are published by `.github/workflows/release.yml` through npm trusted publishing: OIDC, no npm token stored anywhere, provenance added by npm. To release, a pull request sets the new `version` in `package.json`; once it is merged, a repository admin pushes the tag `v<version>` on that commit of `main` (the `v*` tag ruleset restricts creating and moving `v*` tags to admins). The workflow has two jobs. `verify` (read-only, outside the `npm` environment) checks that the tag matches the version, that a prerelease version has a `publishConfig.tag` other than `latest`, and that the commit is on `main`; runs `pnpm check` and `pnpm smoke`; packs the tarball `pnpm pack` writes (never the checkout, which would ship `catalog:` and `workspace:` specifiers) and logs the dist-tag the tarball will be published under (npm's own log says `latest` even when `publishConfig.tag` overrides it); and hands the tarball to `publish` as an artifact, with its SHA-256 as a job output. `publish` runs in the `npm` environment, which the trusted publisher on npm is bound to, with only `id-token: write`: it checks out and installs nothing, verifies the tarball against the SHA-256 from `verify`, and runs `npm publish <tarball> --access public --ignore-scripts`.
-- In every release PR, review and normally update `ADVISORY_GATES_REF` in [src/cli/adopt.ts](src/cli/adopt.ts) to the full 40-character SHA of the reviewed `main` commit used for the release preparation. Review `gates.yml`, `scripts/check-harness-source.ts` and `scripts/check-harness-bin.ts` at that commit. A patch release may retain the current pin when all three files are byte-identical between the two commits. Record the comparison in the PR. When changing the pin, update the commit and workflow blob IDs in `test/cli/adopt.test.ts`. Run `pnpm check` with full Git history so the adoption test can execute the pinned workflow's gate script, including the advisory stale suppression case.
+- In every release PR, review and normally update `ADVISORY_GATES_REF` in [src/cli/adopt.ts](src/cli/adopt.ts) to the full 40-character SHA of the reviewed `main` commit used for the release preparation. Review `.github/workflows/gates.yml`, `scripts/check-harness-source.ts`, `scripts/check-harness-bin.ts`, `src/cli/git.ts` and `src/cli/child-env.ts` at that commit. The workflow downloads the last two to resolve the comparison base. A patch release may retain the current pin when all five files are byte-identical between the two commits. Record the comparison in the PR. When changing the pin, update the commit and workflow blob IDs in `test/cli/adopt.test.ts`. Run `pnpm check` with full Git history so the adoption test can execute the pinned workflow's gate script, including the advisory stale suppression case.
 - Callers reference `gates.yml` by the git tag `v1`, which never publishes. Move `v1` to a release commit only after that release has been published successfully, and only if it keeps `gates.yml` compatible for callers: a gate added in `v1` is off by default (as `clones` and `unused` are) and stays off until a caller turns it on, so moving the tag fails no caller. A gate on by default needs a new tag, `v2`. Moving `v1` also takes a repository admin.
 
 ### Breaking in 0.9
@@ -263,7 +280,7 @@ The upcoming 0.9.0-alpha.0 defaults turn on the two checks introduced in 0.8.0-a
 
 **Installed hooks**
 
-These PreToolUse protections apply in both hook modes. There is no per-rule opt-out.
+These changes cover PreToolUse and Stop. PreToolUse protections apply in both hook modes with no per-rule opt-out. Stop retries depend on the hook mode.
 
 - **Package scripts ([#100](https://github.com/nexu-io/od-harness/pull/100), H06).** Hooks inspect scripts in UTF-8 BOM manifests and deny commands on package or workspace manifest read errors. Restore read access. Script expansion limits are unchanged.
 - **Git input ([#106](https://github.com/nexu-io/od-harness/pull/106), H13).** Malformed reused commits or truncated Git path lists block commit message reuse or staging. Check the Git objects and path output.

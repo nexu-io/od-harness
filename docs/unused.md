@@ -1,6 +1,8 @@
 # od-harness unused
 
-No new unused files, exports or dependencies. `od-harness unused --base <ref>` runs [knip](https://knip.dev) on the working tree and on the base commit (in CI: `"$HARNESS_BASE_REF"`, the PR base) and fails on findings the base does not have. Existing findings are tolerated; there is no baseline file.
+No new unused files, exports or dependencies. `od-harness unused --base <ref>` runs [knip](https://knip.dev) on the working tree and on the base commit and fails on findings the base does not have. Existing findings are tolerated; there is no baseline file.
+
+The reusable workflow passes `HARNESS_BASE_REF` (the event base) to standalone `unused` by default. With [`resolve-comparison-base: true`](verify.md#choosing-a-base-in-ci), it passes `HARNESS_COMPARISON_BASE` instead. Extra commands can read the original event SHA in both `HARNESS_EVENT_BASE_REF` and `HARNESS_BASE_REF`.
 
 Only projects running `unused` need the optional peer `knip`. Install exactly 6.50.0 with `pnpm add -D -E knip@6.50.0` or `npm install -D -E knip@6.50.0` and commit the lockfile. A missing or incompatible version exits 2, including in `verify`. If your scripts use another version, see [the alias instructions](#using-another-knip-version) first.
 

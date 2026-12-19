@@ -121,7 +121,7 @@ The rule cannot judge whether a returned fallback is correct (`.catch(() => game
 
 Oxlint replaces the entire rule tuple in matching overrides. Extending `node-runtime` with only a root `cleanupCallees` restores the default list in launcher files. That can hide an empty catch around `stream.close()` or report your own cleanup helper. The same override drops a root `registry` from environment diagnostics.
 
-Add this entry **last** in the root `overrides` array. Copy your own root values into both tuples. Here `[]` keeps every cleanup call subject to the rule. For a custom allowlist such as `["customCleanup"]`, repeat that exact list instead.
+In the root `overrides` array, place this entry after the `node-runtime` overrides and before any single-file exemptions inside launcher directories. Putting it after an exemption for `desktop/src/env.ts`, for example, would turn the rule back on for that file. Copy your own root values into both tuples. Here `[]` keeps every cleanup call subject to the rule. For a custom allowlist such as `["customCleanup"]`, repeat that exact list instead.
 
 ```json
 {
