@@ -8,9 +8,11 @@
 | `json`           | Prints one `DiagnosticReport` object on stdout, including in GitHub Actions.                                          |
 | `github`         | Prints `::error` or `::notice` annotations on stderr and a short gate status. This format also works outside Actions. |
 
-Exit code 0 means the check passed, was skipped or emitted only advisory notices. Exit code 1 means the check reported blocking findings. Exit code 2 reports a usage or environment error on stderr and produces no JSON report.
+Exit code 0 means the check passed, was skipped or emitted only advisory notices. Exit code 1 means the check reported blocking findings. Exit code 2 reports a usage or environment error on stderr and normally produces no JSON report.
 
-In all formats, usage errors print a one-line diagnostic followed by “Run `od-harness --help` for usage.” on stderr. Run `od-harness --help` or invoke `od-harness` with no arguments to see the full help.
+With `verify --ci --advisory` or `verify --ci --result-file <path>`, exit 2 still prints a version 1 JSON result on stdout and reports an `unverified` verdict on stderr. See [CI verdicts and advisory mode](verify.md#ci-verdicts-and-advisory-mode).
+
+For other invocations, usage errors print a one-line diagnostic followed by “Run `od-harness --help` for usage.” on stderr. Run `od-harness --help` or invoke `od-harness` with no arguments to see the full help.
 
 ## JSON report
 
