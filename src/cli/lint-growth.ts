@@ -17,9 +17,24 @@ interface Growth {
   added: number;
 }
 
+// Oxlint leaves `number_of_rules` null when nested configurations take part in the scan.
+const isCount = (value: unknown) =>
+  value === undefined || value === null || (Number.isSafeInteger(value) && (value as number) >= 0);
+
 function counts(report: unknown, side: string): Map<string, Count> {
-  const input = report as { diagnostics?: Diagnostic[] };
-  if (!Array.isArray(input?.diagnostics) || "checks" in input) {
+  const input = report as {
+    diagnostics?: Diagnostic[];
+    number_of_files?: unknown;
+    number_of_rules?: unknown;
+  };
+  // `checks` marks a verify report and `ok` the report of any other od-harness gate.
+  if (
+    !Array.isArray(input?.diagnostics) ||
+    "checks" in input ||
+    "ok" in input ||
+    !isCount(input.number_of_files) ||
+    !isCount(input.number_of_rules)
+  ) {
     throw new EnvironmentError(`Expected an Oxlint JSON report for ${side}.`);
   }
   const result = new Map<string, Count>();
@@ -46,6 +61,8 @@ function counts(report: unknown, side: string): Map<string, Count> {
   return result;
 }
 
+const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 /** Compare full scans. The rename map is keyed by destination, as returned by Git helpers. */
 export function lintGrowth(
   base: unknown,
@@ -53,11 +70,16 @@ export function lintGrowth(
   renames: ReadonlyMap<string, string>,
 ): Growth[] {
   const previous = counts(base, "base");
+  const renamedFrom = new Set(renames.values());
   const growth: Growth[] = [];
   for (const { file, rule, count: after } of counts(head, "head").values()) {
-    const source = renames.get(file) ?? file;
-    const before = previous.get(JSON.stringify([source, rule]))?.count ?? 0;
+    const source = renames.get(file);
+    // A rename source still in the head report gets nothing: its counts moved to the new path.
+    const before =
+      source === undefined && renamedFrom.has(file)
+        ? 0
+        : (previous.get(JSON.stringify([source ?? file, rule]))?.count ?? 0);
     if (after > before) growth.push({ file, rule, before, after, added: after - before });
   }
-  return growth;
+  return growth.toSorted((a, b) => compareText(a.file, b.file) || compareText(a.rule, b.rule));
 }
