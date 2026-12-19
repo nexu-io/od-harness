@@ -17,7 +17,7 @@ jobs:
   # G1: Secret scan (L0)
   secret-scan:
     name: "G1 · Secret Scan"
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:
       contents: read
@@ -50,7 +50,7 @@ jobs:
   # G2: Custom static security rules (L1)
   static-security-rules:
     name: "G2 · Semgrep Security Rules"
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
     permissions:
       contents: read
@@ -77,7 +77,7 @@ jobs:
   # G3: Security contract & regression tests (L0/L1)
   security-contract-tests:
     name: "G3 · Security Contract & Regression Tests"
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:
       contents: read
@@ -102,7 +102,7 @@ jobs:
   supply-chain-and-iac:
     name: "G4 · Supply Chain & IaC Gate"
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
     permissions:
       contents: read
@@ -132,7 +132,7 @@ jobs:
   supply-chain-report:
     name: Main supply chain and IaC report
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
     permissions:
       contents: read
