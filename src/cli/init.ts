@@ -39,7 +39,7 @@ import {
 import { checkCodeowners } from "./codeowners.ts";
 import { CODEX_RULES } from "./codex-rules.ts";
 import { UsageError, commonGitDir, repositoryRoot } from "./git.ts";
-import { readHarnessHooks } from "./config.ts";
+import { readHarnessHooks, unknownConfigKeyNotes } from "./config.ts";
 import { checkHarnessSource } from "./harness-source.ts";
 
 const CLAUDE_SETTINGS = ".claude/settings.json";
@@ -375,6 +375,7 @@ export function runInit(
       .filter(({ expected }) => expected !== undefined)
       .map(({ file }) => file);
     errors.push(...checkCodeowners(root, generated), ...checkHarnessSource(root));
+    notes.push(...unknownConfigKeyNotes(root));
   }
   return { ok: errors.length === 0, errors, notes };
 }

@@ -119,6 +119,62 @@ it("skips agent setup for adopt-only projects and lists generated drift without 
   expect(clean.status, clean.stderr).toBe(0);
 });
 
+it.each([
+  ".agents/skills/od-feature-intake/SKILL.md",
+  ".claude/skills/od-feature-intake/SKILL.md",
+  // A record that is not valid JSON makes init stop before it compares anything.
+  ".harness/sandbox.generated.json",
+])("warns about drift without failing when only %s remains", (file) => {
+  repo.write(file, "old\n");
+  repo.commit();
+  const result = run(["doctor", "--upgrade"]);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).not.toContain("No generated agent files detected");
+  expect(result.stdout).toMatch(new RegExp(`Warning: .*${file.replaceAll(".", "\\.")}`));
+  expect(result.stdout).toContain("Run od-harness init --check");
+});
+
+it("keeps failing on drift found through the original markers", () => {
+  repo.write(".agents/skills/od-pre-pr-review/SKILL.md", "old\n");
+  repo.write(".agents/skills/od-feature-intake/SKILL.md", "old\n");
+  repo.commit();
+  const result = run(["doctor", "--upgrade"]);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(".agents/skills/od-feature-intake/SKILL.md differs");
+});
+
+it("warns about unknown hooks keys in doctor --upgrade and init --check without failing", () => {
+  repo.write(".harness/config.json", '{"hooks":{"denyDeepPackageScript":true,"a\\nb":1}}');
+  repo.commit();
+  const warning = "unknown key hooks.denyDeepPackageScript";
+  const upgrade = run(["doctor", "--upgrade"]);
+  expect(upgrade.status, upgrade.stderr).toBe(0);
+  expect(upgrade.stdout).toContain(warning);
+  expect(upgrade.stdout).toContain("unknown key hooks.a\\u000ab,");
+  expect(run(["init"]).status).toBe(0);
+  repo.write(".github/CODEOWNERS", "* @owner\n");
+  repo.write(
+    "package-lock.json",
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        [`node_modules/${harness}`]: {
+          name: harness,
+          version,
+          resolved: `https://registry.npmjs.org/${harness}/-/harness-${version}.tgz`,
+          integrity: "sha512-Zml4dHVyZQ==",
+        },
+      },
+    }),
+  );
+  repo.commit();
+  const check = run(["init", "--check"]);
+  expect(check.status, check.stderr).toBe(0);
+  expect(check.stdout).toContain(warning);
+  expect(check.stderr).toBe("");
+});
+
 it("makes jscpd usage visible to unused through the documented verify script", () => {
   copyFileSync(
     path.join(root, "package.json"),

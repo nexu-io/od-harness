@@ -9,8 +9,9 @@ import {
   projectRoot,
   readProjectFile,
 } from "./agent-project.ts";
+import { SANDBOX_RECORD } from "./agent-sandbox.ts";
 import { checkCodexTrust } from "./codex-hooks.ts";
-import { readHarnessHooks } from "./config.ts";
+import { readHarnessHooks, unknownConfigKeyNotes } from "./config.ts";
 import { guardrailLines, guardrailStatus, type Guardrail } from "./guardrails.ts";
 import { declaredHarnessVersions } from "./harness-source.ts";
 import { checkGateTool } from "./gate-tools.ts";
@@ -57,6 +58,53 @@ function spotlightNote(root: string, platform: NodeJS.Platform): string | undefi
   }
 }
 
+function agyLauncherFile(root: string): boolean {
+  try {
+    return !!lstatSync(path.join(root, ".agents/hooks.json"), { throwIfNoEntry: false })?.isFile();
+  } catch {
+    // fail-open: the agy note is advisory; `.agents` as a file or unreadable must not stop doctor.
+    return false;
+  }
+}
+
+/** Generated files `doctor --upgrade` did not look for before: finding only these only warns. */
+const LATER_MARKERS = [
+  ".agents/skills/od-feature-intake",
+  ".claude/skills/od-feature-intake",
+  SANDBOX_RECORD,
+];
+
+function laterMarker(root: string): boolean {
+  return LATER_MARKERS.some((file) => {
+    try {
+      return !!lstatSync(path.join(root, file), { throwIfNoEntry: false });
+    } catch {
+      // fail-open: these markers only add a warning, so an unreadable path counts as absent.
+      return false;
+    }
+  });
+}
+
+/** Drift found through a later marker alone, reported as warnings with the exit code unchanged. */
+function laterMarkerDrift(root: string, notes: string[]): void {
+  let problems: string[];
+  try {
+    const drift = runInit(root, "drift");
+    if (drift.ok) {
+      notes.push(...drift.notes, "Generated agent files are current.");
+      return;
+    }
+    problems = drift.errors;
+  } catch (error) {
+    // fail-open: before these markers existed doctor skipped this checkout; keep its exit code.
+    problems = [(error as Error).message];
+  }
+  notes.push(
+    ...problems.map((problem) => `Warning: ${problem}`),
+    "Warning: only generated skills or the sandbox record remain. Run od-harness init --check to check the agent setup.",
+  );
+}
+
 export async function runDoctor(
   cwd: string,
   platform: NodeJS.Platform = process.platform,
@@ -65,7 +113,7 @@ export async function runDoctor(
   const errors = checkInstallation(root);
   const installed = errors.length === 0;
   const notes = installed ? [`${HARNESS_PACKAGE} is installed at the declared version.`] : [];
-  if (existsSync(path.join(root, ".agents/hooks.json"))) {
+  if (agyLauncherFile(root)) {
     notes.push(
       'agy 1.5.31+ runs hooks in scratch/ without an attached workspace. If you see "Hooks are inactive", attach the project workspace, install locked dependencies and rerun doctor from the project root. Doctor cannot confirm hooks ran in that session.',
     );
@@ -86,7 +134,7 @@ export async function runDoctor(
   let guardrails: Guardrail[] = [];
   try {
     const hooks = readHarnessHooks(root);
-    notes.push(modeNote(hooks.mode));
+    notes.push(modeNote(hooks.mode), ...unknownConfigKeyNotes(root));
     guardrails = guardrailStatus(root, hooks, installed, codexTrusted);
     notes.push(...guardrailLines(guardrails));
     checkBreakingDefaults(root, hooks, notes);
@@ -109,7 +157,7 @@ export function runUpgradeDoctor(
   const errors = checkInstallation(root);
   const verify = readVerifyConfig(root);
   const { active, policy } = upgradeHookConfig(new HookIO(10_000), root);
-  const notes = [modeNote(policy.mode)];
+  const notes = [modeNote(policy.mode), ...unknownConfigKeyNotes(root)];
   if (!errors.length) notes.push(`${HARNESS_PACKAGE} is installed at the declared version.`);
   for (const [gate, tool] of [
     ["clones", "jscpd"],
@@ -143,6 +191,8 @@ export function runUpgradeDoctor(
     errors.push(...drift.errors);
     notes.push(...drift.notes);
     if (drift.ok) notes.push("Generated agent files are current.");
+  } else if (laterMarker(root)) {
+    laterMarkerDrift(root, notes);
   } else {
     notes.push("No generated agent files detected. Skipped agent configuration.");
   }

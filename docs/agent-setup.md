@@ -22,7 +22,7 @@ If either command reports `disableAllHooks`, remove the setting from `.claude/se
 
 `od-harness doctor` checks the package under the repository's `node_modules` against the declared version. It reads project configuration and hook trust from the local Codex app-server. It starts no agent session and changes no trust settings.
 
-Doctor reports the repository's `hooks.mode` (default `enforce`). The project where the session starts determines the mode. For a read-only migration check without a Codex trust requirement, including adopt-only repositories, see [doctor --upgrade](upgrading.md).
+Doctor reports the repository's `hooks.mode` (default `enforce`). The project where the session starts determines the mode. Doctor, `doctor --upgrade` and `init --check` also warn about unknown top-level or `hooks.*` keys in `.harness/config.json`, such as `hooks.denyDeepPackageScript` for `hooks.denyDeepPackageScripts`. The warning does not change the exit code, and hooks keep ignoring such keys so that an older installation or a linked worktree still runs. For a read-only migration check without a Codex trust requirement, including adopt-only repositories, see [doctor --upgrade](upgrading.md).
 
 Ordinary doctor then lists each guardrail in three states, `configured / active / exercised`:
 
