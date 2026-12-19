@@ -207,6 +207,17 @@ function evaluateDynamicRefspec(
       return;
     }
     const srcForced = typeof segments[0] === "string" && (segments[0] ?? "").startsWith("+");
+    if (dst === "") {
+      // `src:` with a source is an invalid refspec; only `:` or `+:` (matching) can succeed.
+      verdicts.push(
+        makeVerdict(
+          "git-push-all",
+          ctx,
+          `Refspec '${refArg.raw}' has an empty destination: it can only expand to the matching refspec ':', which pushes every matching branch.`,
+        ),
+      );
+      return;
+    }
     if (dst.includes("*")) {
       verdicts.push(
         makeVerdict(
@@ -282,6 +293,8 @@ export function evaluateGitPush(
   let hasAllOrMirrorOrTags = false;
   let hasPrune = false;
   let skipFollowTags = false;
+  // `--receive-pack` / `--exec` run a program on the remote side even for a preview.
+  let remoteProgram = false;
   const positionals: ResolvedArg[] = [];
   let optionRemote: ResolvedArg | undefined;
 
@@ -298,6 +311,7 @@ export function evaluateGitPush(
     if (!afterDashDash && v === null && prefix.startsWith("--") && prefix.includes("=")) {
       const option = resolveLongOption(prefix, PUSH_LONG_VALUE_OPTIONS);
       if (option === "--repo") optionRemote = a;
+      if (option === "--receive-pack" || option === "--exec") remoteProgram = true;
       if (option || resolveLongOption(prefix, ["--signed"])) continue;
       if (resolveLongOption(prefix, PUSH_LONG_OPTIONS)?.startsWith("--force")) {
         hasForceFlag = true;
@@ -333,6 +347,7 @@ export function evaluateGitPush(
         if (valueOption === "--repo") {
           optionRemote = equals === -1 ? subArgs[i + 1] : { ...a, value: v.slice(equals + 1) };
         }
+        if (valueOption === "--receive-pack" || valueOption === "--exec") remoteProgram = true;
         if (equals === -1 && valueOption !== null) i++;
       }
       continue;
@@ -351,9 +366,9 @@ export function evaluateGitPush(
     positionals.push(a);
   }
 
-  // An expansion could supply --no-dry-run or consume -n as an option value.
-  // Keep independent denials such as --no-verify even for a confirmed preview.
-  if (dryRun && subArgs.every((arg) => arg.isStatic)) return;
+  // An expansion could supply --no-dry-run or consume -n as an option value, and a preview still
+  // runs a --receive-pack / --exec program. Keep independent denials such as --no-verify.
+  if (dryRun && !remoteProgram && subArgs.every((arg) => arg.isStatic)) return;
 
   if (hasAllOrMirrorOrTags) {
     verdicts.push(

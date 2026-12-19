@@ -6,7 +6,22 @@ import {
   parseShell,
 } from "../../src/hook/index.ts";
 
+/** Which `echo` arguments come from an unquoted expansion. */
+const unquotedArgs = (cmd: string) =>
+  analyzeShellCommand(cmd, "/repo")
+    .commands.find((c) => c.name === "echo")
+    ?.args.map((a) => a.unquotedExpansion === true);
+
 describe("zero-dependency POSIX sh lexer, parser, and expander", () => {
+  it("marks words that come from an unquoted expansion", () => {
+    expect(unquotedArgs("echo $X $(a) `b` ${Y%z} $1 -C$X")).toEqual(Array(6).fill(true));
+    expect(unquotedArgs("X='a b'; echo $X ${X:-.}")).toEqual([true, true, true]);
+    expect(unquotedArgs('X=.; echo $X ""$X "a"$(b)')).toEqual([true, true, true]);
+    expect(unquotedArgs('echo "$X" "$(a)" "`b`" "${Y%z}" -C"$X" $\'$Z\' <(c) plain')).toEqual(
+      Array(8).fill(false),
+    );
+  });
+
   it("examines commands behind the performance timer", () => {
     const parsed = analyzeShellCommand(
       "pnpm exec od-harness perf run check --profile linux -- git status",

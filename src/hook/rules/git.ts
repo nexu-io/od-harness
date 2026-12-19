@@ -22,6 +22,7 @@ interface ParsedGitCommand {
   readonly effectiveCwd: string;
   readonly cwdUnknown: boolean;
   readonly opaque: boolean;
+  readonly unquoted: ResolvedArg | null;
   readonly configPairs: readonly { readonly key: string; readonly raw: string }[];
   readonly configEnvs: readonly { readonly key: string; readonly raw: string }[];
   readonly redirects: readonly string[];
@@ -212,6 +213,7 @@ function parseGitGlobalOptions(cmd: AnalyzedCommand): ParsedGitCommand {
     effectiveCwd,
     cwdUnknown,
     opaque: argv.opaque || (sub !== undefined && !sub.isStatic),
+    unquoted: argv.unquoted,
     configPairs: argv.configPairs,
     configEnvs: argv.configEnvs,
     redirects: argv.redirects,
@@ -342,6 +344,19 @@ export function evaluateGitCommand(cmd: AnalyzedCommand, ctx: HookEvalContext): 
   const verdicts: RuleVerdict[] = [];
   const parsed = parseGitGlobalOptions(cmd);
   const caseInsensitive = isCaseInsensitivePlatform(ctx.platform);
+
+  // An unquoted expansion up to the subcommand slot may hold any options (`-c core.hooksPath=...`)
+  // or another subcommand, so even a read-only subcommand is not known to be safe (row 22).
+  if (parsed.unquoted) {
+    verdicts.push(
+      makeVerdict(
+        "opaque-deny",
+        ctx,
+        `'${parsed.unquoted.raw}' before or as the git subcommand has an unquoted expansion that the shell may split into other git options or another subcommand. Quote it ("$DIR") or cd into the directory first.`,
+      ),
+    );
+    return verdicts;
+  }
 
   // Check `-c` keys (Row 1 if core.hooksPath, Row 3 if not allowlisted)
   for (const pair of parsed.configPairs) {

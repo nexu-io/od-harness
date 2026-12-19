@@ -268,3 +268,13 @@ export function firstStdinShell(body: CommandListNode, state: ShellState): strin
   }
   return null;
 }
+
+/** `unquotedExpansion` for a word with an unquoted variable, parameter or command substitution. */
+export function unquotedFlag(word: ShellWord): { readonly unquotedExpansion?: true } {
+  const unquoted = word.parts.some((p, k) =>
+    p.kind === "var"
+      ? word.quoting?.[k] === "u"
+      : p.kind !== "literal" && p.kind !== "procsub" && p.unquoted === true,
+  );
+  return unquoted ? { unquotedExpansion: true } : {};
+}

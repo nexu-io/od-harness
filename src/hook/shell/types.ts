@@ -1,11 +1,17 @@
 // AST and analysis types for the zero-dependency POSIX sh parser (Plan 2.1.6).
 
+// `unquoted` marks an expansion outside double quotes.
 export type WordPart =
   | { readonly kind: "literal"; readonly text: string }
   | { readonly kind: "var"; readonly name: string }
-  | { readonly kind: "cmdsub"; readonly script: string; readonly raw: string }
+  | {
+      readonly kind: "cmdsub";
+      readonly script: string;
+      readonly raw: string;
+      readonly unquoted?: boolean;
+    }
   | { readonly kind: "procsub"; readonly direction: "<" | ">"; readonly script: string }
-  | { readonly kind: "dynamic"; readonly raw: string };
+  | { readonly kind: "dynamic"; readonly raw: string; readonly unquoted?: boolean };
 
 export interface ShellWord {
   readonly raw: string;
@@ -157,6 +163,11 @@ export interface ResolvedArg {
    * which is what bash passes on when nothing matches.
    */
   readonly glob?: { readonly pattern: string | null };
+  /**
+   * Set when the word comes from an unquoted variable, parameter or command substitution, bound or
+   * not: the shell may have split it, so its words are not what the command text shows.
+   */
+  readonly unquotedExpansion?: boolean;
 }
 
 export interface AnalyzedWriteTarget {
