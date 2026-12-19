@@ -1,11 +1,15 @@
 # Upgrading od-harness
 
-## Breaking in 0.9
+## Upgrade from 0.8 to 0.9
 
-The upcoming 0.9.0-alpha.0 changes two defaults from 0.8.0-alpha.3. To preview them on 0.8.0-alpha.3, set both options below to `true` in their respective configurations and exercise your hook commands and lint. The 0.8 preflight itself does not scan for these changes.
+Pin `@opendesignai/harness@0.9.0-alpha.0` and keep Oxlint 1.96.0 and, if used, oxlint-tsgolint 7.0.2009. Before installing, start on a clean branch and save the current commit for comparison (`base=$(git rev-parse HEAD)`). Updating the package leaves existing workflow pins unchanged.
 
-1. On a clean branch with the candidate installed, run `pnpm exec od-harness doctor --upgrade` or `npx --no-install od-harness doctor --upgrade` from the root. Check each script name and source location.
-2. **H06**. [Pre-bash](hooks.md) denies an expansion cut off inside a resolved package script. The limit stays at eight, counting nested shells, workspace calls and pre/post hooks. Split the chain or call an inspectable sub-script directly. Preserve any required setup and cleanup. A ninth level can hide a push even when the cutoff text looks harmless.
+### Breaking in 0.9
+
+Two checks introduced in 0.8.0-alpha.3 now default to on (#137, #155). To preview them on that release, set both options below to `true` and exercise your hook commands and lint. The 0.8 preflight itself does not scan for these changes.
+
+1. On a clean branch with 0.9 installed, run `pnpm exec od-harness doctor --upgrade` or `npx --no-install od-harness doctor --upgrade` from the root. Check each script name and source location.
+2. **H06**. [Pre-bash](hooks.md) denies an expansion cut off inside a resolved package script on all three agents in both enforcement and advisory modes. The limit stays at eight, counting nested shells, workspace calls and pre/post hooks. Split the chain or call an inspectable sub-script directly. Preserve any required setup and cleanup. A ninth level can hide a push even when the cutoff text looks harmless.
 3. **R2**. With `allowLauncherEnv` enabled, [od/no-process-env](rules/no-process-env.md#require-a-launcher-parameter) now requires the receiver in `const env = options.env ?? process.env` to be a parameter of the nearest function. Replace a top-level, local, captured (including from a class `static {}` block) or factory fallback by passing the environment explicitly or moving the default into a parameter, e.g. `function launch(env = process.env) { /* use env */ }`. Parameter defaults, PATH defaults and child process forwarding still work.
 4. Rerun the preflight and project lint, then exercise your actual hook entry points. Fix new violations without adding suppressions or inline disables.
 
@@ -18,9 +22,31 @@ Each `false` setting is deprecated. Removal is planned no earlier than 0.10. Ord
 
 The read-only scan lists tracked and non-ignored untracked files. It analyzes each package script as a direct invocation in its package directory. It previews JS/TS launcher fallbacks from root `.oxlintrc.json` rules, direct `node-runtime` inclusion, ignore patterns (including directory names such as `legacy` and `vendor/`) and overrides without running plugins. Complex globs, indirect presets, unusual bindings, dynamic commands and extra shell wrappers need separate verification. A finding exits 1. A pattern covered by an explicit opt-out appears as a note without failing the check.
 
+### Check installed hooks
+
+Exercise the [hook rules](hooks.md) with representative inputs before rolling out the upgrade. A denial stops the tool before it runs.
+
+- **Git arguments and previews (#141).** Quote expansions through the subcommand position, even for reads such as `git -C "$DIR" status`. An unquoted expansion can inject options. A dynamic source with an empty destination can expand to a matching push. Only a static dry run without a remote program skips target and followed-tag checks. Dynamic arguments, a later `--no-dry-run`, `--exec` or `--receive-pack` can bring those checks back.
+- **Push destinations (#142).** A source alone can push elsewhere through `remote.<name>.push` or upstream tracking. The hook checks the mapped branch or tag and denies ambiguous mappings, including wildcard or short mappings, and source-only pushes from remote Codex workspaces. Specify the intended destination, for example `git push --no-follow-tags origin HEAD:refs/heads/topic` for a branch alone. Git boolean settings such as `mirror` and `followTags` include numeric forms. Failed or malformed Git reads and more than 10,000 distinct retained remote objects during tag checks can block a push. Push from a newly created checkout in a separate call.
+- **GitHub CLI (#147).** Short flag clusters now expose gated flags. An attached expansion such as `-t"$TITLE"` can shift arguments when empty. The hook denies ambiguous PR writes and reviews, release creation, workflow runs, reruns and possible API writes, including dynamic GraphQL queries. Even a later word like `merge` can trigger the check if the command position can shift. Use `--title="$TITLE"` or a literal value.
+- **Baseline writes (#146, #151).** Dynamic subcommands that could select `adopt`, Git redirection that obscures the target and direct Node invocations of installed harness or Oxlint entry points now face baseline protection. Use a literal command in the intended checkout. The hook recognizes canonical prunes and verified baseline moves. Keep file modes and counts intact on moves and run ratchet.
+- **Incomplete inputs (#138, #139, #140, #144, #158).** The hook inspects scripts even after repeated UTF-8 BOMs and denies I/O failures during workspace lookup. Incomplete Git directory or new-file listings, vanished untracked paths and truncated reused commit or note bodies can block checks. Restore readable inputs and retry. Codex rejects Claude-only `NotebookEdit` on both pre-tool routes. Script depth denials appear as `script-depth-deny` and count toward `opaque-deny` in aggregate reports.
+- **Warnings (#140, #143, #151).** SessionStart warns about unreadable or malformed pnpm catalogs. PostToolUse preserves distinct linked-worktree and remote warnings. Stop can report `NOT VERIFIED` when changes arrive during verification. Rerun verification on the final tree.
+
+### Check configuration and CI
+
+- **Strict verification (#156).** [Verify](verify.md) with `--ci` and any of `--strict-checks`, `--advisory` or `--result-file` now rejects unknown top-level keys in `.harness/config.json` (exit 2). Correct typos such as `verfy`. Doctor, upgrade doctor and `init --check` warn about unknown top-level and `hooks.*` keys. Unknown hook keys alone do not fail strict verify. Upgrade doctor also warns about generated drift when only feature-intake skills or the sandbox record remain.
+- **Launcher configuration (#152).** Run `od-harness config-check` even from a subdirectory to check the repository root. It can expose dropped root options and now notes an ineffective `requireLauncherEnvParameter` without `allowLauncherEnv`. Keep both options and any custom registry together.
+- **Comparison bases (#153).** [CI checks](verify.md#choosing-a-base-in-ci), including standalone clones and unused, reject self-references such as `HEAD~0` or a HEAD reflog expression resolving to the checkout (exit 2). Fetch the comparison history. Use the previous tip on branch pushes. An explicit integration ref such as `origin/main` can still have HEAD as its merge base on a release tag. Exact and implicit event bases must be distinct. Bare size commands inherit the resolved base from local verify too.
+- **Lint growth (#149).** Give [compare](compare.md) original Oxlint JSON from both snapshots. Verify or other gate reports and invalid counts now fail validation. Rename detection ignores Git's rename limit. Counts move to the destination only, so findings still reported at the old path can count as new. Growth is sorted by file and rule.
+- **CI results (#145, #154, #157).** Incomplete Node or Vitest runs retain runner errors in strict verification (exit 2), while Node assertion diffs containing `exitCode` can still be findings. Put output options before `--` and supply a real result path so argument failures can produce an `unverified` report. With the updated reusable workflow, malformed or inconsistent gate JSON, including non-array `notes`, fails verification. Resolver downloads have a 30-second timeout per attempt and identify the failed file. Review workflow pins separately.
+- **Other diagnostics (#148, #160).** CLI manifest reads accept a leading BOM. Ratchet requires a JSON object. If adoption finds a dependency without a baseline, check ignored paths and fix violations before retrying. OpenAPI YAML diagnostics now point to the effective parameter, payload or schema field. Check location-based annotations.
+
+Run `od-harness verify --ci --base "$base"` against the saved commit with your usual CI flags, then test the same frozen install and hook entry points your team uses.
+
 ### Measured consumer impact
 
-Compared 0.8.0-alpha.3 (`1512e0ae7893a5016b5f7205a4e7fc687cc221f7`) with the proposed defaults on identical snapshots. The hook evaluated every declared script as `npm run -- '<name>'` from its package directory without executing it. Oxlint 1.96.0 ran the two plugins on tracked JS/TS copies with each consumer's environment rule settings, overrides and ignores, without a suppression baseline. We compared file, line and column. Counts include each branch separately.
+Compared 0.8.0-alpha.3 (`1512e0ae7893a5016b5f7205a4e7fc687cc221f7`) with the proposed defaults during the pre-release study on identical snapshots. The hook evaluated every declared script as `npm run -- '<name>'` from its package directory without executing it. Oxlint 1.96.0 ran the two plugins on tracked JS/TS copies with each consumer's environment rule settings, overrides and ignores, without a suppression baseline. We compared file, line and column. Counts include each branch separately.
 
 | Consumer    | Branch    | Commit                                     | Script entries | JS/TS files | New pre-bash denies (H06) | New od/no-process-env reports (R2) | Locations and fixes |
 | ----------- | --------- | ------------------------------------------ | -------------: | ----------: | ------------------------: | ---------------------------------: | ------------------- |

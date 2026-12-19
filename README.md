@@ -14,7 +14,7 @@ Machine-checked rules for OpenDesign repositories (od-platform, openmotion, open
 
 Existing lint debt is recorded in `oxlint-suppressions.json` under the [ratchet policy](docs/ratchet.md). Size, clones and unused code compare the change with its base commit. An oversized file can retain its base line count, and a reduction takes effect when it lands. Error messages are written for coding agents: what was violated, the correct way, and the legitimate exemption, plus a link to the rule's page.
 
-Status: alpha (0.8.0-alpha.3). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). 0.1.0-alpha.0 was published by hand; later versions are published by CI through npm trusted publishing (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
+Status: alpha (0.9.0-alpha.0). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). 0.1.0-alpha.0 was published by hand; later versions are published by CI through npm trusted publishing (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
 
 ## Rules
 
@@ -218,7 +218,7 @@ This repository's own workflows are linted by `.github/workflows/workflow-lint.y
 
 ### Breaking in 0.9
 
-The upcoming 0.9.0-alpha.0 defaults turn on the two checks introduced in 0.8.0-alpha.3. [Pre-bash](docs/hooks.md) denies commands when expansion inside a resolved package script exceeds eight levels. [Launcher fallbacks](docs/rules/no-process-env.md#require-a-launcher-parameter) require a parameter of the nearest function when `allowLauncherEnv` is enabled. Run `od-harness doctor --upgrade` with the candidate CLI. See the [upgrade steps and measured impact](docs/upgrading.md#breaking-in-09) for both fixes and the deprecated `false` settings, which are planned for removal no earlier than 0.10.
+0.9.0-alpha.0 turns on the two checks introduced in 0.8.0-alpha.3. [Pre-bash](docs/hooks.md) denies commands when expansion inside a resolved package script exceeds eight levels. [Launcher fallbacks](docs/rules/no-process-env.md#require-a-launcher-parameter) require a parameter of the nearest function when `allowLauncherEnv` is enabled. Run `od-harness doctor --upgrade` with the new CLI. See the [upgrade steps and measured impact](docs/upgrading.md#breaking-in-09) for both fixes and the deprecated `false` settings, which are planned for removal no earlier than 0.10.
 
 ### 0.8.0-alpha.3
 
