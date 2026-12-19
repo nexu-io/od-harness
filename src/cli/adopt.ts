@@ -30,7 +30,7 @@ const WORKFLOW = ".github/workflows/harness-advice.yml";
 // Review every release. A patch may keep the pin if gates.yml, scripts/check-harness-source.ts,
 // scripts/check-harness-bin.ts, src/cli/git.ts and src/cli/child-env.ts are byte-identical
 // between the pin and the reviewed main commit (see README).
-const ADVISORY_GATES_REF = "57d7153bd83089e8af67b622f34f5c24494f4c09";
+const ADVISORY_GATES_REF = "bf27abe3a6918502506ac67cd7800fc422977ba4";
 const advice = `name: Harness advice
 
 on:

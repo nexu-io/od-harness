@@ -14,7 +14,7 @@ Machine-checked rules for OpenDesign repositories (od-platform, openmotion, open
 
 Existing lint debt is recorded in `oxlint-suppressions.json` under the [ratchet policy](docs/ratchet.md). Size, clones and unused code compare the change with its base commit. An oversized file can retain its base line count, and a reduction takes effect when it lands. Error messages are written for coding agents: what was violated, the correct way, and the legitimate exemption, plus a link to the rule's page.
 
-Status: alpha (0.8.0-alpha.3). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). 0.1.0-alpha.0 was published by hand; later versions are published by CI through npm trusted publishing (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
+Status: alpha (0.9.0-alpha.0). Distributed through the public npm registry as `@opendesignai/harness` under the `alpha` dist-tag (npm organization `opendesignai`). 0.1.0-alpha.0 was published by hand; later versions are published by CI through npm trusted publishing (see [Versioning](#versioning)). How a repository adopts it: [docs/adopting.md](docs/adopting.md).
 
 ## Rules
 
@@ -218,7 +218,9 @@ This repository's own workflows are linted by `.github/workflows/workflow-lint.y
 
 ### Breaking in 0.9
 
-The upcoming 0.9.0-alpha.0 defaults turn on the two checks introduced in 0.8.0-alpha.3. [Pre-bash](docs/hooks.md) denies commands when expansion inside a resolved package script exceeds eight levels. [Launcher fallbacks](docs/rules/no-process-env.md#require-a-launcher-parameter) require a parameter of the nearest function when `allowLauncherEnv` is enabled. Run `od-harness doctor --upgrade` with the candidate CLI. See the [upgrade steps and measured impact](docs/upgrading.md#breaking-in-09) for both fixes and the deprecated `false` settings, which are planned for removal no earlier than 0.10.
+0.9.0-alpha.0 turns on the two checks introduced in 0.8.0-alpha.3. [Pre-bash](docs/hooks.md) denies commands when expansion inside a resolved package script exceeds eight levels. [Launcher fallbacks](docs/rules/no-process-env.md#require-a-launcher-parameter) require a parameter of the nearest function when `allowLauncherEnv` is enabled. Run `od-harness doctor --upgrade` with the new CLI. See the [upgrade steps and measured impact](docs/upgrading.md#breaking-in-09) for both fixes and the deprecated `false` settings, which are planned for removal no earlier than 0.10.
+
+**Reusable workflow.** In 0.9.0-alpha.0, `adopt` pins new [advisory callers](docs/adopting.md#advisory-adoption) to `nexu-io/od-harness/.github/workflows/gates.yml@bf27abe3a6918502506ac67cd7800fc422977ba4`. Review and update existing callers separately.
 
 ### 0.8.0-alpha.3
 
@@ -262,7 +264,7 @@ The upcoming 0.9.0-alpha.0 defaults turn on the two checks introduced in 0.8.0-a
 
 **CI correctness.** GitHub Actions branch pushes once again compare against the previous tip, including rewinds ([#108](https://github.com/nexu-io/od-harness/pull/108)). Opt into [strict verification](docs/verify.md#strict-ci-checks) with `verify --ci --strict-checks` to distinguish findings from incomplete checks. Use `--require-checks` to specify required check IDs ([#101](https://github.com/nexu-io/od-harness/pull/101)). Both `--result-file` and `verify --ci --advisory` enable strict checks and report one of [three verdicts](docs/verify.md#ci-verdicts-and-advisory-mode) — `clean`, `findings` or `unverified`. Advisory mode returns 0 for clean runs and confirmed findings. Unverified runs still exit 2 ([#104](https://github.com/nexu-io/od-harness/pull/104)).
 
-**Reusable workflow.** New `adopt` callers pin `nexu-io/od-harness/.github/workflows/gates.yml@57d7153bd83089e8af67b622f34f5c24494f4c09`. Review and update existing callers separately. All three new inputs default to `false`. Set `strict-results` to check standalone harness startup and JSON results, and `report-verdict` for a three-state summary and outputs ([#105](https://github.com/nexu-io/od-harness/pull/105)). Set `resolve-comparison-base` to use the same comparison commit as verify for standalone clones, unused and OpenAPI checks ([#112](https://github.com/nexu-io/od-harness/pull/112)).
+**Reusable workflow.** In 0.8.0-alpha.2, `adopt` pinned new callers to `nexu-io/od-harness/.github/workflows/gates.yml@57d7153bd83089e8af67b622f34f5c24494f4c09`. Review and update existing callers separately. All three new inputs default to `false`. Set `strict-results` to check standalone harness startup and JSON results, and `report-verdict` for a three-state summary and outputs ([#105](https://github.com/nexu-io/od-harness/pull/105)). Set `resolve-comparison-base` to use the same comparison commit as verify for standalone clones, unused and OpenAPI checks ([#112](https://github.com/nexu-io/od-harness/pull/112)).
 
 **Baseline.** Verify warns about unused suppressions by default. Opt into failure with `verify --ci --base <ref> --baseline-slack error`. [Baseline refresh](docs/ratchet.md#refresh-the-lint-baseline) prunes a temporary copy and replaces the original only after validating a reduction. Use `baseline refresh --check` for a read-only check ([#111](https://github.com/nexu-io/od-harness/pull/111)). Hooks recognize standalone refreshes that only reduce debt ([#102](https://github.com/nexu-io/od-harness/pull/102)).
 
