@@ -17,6 +17,7 @@ interface Step {
   env?: Record<string, string>;
 }
 interface Job extends Step {
+  "runs-on": string;
   name: string;
   permissions: Record<string, string>;
   "timeout-minutes": number;
@@ -101,6 +102,7 @@ function checkWorkflow(w: Workflow): void {
     { pull_request: { branches: ["main", "release/*"] }, push: { branches: ["main"] } },
   );
   for (const job of Object.values(w.jobs)) {
+    assert.equal(job["runs-on"], "blacksmith-4vcpu-ubuntu-2404");
     assert.deepEqual(job.permissions, { contents: "read" });
     assert(job["timeout-minutes"] > 0 && job["timeout-minutes"] <= 15);
     checkRefs(job);
