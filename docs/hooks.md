@@ -411,7 +411,7 @@ subcommands follow the write policy. Ambiguous arguments fail closed.
   - Built-in: `main`, `master`, `release/*`, `cloud/main`.
   - Configurable: `hooks.integrationBranches`, which defaults to `["pilot/mfe"]`.
 - **Other `pilot/*` branches (two-tier policy):**
-  - Ordinary push (e.g. `git push origin pilot/b3-ts7`): `ask` on Claude Code, `allow-with-notice` on Codex (paired with `.codex/rules/od-harness.rules` `prompt`) and Antigravity.
+  - Ordinary push (e.g. `git push origin pilot/b3-ts7`): `ask` on Claude Code, `allow-with-notice` on Codex and Antigravity. The generated Codex rules no longer add a `git push` `prompt` because Codex rejects that decision under `approval_policy=never`; the pre-bash hook still handles dangerous pushes.
   - Force push (`-f`, `--force`, `--force-with-lease`, `+refspec`) or deletion (`--delete`, `-d`, `:pilot/...`): `deny` across all three agents.
 - **Release tags (`v*`):** Pushing or deleting `refs/tags/v*` or `v<digit>*`, and `git tag -f v*` / `git tag -d v*`, are `deny` across all three agents. Ordinary branches starting with `v` (e.g. `verify-fix`) are not treated as tags.
 
@@ -707,4 +707,4 @@ The following checks remain open:
 2. How Codex handles other `PreToolUse` errors such as malformed JSON.
 3. Whether `apply_patch` honors `additionalContext`.
 4. `Stop` continuation behavior (`stop_hook_active` transition and `decision: "block"`).
-5. Live session behavior of `.codex/rules/od-harness.rules` (`prompt` / `forbidden`) under `danger-full-access` + `approval_policy=never` vs `workspace-write` + `on-request`.
+5. Live session behavior of `.codex/rules/od-harness.rules` (`prompt` / `forbidden`) under `danger-full-access` + `approval_policy=never` vs `workspace-write` + `on-request`. Codex rejects `prompt` under `approval_policy=never`, which is why the ordinary `git push` prompt was removed. The `gh pr merge` prompt remains by design and therefore blocks unattended Codex merges.

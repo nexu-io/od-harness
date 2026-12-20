@@ -119,6 +119,28 @@ it("skips agent setup for adopt-only projects and lists generated drift without 
   expect(clean.status, clean.stderr).toBe(0);
 });
 
+it("reports the removed Codex push prompt as generated drift", () => {
+  expect(run(["init"]).status).toBe(0);
+  const rules = ".codex/rules/od-harness.rules";
+  const current = readFileSync(path.join(repo.dir, rules), "utf8");
+  repo.write(
+    rules,
+    `prefix_rule(
+    pattern = ["git", "push"],
+    decision = "prompt",
+    justification = "Confirm the remote and branch before publishing commits.",
+    match = ["git push", "git push origin feat/x", "git push -u origin HEAD"],
+    not_match = ["git pull", "git -C sub push"],
+)
+
+${current}`,
+  );
+  const result = run(["doctor", "--upgrade"]);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`${rules} differs from generated configuration`);
+  expect(readFileSync(path.join(repo.dir, rules), "utf8")).not.toBe(current);
+});
+
 it.each([
   ".agents/skills/od-feature-intake/SKILL.md",
   ".claude/skills/od-feature-intake/SKILL.md",
