@@ -89,6 +89,35 @@ it("generates byte-identical Codex hooks in two clones and gives each a clean re
   }
 });
 
+it("generates Codex rules without an ordinary push prompt and upgrades the 0.9.0 rules", () => {
+  expect(runInit(repo.dir, false).ok).toBe(true);
+  const current = read(".codex/rules/od-harness.rules");
+  expect(current).not.toContain('pattern = ["git", "push"]');
+  expect(current).toContain('pattern = ["gh", "pr", "merge"]');
+  expect(current).toContain('pattern = ["git", "reset", "--hard"]');
+  expect(current).toContain('decision = "forbidden"');
+  expect(current).toContain('pattern = ["git", "clean"');
+  expect(current).toContain('pattern = ["rm", ["-rf"');
+  expect(current).toContain('pattern = [["npm", "pnpm", "yarn"], "publish"]');
+
+  const legacyPushRule = `prefix_rule(
+    pattern = ["git", "push"],
+    decision = "prompt",
+    justification = "Confirm the remote and branch before publishing commits.",
+    match = ["git push", "git push origin feat/x", "git push -u origin HEAD"],
+    not_match = ["git pull", "git -C sub push"],
+)
+
+`;
+  repo.write(".codex/rules/od-harness.rules", legacyPushRule + current);
+  expect(runInit(repo.dir, true).errors).toEqual([
+    ".codex/rules/od-harness.rules differs from generated configuration. Run od-harness init.",
+  ]);
+  expect(runInit(repo.dir, false).notes).toContain("Wrote .codex/rules/od-harness.rules");
+  expect(read(".codex/rules/od-harness.rules")).toBe(current);
+  expect(runInit(repo.dir, true).ok).toBe(true);
+});
+
 it("validates hook mode without changing installed commands or trust", () => {
   json(".harness/config.json", { hooks: { mode: "advisory" } });
   expect(runInit(repo.dir, false).ok).toBe(true);

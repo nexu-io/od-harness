@@ -1,5 +1,9 @@
 # Upgrading od-harness
 
+## Upgrade from 0.9.0-alpha.0 to 0.9.1-alpha.0
+
+This is a patch release with fewer blocked actions and no new reports. Pin `@opendesignai/harness@0.9.1-alpha.0`, run `od-harness init`, review and commit the regenerated `.codex/rules/od-harness.rules`, then run `od-harness init --check` and `od-harness doctor --upgrade`. The old 0.9.0-alpha.0 rules file is stale because it contains the ordinary `git push` prompt, which Codex rejects under `approval_policy=never`. The `gh pr merge` prompt and forbidden rules remain. The reusable workflow pin is unchanged because `gates.yml` is unchanged by this patch.
+
 ## Upgrade from 0.8 to 0.9
 
 Pin `@opendesignai/harness@0.9.0-alpha.0` and keep Oxlint 1.96.0 and, if used, oxlint-tsgolint 7.0.2009. Before installing, start on a clean branch and save the current commit for comparison (`base=$(git rev-parse HEAD)`). Updating the package leaves existing workflow pins unchanged.
