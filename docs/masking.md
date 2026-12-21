@@ -11,6 +11,8 @@ The standalone command uses the supplied commit directly. Text verify uses its r
 
 The report gives the total and the first three changes in path order. Review each change and put a comment such as `// reason: blocked by issue 42 until Windows supports this fixture` immediately above the declaration or option. Use `# reason: ...` in YAML. A reason does not hide a finding. The report checks for a nonempty marker only. It prints fixed descriptions, simple relative paths, locations and numeric limits. It omits test titles, expressions, reasons, command lines and captured output.
 
+When the reusable workflow runs with `masking: true`, it keeps the Markdown summary and also writes one log line prefixed `OD_HARNESS_MASKING `. The remainder is one JSON object with `label`, `state` (`none`, `reported` or `unavailable`) and `text`. The text contains the same advisory that appears in the summary, with JSON escaping, so `gh run view --log` can parse it without reading the Step Summary.
+
 ## Comparison
 
 - The scanner reads tracked changes and non-ignored untracked files under the working directory. It parses JavaScript and TypeScript tests (test/spec suffixes and test, tests, **tests** and e2e directories), Vitest, Vite and Playwright configuration and GitHub workflow YAML. It does not load configuration as executable code.

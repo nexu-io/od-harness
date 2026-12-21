@@ -111,6 +111,113 @@ it.each([
   ).toBe(false);
 });
 
+it("does not call a pull request fix commit flaky, while same-SHA reruns remain visible", () => {
+  const pr = { ...workflow, event: "pull_request", head_branch: "feature" };
+  const oldSha = "b".repeat(40);
+  const failed = {
+    attempt: 1,
+    head_sha: oldSha,
+    jobs: {
+      jobs: [
+        {
+          name: "build",
+          run_id: pr.id,
+          run_attempt: 1,
+          head_sha: oldSha,
+          conclusion: "failure",
+          steps: [{ number: 3, name: "compile", conclusion: "failure" }],
+        },
+      ],
+    },
+  };
+  const passed = {
+    attempt: 2,
+    head_sha: pr.head_sha,
+    jobs: {
+      jobs: [
+        {
+          name: "build",
+          run_id: pr.id,
+          run_attempt: 2,
+          head_sha: pr.head_sha,
+          conclusion: "success",
+        },
+      ],
+    },
+  };
+  expect(analyze(pr, [failed, passed])).toEqual([]);
+  expect(
+    analyze(pr, [
+      {
+        ...failed,
+        head_sha: pr.head_sha,
+        jobs: { jobs: [{ ...failed.jobs.jobs[0], head_sha: pr.head_sha }] },
+      },
+      passed,
+    ]),
+  ).toMatchObject([{ jobName: "build", recovered: true }]);
+});
+
+it("keeps a default-branch failure-to-success flip visible across commits", () => {
+  const newer = "c".repeat(40);
+  const main = { ...workflow, head_sha: newer, event: "push", head_branch: "main" };
+  expect(
+    analyze(main, [
+      {
+        attempt: 1,
+        jobs: {
+          jobs: [{ ...jobs(1, "failure", "compile").jobs[0], head_sha: sha }],
+        },
+      },
+      {
+        attempt: 2,
+        jobs: {
+          jobs: [{ ...jobs(2, "success", "compile").jobs[0], head_sha: newer }],
+        },
+      },
+    ]),
+  ).toMatchObject([{ recovered: true }]);
+});
+
+it("renders resolved job names and identifies unavailable names", () => {
+  const resolved = analyze(workflow, [
+    {
+      attempt: 1,
+      jobs: {
+        jobs: [
+          {
+            ...jobs(1, "failure", "compile").jobs[0],
+            name: "unit tests",
+            id: 42,
+            html_url: "https://github.com/a/b/actions/runs/11/job/42",
+          },
+        ],
+      },
+    },
+  ])[0]!;
+  expect(render(repo.dir, { repo: "a/b", findings: [resolved], partial: false })).toContain(
+    "unit tests failed",
+  );
+  const fallback = analyze(workflow, [
+    {
+      attempt: 1,
+      jobs: {
+        jobs: [
+          {
+            ...jobs(1, "failure", "compile").jobs[0],
+            name: undefined,
+            id: 43,
+            html_url: "https://github.com/a/b/actions/runs/11/job/43",
+          },
+        ],
+      },
+    },
+  ])[0]!;
+  expect(render(repo.dir, { repo: "a/b", findings: [fallback], partial: false })).toContain(
+    "unknown job (job id 43 https://github.com/a/b/actions/runs/11/job/43) failed",
+  );
+});
+
 it("reads main pushes and PR reruns only, validates artifact identity and keeps partial findings", () => {
   const pr = { ...workflow, event: "pull_request" };
   expect(

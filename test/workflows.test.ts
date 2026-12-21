@@ -765,6 +765,15 @@ grep() {
     expect(runGates({ HARNESS_LINT: "false" }, cwd).summary).not.toContain("advisory");
     const enabled = runGates(env, cwd);
     expect(enabled.summary).toContain("~~~text\nadvisory\n~~~");
+    const maskingLine = enabled.output
+      .split("\n")
+      .find((line) => line.startsWith("OD_HARNESS_MASKING "));
+    expect(maskingLine).toBeDefined();
+    expect(JSON.parse(maskingLine!.slice("OD_HARNESS_MASKING ".length))).toMatchObject({
+      label: "Masking",
+      state: "reported",
+      text: "advisory",
+    });
     expect(enabled.summary).not.toContain("private");
     expect(enabled.status).toBe(0);
     const unavailable = runGates({ ...env, ADVISORY_STATUS: "2" }, cwd);
@@ -786,6 +795,13 @@ grep() {
     expect(enabled.log).toEqual(disabled.log);
     expect(enabled.summary).toContain("ci/gates/1-gate");
     expect(enabled.summary).toContain('"success":true');
+    const timingLine = enabled.output
+      .split("\n")
+      .find((line) => line.startsWith("OD_HARNESS_TIMINGS "));
+    expect(timingLine).toBeDefined();
+    expect(JSON.parse(timingLine!.slice("OD_HARNESS_TIMINGS ".length))).toMatchObject({
+      success: true,
+    });
     const failed = runGates({ HARNESS_TIMINGS: "true", FAIL: "ratchet" });
     expect(failed.status).toBe(1);
     expect(failed.log).toEqual(disabled.log);

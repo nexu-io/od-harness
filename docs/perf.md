@@ -62,6 +62,8 @@ od-harness perf report --profile linux32-node24-full --root /build/repo --baseli
 
 Set the reusable workflow input `timings: true` to record each command in Run gates. The default is false. The job summary includes a JSON sample with command position and a digest, plus simple script labels where available. Match the position to the existing command groups. With a compatible installed CLI the workflow also compares successful samples against the event base and enables verify timings. No additional permissions are required.
 
+The same sample is emitted to the workflow log on one line prefixed `OD_HARNESS_TIMINGS `. The remainder is the JSON object shown in the Step Summary, so `gh run view --log` can collect timings without Step Summary access.
+
 For completed runs, export job and step timestamps to a file and import it like raw Vitest JSON. Specify the runner pool and matrix configuration in the profile. Use the same workflow, event and job responsibilities on both sides.
 
 ```sh
