@@ -112,8 +112,10 @@ function jobResults(run: Run, history: Attempt[]): Finding[] {
       const id = object(j) && positive(j.id) ? j.id : undefined;
       const ordinal = name === undefined ? undefined : (seen.get(name) ?? 0);
       if (name !== undefined) seen.set(name, (ordinal ?? 0) + 1);
-      const logical =
-        name === undefined ? id : names.get(name) === 1 ? name : JSON.stringify([name, ordinal]);
+      const ambiguous = name !== undefined && names.get(name)! > 1;
+      const logical = ambiguous
+        ? JSON.stringify(["ambiguous", name, attempt, id ?? ordinal])
+        : (name ?? id);
       if (
         !object(j) ||
         j.run_id !== run.id ||

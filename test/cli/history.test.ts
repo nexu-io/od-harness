@@ -242,12 +242,8 @@ it("encodes workflow commands and line breaks in job names", () => {
   expect(output.split("\n").some((line) => line.startsWith("::"))).toBe(false);
 });
 
-it("keeps duplicate named jobs and matches them by ordinal across attempts", () => {
-  const duplicate = (
-    attemptNumber: number,
-    ids: [number, number],
-    conclusions: [string, string],
-  ) => ({
+function duplicateJobs(attemptNumber: number, ids: number[], conclusions: string[]) {
+  return {
     attempt: attemptNumber,
     jobs: {
       jobs: ids.map((id, index) => ({
@@ -262,12 +258,35 @@ it("keeps duplicate named jobs and matches them by ordinal across attempts", () 
         }),
       })),
     },
-  });
+  };
+}
+
+it("keeps duplicate named jobs without pairing them across attempts", () => {
   const findings = analyze(workflow, [
-    duplicate(1, [201, 202], ["failure", "success"]),
-    duplicate(2, [301, 302], ["success", "success"]),
+    duplicateJobs(1, [201, 202], ["failure", "success"]),
+    duplicateJobs(2, [301, 302], ["success", "success"]),
   ]);
-  expect(findings).toMatchObject([{ jobName: "matrix-test", jobId: 201, recovered: true }]);
+  expect(findings).toMatchObject([{ jobName: "matrix-test", jobId: 201, recovered: false }]);
+});
+
+it.each([
+  [
+    "swaps job order",
+    duplicateJobs(1, [201, 202], ["failure", "success"]),
+    duplicateJobs(2, [301, 302], ["success", "failure"]),
+    [201, 302],
+  ],
+  [
+    "inserts a job at the front",
+    duplicateJobs(1, [201, 202], ["failure", "success"]),
+    duplicateJobs(2, [299, 301, 302], ["success", "success", "failure"]),
+    [201, 302],
+  ],
+])("keeps duplicate failures when the API %s", (_label, first, second, ids) => {
+  const findings = analyze(workflow, [first, second]);
+  expect(findings).toHaveLength(2);
+  expect(findings.map((finding) => finding.jobId)).toEqual(ids);
+  expect(findings.every((finding) => finding.recovered !== true)).toBe(true);
 });
 
 it("reads main pushes and PR reruns only, validates artifact identity and keeps partial findings", () => {
