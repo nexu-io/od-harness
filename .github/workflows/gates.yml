@@ -655,6 +655,7 @@ jobs:
               const run = env.GITHUB_RUN_ID + "-" + env.GITHUB_RUN_ATTEMPT;
               console.log(JSON.stringify({profile,run,source:env.GITHUB_SHA,metrics,success:env.GATES_OK==="true"}));
               ' "${timings[@]}"); then
+              printf 'OD_HARNESS_TIMINGS %s\n' "$sample"
               printf '### Command timings (ms)\n\n    %s\n\n' "$sample" >> "$GITHUB_STEP_SUMMARY" || :
               if [ "${#failed[@]}" -eq 0 ] && [ -x node_modules/.bin/od-harness ]; then
                 bash -eo pipefail -c "$run_bin od-harness perf report --base \"\$HARNESS_BASE_REF\" -" <<< "$sample" || :
@@ -671,6 +672,14 @@ jobs:
                 state=reported
                 printf '~~~text\n%s\n~~~\n\n' "$hints" >> "$GITHUB_STEP_SUMMARY" || :
               fi
+            fi
+            local prefix=OD_HARNESS_HINTS
+            if [ "$label" = Masking ]; then prefix=OD_HARNESS_MASKING; fi
+            if machine=$(HARNESS_HINT_LABEL="$label" HARNESS_HINT_STATE="$state" HARNESS_HINT_TEXT="${hints-}" node -e '
+              const e = process.env;
+              process.stdout.write(JSON.stringify({label:e.HARNESS_HINT_LABEL,state:e.HARNESS_HINT_STATE,text:e.HARNESS_HINT_TEXT}));
+            '); then
+              printf '%s %s\n' "$prefix" "$machine"
             fi
             if [ "$reporting" = true ]; then echo "$label: $state" >> "$GITHUB_STEP_SUMMARY" || :; fi
           }

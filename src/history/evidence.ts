@@ -17,6 +17,9 @@ export interface Finding extends Hint {
   attempt: number;
   step?: number;
   recovered?: boolean;
+  jobName?: string;
+  jobId?: number;
+  jobUrl?: string;
 }
 export interface Run {
   id: number;
@@ -24,11 +27,14 @@ export interface Run {
   run_attempt: number;
   workflow_id: number;
   path: string;
+  event: string;
+  head_branch: string;
 }
 export interface Attempt {
   attempt: number;
   jobs: unknown;
   cases?: unknown;
+  head_sha?: string;
 }
 
 export function safePath(file: unknown): file is string {
@@ -41,6 +47,15 @@ export function safePath(file: unknown): file is string {
 function positive(n: unknown): n is number {
   return typeof n === "number" && Number.isSafeInteger(n) && n > 0;
 }
+function sha(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
+}
+function jobUrl(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+\/job\/\d+$/.test(value)
+  );
+}
 export function runs(value: unknown, pr: boolean): Run[] {
   if (!object(value) || !Array.isArray(value.workflow_runs)) throw new Error("Missing runs");
   return value.workflow_runs
@@ -52,6 +67,8 @@ export function runs(value: unknown, pr: boolean): Run[] {
         positive(r.workflow_id) &&
         typeof r.head_sha === "string" &&
         /^[a-f0-9]{40}$/.test(r.head_sha) &&
+        typeof r.event === "string" &&
+        typeof r.head_branch === "string" &&
         safePath(r.path) &&
         r.path.startsWith(".github/workflows/") &&
         r.status === "completed" &&
@@ -81,27 +98,42 @@ function category(name: unknown): Kind {
 }
 
 function jobResults(run: Run, history: Attempt[]): Finding[] {
-  const failed = new Map<string, Finding>();
-  for (const { attempt, jobs } of history) {
+  const failed = new Map<string, { finding: Finding; headSha?: string }>();
+  for (const { attempt, jobs, head_sha: attemptSha } of history) {
     if (!object(jobs) || !Array.isArray(jobs.jobs)) continue;
+    if (run.event !== "push" && sha(attemptSha) && attemptSha !== run.head_sha) continue;
     const names = new Map<string, number>();
     for (const j of jobs.jobs) {
       if (object(j) && typeof j.name === "string") names.set(j.name, (names.get(j.name) ?? 0) + 1);
     }
+    const seen = new Map<string, number>();
     for (const j of jobs.jobs) {
+      const name = object(j) && typeof j.name === "string" && j.name.trim() ? j.name : undefined;
+      const id = object(j) && positive(j.id) ? j.id : undefined;
+      const ordinal = name === undefined ? undefined : (seen.get(name) ?? 0);
+      if (name !== undefined) seen.set(name, (ordinal ?? 0) + 1);
+      const ambiguous = name !== undefined && names.get(name)! > 1;
+      const logical = ambiguous
+        ? JSON.stringify(["ambiguous", name, attempt, id ?? ordinal])
+        : (name ?? id);
       if (
         !object(j) ||
         j.run_id !== run.id ||
-        j.head_sha !== run.head_sha ||
+        (run.event !== "push" && j.head_sha !== run.head_sha) ||
         j.run_attempt !== attempt ||
-        typeof j.name !== "string" ||
-        names.get(j.name) !== 1
+        (!name && !id) ||
+        logical === undefined
       )
         continue;
-      const id = digest(JSON.stringify([run.workflow_id, j.name]));
+      const fingerprint = digest(JSON.stringify([run.workflow_id, logical]));
+      const headSha = sha(attemptSha) ? attemptSha : sha(j.head_sha) ? j.head_sha : undefined;
       if (j.conclusion === "success") {
-        const previous = failed.get(id);
-        if (previous) previous.recovered = true;
+        const previous = failed.get(fingerprint);
+        if (
+          previous &&
+          (run.event === "push" || (previous.headSha && headSha && previous.headSha === headSha))
+        )
+          previous.finding.recovered = true;
         continue;
       }
       if (j.conclusion !== "failure" && j.conclusion !== "timed_out") continue;
@@ -115,18 +147,24 @@ function jobResults(run: Run, history: Attempt[]): Finding[] {
             )
             .toSorted((a, b) => a.number - b.number)[0]
         : undefined;
-      failed.set(id, {
-        kind: category(first?.name),
-        fingerprint: id,
-        file: run.path,
-        run: run.id,
-        attempt,
-        recovered: false,
-        ...(first && { step: first.number }),
+      failed.set(fingerprint, {
+        finding: {
+          kind: category(first?.name),
+          fingerprint,
+          file: run.path,
+          run: run.id,
+          attempt,
+          recovered: false,
+          ...(name && { jobName: name }),
+          ...(id && { jobId: id }),
+          ...(jobUrl(j.html_url) && { jobUrl: j.html_url }),
+          ...(first && { step: first.number }),
+        },
+        ...(headSha && { headSha }),
       });
     }
   }
-  return [...failed.values()];
+  return [...failed.values()].map(({ finding }) => finding);
 }
 
 export function analyze(run: Run, source: Attempt[]): Finding[] {
@@ -138,10 +176,12 @@ export function analyze(run: Run, source: Attempt[]): Finding[] {
     { file: string; bad?: number; good?: number; duplicate?: number }
   >();
   const findings = new Map<string, Finding>();
-  for (const { attempt, cases: report } of history) {
+  for (const { attempt, cases: report, head_sha: attemptSha } of history) {
     if (
       !object(report) ||
       !Array.isArray(report.cases) ||
+      (run.event !== "push" && sha(attemptSha) && attemptSha !== run.head_sha) ||
+      !sha(report.sha) ||
       report.sha !== run.head_sha ||
       report.attempt !== attempt ||
       typeof report.profile !== "string" ||

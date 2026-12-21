@@ -4,6 +4,14 @@ import { history, type History } from "./actions.ts";
 import { fixes, type Finding } from "./evidence.ts";
 import { cache, known } from "./known.ts";
 
+function safeText(value: string): string {
+  return value
+    .replaceAll("%", "%25")
+    .replaceAll("\r", "%0D")
+    .replaceAll("\n", "%0A")
+    .replaceAll("::", "%3A%3A");
+}
+
 export function render(cwd: string, observed: History, changed: string[] = []): string {
   const { hints, warnings } = known(cwd, new Date().toISOString().slice(0, 10));
   const current = new Set(changed);
@@ -19,13 +27,18 @@ export function render(cwd: string, observed: History, changed: string[] = []): 
   const rows = [...warnings];
   for (const item of ordered) {
     const tracked = hints.some((h) => h.fingerprint === item.fingerprint);
+    const job = item.jobName === undefined ? "unknown job" : safeText(item.jobName);
+    const jobDetails =
+      !item.jobName && item.jobId
+        ? ` (job id ${item.jobId}${item.jobUrl ? ` ${item.jobUrl}` : ""})`
+        : "";
     const label = item.recovered
-      ? "job changed from failure to success"
+      ? `${job}${jobDetails} changed from failure to success`
       : item.kind === "flaky"
         ? "same case passed and failed"
         : item.kind === "ambiguous"
           ? "duplicate case names"
-          : "job failed";
+          : `${job}${jobDetails} failed`;
     rows.push(
       [
         item.file,
