@@ -218,6 +218,58 @@ it("renders resolved job names and identifies unavailable names", () => {
   );
 });
 
+it("encodes workflow commands and line breaks in job names", () => {
+  const evil = "evil\n::add-mask::SECRET\n::set-output name=pwned::yes";
+  const finding = analyze(workflow, [
+    {
+      attempt: 1,
+      jobs: {
+        jobs: [
+          {
+            ...jobs(1, "failure", "compile").jobs[0],
+            name: evil,
+            id: 44,
+          },
+        ],
+      },
+    },
+  ])[0]!;
+  const output = render(repo.dir, { repo: "a/b", findings: [finding], partial: false });
+  expect(output).toContain(
+    "evil%0A%3A%3Aadd-mask%3A%3ASECRET%0A%3A%3Aset-output name=pwned%3A%3Ayes failed",
+  );
+  expect(output).not.toContain(evil);
+  expect(output.split("\n").some((line) => line.startsWith("::"))).toBe(false);
+});
+
+it("keeps duplicate named jobs and matches them by ordinal across attempts", () => {
+  const duplicate = (
+    attemptNumber: number,
+    ids: [number, number],
+    conclusions: [string, string],
+  ) => ({
+    attempt: attemptNumber,
+    jobs: {
+      jobs: ids.map((id, index) => ({
+        name: "matrix-test",
+        id,
+        run_id: workflow.id,
+        run_attempt: attemptNumber,
+        head_sha: sha,
+        conclusion: conclusions[index],
+        ...(conclusions[index] === "failure" && {
+          steps: [{ number: 1, name: "compile", conclusion: "failure" }],
+        }),
+      })),
+    },
+  });
+  const findings = analyze(workflow, [
+    duplicate(1, [201, 202], ["failure", "success"]),
+    duplicate(2, [301, 302], ["success", "success"]),
+  ]);
+  expect(findings).toMatchObject([{ jobName: "matrix-test", jobId: 201, recovered: true }]);
+});
+
 it("reads main pushes and PR reruns only, validates artifact identity and keeps partial findings", () => {
   const pr = { ...workflow, event: "pull_request" };
   expect(

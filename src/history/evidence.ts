@@ -106,19 +106,24 @@ function jobResults(run: Run, history: Attempt[]): Finding[] {
     for (const j of jobs.jobs) {
       if (object(j) && typeof j.name === "string") names.set(j.name, (names.get(j.name) ?? 0) + 1);
     }
+    const seen = new Map<string, number>();
     for (const j of jobs.jobs) {
       const name = object(j) && typeof j.name === "string" && j.name.trim() ? j.name : undefined;
       const id = object(j) && positive(j.id) ? j.id : undefined;
+      const ordinal = name === undefined ? undefined : (seen.get(name) ?? 0);
+      if (name !== undefined) seen.set(name, (ordinal ?? 0) + 1);
+      const logical =
+        name === undefined ? id : names.get(name) === 1 ? name : JSON.stringify([name, ordinal]);
       if (
         !object(j) ||
         j.run_id !== run.id ||
         (run.event !== "push" && j.head_sha !== run.head_sha) ||
         j.run_attempt !== attempt ||
         (!name && !id) ||
-        (name && names.get(name) !== 1)
+        logical === undefined
       )
         continue;
-      const fingerprint = digest(JSON.stringify([run.workflow_id, name ?? "job", name ?? id]));
+      const fingerprint = digest(JSON.stringify([run.workflow_id, logical]));
       const headSha = sha(attemptSha) ? attemptSha : sha(j.head_sha) ? j.head_sha : undefined;
       if (j.conclusion === "success") {
         const previous = failed.get(fingerprint);
