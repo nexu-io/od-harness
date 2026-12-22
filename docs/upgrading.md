@@ -1,5 +1,11 @@
 # Upgrading od-harness
 
+## Upgrade from 0.9.1-alpha.0 to 0.9.1-alpha.1
+
+Pin `@opendesignai/harness@0.9.1-alpha.1`. Generated `init` files are unchanged, so you can skip rerunning `init`. New `adopt` callers use the [updated advisory workflow](adopting.md#advisory-adoption). Review and update an existing caller separately before rerunning `adopt` with the new pin.
+
+When jobs share a name and one fails in an attempt, `history` now lists that failure even if the retry passes. The same example previously produced no output. This advisory leaves exit codes and CI gates unchanged. `doctor` now identifies user-level Claude Code `disableAllHooks` settings. Stop ignores changes to `branch.<name>.base` in shared Git config and still flags remote URL changes.
+
 ## Upgrade from 0.9.0-alpha.0 to 0.9.1-alpha.0
 
 This is a patch release with fewer blocked actions and no new reports. Pin `@opendesignai/harness@0.9.1-alpha.0`, run `od-harness init`, review and commit the regenerated `.codex/rules/od-harness.rules`, then run `od-harness init --check` and `od-harness doctor --upgrade`. The old 0.9.0-alpha.0 rules file is stale because it contains the ordinary `git push` prompt, which Codex rejects under `approval_policy=never`. The `gh pr merge` prompt and forbidden rules remain. The reusable workflow pin is unchanged because `gates.yml` is unchanged by this patch.

@@ -13,9 +13,9 @@ pnpm add -D --save-exact @opendesignai/harness@alpha oxlint@1.96.0
 # or: npm install -D --save-exact @opendesignai/harness@alpha oxlint@1.96.0
 ```
 
-pnpm 12 checks every version it installs against `minimumReleaseAge` (1,440 minutes unless the repository sets it): a version published more recently needs an entry in `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`, and CI's frozen install checks the lockfile against both. To adopt or upgrade to an od-harness release within that window, install the exact version and commit its entry, for example `"@opendesignai/harness@0.9.1-alpha.0"`. Under pnpm's built-in setting, which is not strict, `pnpm install` writes the entry itself; a repository that sets `minimumReleaseAge` approves it at pnpm's prompt or adds it by hand. The entry can go once the release is older than the window; the pnpm documentation describes these settings.
+pnpm 12 checks every version it installs against `minimumReleaseAge` (1,440 minutes unless the repository sets it): a version published more recently needs an entry in `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`, and CI's frozen install checks the lockfile against both. To adopt or upgrade to an od-harness release within that window, install the exact version and commit its entry, for example `"@opendesignai/harness@0.9.1-alpha.1"`. Under pnpm's built-in setting, which is not strict, `pnpm install` writes the entry itself; a repository that sets `minimumReleaseAge` approves it at pnpm's prompt or adds it by hand. The entry can go once the release is older than the window; the pnpm documentation describes these settings.
 
-Releases are published to npm under the `opendesignai` organization with the `alpha` dist-tag, by the release workflow through npm trusted publishing ([README, Versioning](../README.md#versioning)). To try an unreleased change, run `pnpm pack` in an od-harness checkout and install the tarball it writes (never the checkout itself, which has `catalog:` and `workspace:` specifiers), for example `"@opendesignai/harness": "file:vendor/opendesignai-harness-0.9.1-alpha.0.tgz"`.
+Releases are published to npm under the `opendesignai` organization with the `alpha` dist-tag, by the release workflow through npm trusted publishing ([README, Versioning](../README.md#versioning)). To try an unreleased change, run `pnpm pack` in an od-harness checkout and install the tarball it writes (never the checkout itself, which has `catalog:` and `workspace:` specifiers), for example `"@opendesignai/harness": "file:vendor/opendesignai-harness-0.9.1-alpha.1.tgz"`.
 
 Add a `.node-version` file if the repository does not have one; CI sets up Node from it.
 
@@ -345,7 +345,7 @@ For a CI-only trial, keep the dependency and configuration from the steps above.
 ```yaml
 jobs:
   harness-gates:
-    uses: nexu-io/od-harness/.github/workflows/gates.yml@bf27abe3a6918502506ac67cd7800fc422977ba4
+    uses: nexu-io/od-harness/.github/workflows/gates.yml@9706ac357451eeba0811d9f1cfc9c655b4a47aac
     with:
       advisory: true
       use-verify: true # omit for individual gates
