@@ -395,7 +395,10 @@ describe("guardrail summary", () => {
     [undefined, true, undefined, "~/.claude/settings.json"],
     [false, true, undefined, "~/.claude/settings.json"],
     [undefined, true, false, undefined],
-    [true, false, undefined, undefined],
+    [true, false, undefined, ".claude/settings.json"],
+    [true, undefined, false, undefined],
+    [true, false, "malformed", ".claude/settings.json"],
+    [true, true, undefined, "~/.claude/settings.json and .claude/settings.json"],
     [true, undefined, undefined, ".claude/settings.json"],
     [true, "malformed", undefined, ".claude/settings.json"],
     [false, false, true, ".claude/settings.local.json"],
@@ -417,7 +420,12 @@ describe("guardrail summary", () => {
           user === "malformed" ? "{" : JSON.stringify({ disableAllHooks: user }),
         );
       }
-      repo.write(".claude/settings.local.json", JSON.stringify({ disableAllHooks: local }));
+      if (local !== undefined) {
+        repo.write(
+          ".claude/settings.local.json",
+          local === "malformed" ? "{" : JSON.stringify({ disableAllHooks: local }),
+        );
+      }
       const hook = (await runDoctor(repo.dir)).guardrails[0];
       expect(hook).toMatchObject({ configured: true, active: !source });
       expect(hook?.detail).toBe(source && `disableAllHooks is set in ${source}`);

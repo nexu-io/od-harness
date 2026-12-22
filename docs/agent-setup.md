@@ -12,9 +12,11 @@ Give each generated path an owner in CODEOWNERS. `od-harness init --check` check
 
 To also run shell commands in Claude Code's or Codex's OS sandbox with the D-class paths read-only, set `hooks.sandbox` in `.harness/config.json` before `init`. It is off by default; see [the sandbox page](sandbox.md) for the cost and how to turn it off.
 
-If either command reports `disableAllHooks`, remove the setting from the reported file and run `od-harness doctor` to check whether the hooks are active.
+If either command reports `disableAllHooks`, remove the setting from each reported file and run `od-harness doctor` to check whether the hooks are active.
 
-For `disableAllHooks`, doctor follows [Claude Code 2.1.353](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21353) and later. The first explicit boolean wins, including `false`. Doctor checks `.claude/settings.local.json`, then `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json` when configured), then the shared `.claude/settings.json`. It skips missing, unreadable or malformed files. Older Claude Code versions give the shared project setting precedence over the user setting. Doctor does not detect the installed Claude Code version. User settings do not affect `init --check` or `verify`.
+An explicit `disableAllHooks` boolean in `.claude/settings.local.json` decides. Otherwise, `true` in either the shared `.claude/settings.json` or the user file (`~/.claude/settings.json` or `$CLAUDE_CONFIG_DIR/settings.json`) disables hooks. Doctor lists both files if both disable hooks and ignores missing, unreadable or malformed files.
+
+This behavior was checked with `claude --init-only` on [2.1.353](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21353) and 2.1.355. In 2.1.346, a shared `false` could override a user `true`. Doctor does not check the Claude Code version, managed settings, command-line overrides or Claude workspace trust. User settings do not affect `init --check` or `verify`.
 
 ## Trust each checkout
 

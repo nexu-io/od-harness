@@ -188,3 +188,7 @@ export function hookEnv(): {
 export function hookLogMode(): string | undefined {
   return process.env["OD_HARNESS_HOOK_LOG"];
 }
+
+export function claudeConfigDir(): string | undefined {
+  return process.env["CLAUDE_CONFIG_DIR"];
+}

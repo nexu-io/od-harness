@@ -13,7 +13,7 @@ import { stateDirectory } from "../hook/runtime/state.ts";
 import type { AgentKind } from "../hook/types.ts";
 import { AGY_SETTINGS, CODEX_SETTINGS, claudeSettings } from "./agent-hooks.ts";
 import { parseProjectJson, readProjectFile, record } from "./agent-project.ts";
-import { childEnv, hookLogMode } from "./child-env.ts";
+import { claudeConfigDir, hookLogMode } from "./child-env.ts";
 import type { HarnessHooks } from "./config.ts";
 
 /**
@@ -90,30 +90,32 @@ function configuredHooks(
   return { found, total: expected.length, file: true };
 }
 
-/** Claude Code 2.1.353+ uses the first explicit boolean, including false. */
-function claudeHooksDisabledBy(root: string): string | undefined {
-  const config = childEnv({}).CLAUDE_CONFIG_DIR;
-  const user = config || path.join(homedir(), ".claude");
-  const settings = [
-    [root, ".claude/settings.local.json", ".claude/settings.local.json"],
-    [
-      user,
-      "settings.json",
-      config ? "$CLAUDE_CONFIG_DIR/settings.json" : "~/.claude/settings.json",
-    ],
-    [root, AGENT_HOOKS.cc.file, AGENT_HOOKS.cc.file],
-  ] as const;
-  for (const [directory, file, source] of settings) {
-    try {
-      const content = readProjectFile(directory, file);
-      if (content === undefined) continue;
-      const disabled = parseProjectJson(content, file)["disableAllHooks"];
-      if (typeof disabled === "boolean") return disabled ? source : undefined;
-    } catch {
-      // fail-open: Ignore unreadable or malformed settings and try the next scope.
-    }
+function disableAllHooks(directory: string, file: string): boolean | undefined {
+  try {
+    const content = readProjectFile(directory, file);
+    if (content === undefined) return undefined;
+    const value = parseProjectJson(content, file)["disableAllHooks"];
+    return typeof value === "boolean" ? value : undefined;
+  } catch {
+    // fail-open: Ignore unreadable or malformed settings.
+    return undefined;
   }
-  return undefined;
+}
+
+/** Only a local false can override a user or shared project true (Claude Code 2.1.353+). */
+function claudeHooksDisabledBy(root: string): string | undefined {
+  const localFile = ".claude/settings.local.json";
+  const local = disableAllHooks(root, localFile);
+  if (local !== undefined) return local ? localFile : undefined;
+
+  const sources: string[] = [];
+  const config = claudeConfigDir();
+  if (disableAllHooks(config || path.join(homedir(), ".claude"), "settings.json")) {
+    sources.push(config ? "$CLAUDE_CONFIG_DIR/settings.json" : "~/.claude/settings.json");
+  }
+  const project = AGENT_HOOKS.cc.file;
+  if (disableAllHooks(root, project)) sources.push(project);
+  return sources.length ? sources.join(" and ") : undefined;
 }
 
 interface Records {
