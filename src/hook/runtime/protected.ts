@@ -42,7 +42,7 @@ function protectionPrefix(pattern: string): string {
   return (wildcard === -1 ? parts : parts.slice(0, wildcard)).join("/");
 }
 
-const BRANCH_TRACKING_CONFIG = /^branch\..+\.(?:remote|merge|vscode-merge-base|description)$/;
+const BRANCH_TRACKING_CONFIG = /^branch\..+\.(?:remote|merge|vscode-merge-base|description|base)$/;
 
 function gitConfigStamp(io: HookIO, root: string, file: string): FileStamp | null {
   const stat = lstatSync(file, { throwIfNoEntry: false });

@@ -41,7 +41,24 @@ describe("wiring review regressions", () => {
     }
   });
 
+  it("allows adding, changing and removing branch base metadata during a session", () => {
+    const key = "branch.feature/a.b.base";
+    for (const args of [
+      [key, "main"],
+      [key, "develop"],
+      ["--unset", key],
+    ]) {
+      const payload = bash("cc", "git status");
+      expect(decision(invoke("cc", "pre-bash", payload))).toBe("allow");
+      git("config", "--local", ...args);
+      expect(invoke("cc", "post-tool", payload)).toEqual({ status: 0, stderr: "", output: {} });
+      expect(invoke("cc", "stop", stop("cc"))).toEqual({ status: 0, stderr: "", output: {} });
+    }
+  });
+
   it.each([
+    "remote.origin.url",
+    "remote.origin.base",
     "core.hooksPath",
     "alias.publish",
     "core.askPass",
