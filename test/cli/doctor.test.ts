@@ -283,6 +283,9 @@ describe("guardrail summary", () => {
   beforeEach(() => {
     temp = mkdtempSync(path.join(realpathSync.native(tmpdir()), "od-harness-doctor-"));
     for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, temp);
+    vi.stubEnv("HOME", temp);
+    vi.stubEnv("USERPROFILE", temp);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
     repo.write(".claude/settings.json", JSON.stringify(claudeSettings(undefined, "settings")));
     repo.write(HOOKS, JSON.stringify(CODEX_SETTINGS));
     repo.write(".agents/hooks.json", JSON.stringify(AGY_SETTINGS));
@@ -388,6 +391,57 @@ describe("guardrail summary", () => {
     ]);
   });
 
+  it.each([
+    [undefined, true, undefined, "~/.claude/settings.json"],
+    [false, true, undefined, "~/.claude/settings.json"],
+    [undefined, true, false, undefined],
+    [true, false, undefined, ".claude/settings.json"],
+    [true, undefined, false, undefined],
+    [true, false, "malformed", ".claude/settings.json"],
+    [true, true, undefined, "~/.claude/settings.json and .claude/settings.json"],
+    [true, undefined, undefined, ".claude/settings.json"],
+    [true, "malformed", undefined, ".claude/settings.json"],
+    [false, false, true, ".claude/settings.local.json"],
+  ] as const)(
+    "resolves disableAllHooks for project %s, user %s, local %s",
+    async (project, user, local, source) => {
+      server();
+      repo.write(
+        ".claude/settings.json",
+        JSON.stringify({
+          ...claudeSettings(undefined, "settings"),
+          disableAllHooks: project,
+        }),
+      );
+      if (user !== undefined) {
+        mkdirSync(path.join(temp, ".claude"));
+        writeFileSync(
+          path.join(temp, ".claude/settings.json"),
+          user === "malformed" ? "{" : JSON.stringify({ disableAllHooks: user }),
+        );
+      }
+      if (local !== undefined) {
+        repo.write(
+          ".claude/settings.local.json",
+          local === "malformed" ? "{" : JSON.stringify({ disableAllHooks: local }),
+        );
+      }
+      const hook = (await runDoctor(repo.dir)).guardrails[0];
+      expect(hook).toMatchObject({ configured: true, active: !source });
+      expect(hook?.detail).toBe(source && `disableAllHooks is set in ${source}`);
+    },
+  );
+
+  it("reads Claude user settings from CLAUDE_CONFIG_DIR", async () => {
+    server();
+    vi.stubEnv("CLAUDE_CONFIG_DIR", temp);
+    writeFileSync(path.join(temp, "settings.json"), '{"disableAllHooks":true}');
+    expect((await runDoctor(repo.dir)).guardrails[0]).toMatchObject({
+      active: false,
+      detail: "disableAllHooks is set in $CLAUDE_CONFIG_DIR/settings.json",
+    });
+  });
+
   it("does not count disabled, moved or weakened hooks", async () => {
     server();
     const settings = JSON.parse(JSON.stringify(claudeSettings(undefined, "settings"))) as {
@@ -398,7 +452,7 @@ describe("guardrail summary", () => {
     expect(disabled.guardrails[0]).toMatchObject({
       configured: true,
       active: false,
-      detail: "disableAllHooks is set in Claude Code settings",
+      detail: "disableAllHooks is set in .claude/settings.local.json",
     });
     repo.remove(".claude/settings.local.json");
     delete settings.hooks["PreToolUse"]?.[0]?.hooks[0]?.["onFailure"];

@@ -12,7 +12,11 @@ Give each generated path an owner in CODEOWNERS. `od-harness init --check` check
 
 To also run shell commands in Claude Code's or Codex's OS sandbox with the D-class paths read-only, set `hooks.sandbox` in `.harness/config.json` before `init`. It is off by default; see [the sandbox page](sandbox.md) for the cost and how to turn it off.
 
-If either command reports `disableAllHooks`, remove the setting from `.claude/settings.json` to enable the Claude Code hooks.
+If either command reports `disableAllHooks`, remove the setting from each reported file and run `od-harness doctor` to check whether the hooks are active.
+
+An explicit `disableAllHooks` boolean in `.claude/settings.local.json` decides. Otherwise, `true` in either the shared `.claude/settings.json` or the user file (`~/.claude/settings.json` or `$CLAUDE_CONFIG_DIR/settings.json`) disables hooks. Doctor lists both files if both disable hooks and ignores missing, unreadable or malformed files.
+
+This behavior was checked with `claude --init-only` on [2.1.353](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21353) and 2.1.355. In 2.1.346, a shared `false` could override a user `true`. Doctor does not check the Claude Code version, managed settings, command-line overrides or Claude workspace trust. User settings do not affect `init --check` or `verify`.
 
 ## Trust each checkout
 
@@ -27,7 +31,7 @@ Doctor reports the repository's `hooks.mode` (default `enforce`). The project wh
 Ordinary doctor then lists each guardrail in three states, `configured / active / exercised`:
 
 - **configured**: the repository asks for it. A hook set counts when every hook `init` generates is in the agent's settings file unchanged, in its event and with its matcher; otherwise doctor says how many match.
-- **active**: it will run on this machine. Hooks need the package installed at the declared version, Codex hooks also need trust, and Claude Code hooks are off when `disableAllHooks` is set. Stop-based guardrails need an active Stop hook. `unknown` means doctor cannot tell, for example when Codex cannot be inspected; the OS sandbox is always `unknown` here (`init --check` verifies its settings).
+- **active**: it will run on this machine. Hooks need the package installed at the declared version, Codex hooks also need trust, and Claude Code hooks are off when the effective `disableAllHooks` value is `true`. Stop-based guardrails need an active Stop hook. `unknown` means doctor cannot tell, for example when Codex cannot be inspected; the OS sandbox is always `unknown` here (`init --check` verifies its settings).
 - **exercised**: how often it ran here in the last 14 days, from the local decision log (pre-tool decisions, independent reviews, watched-file notices) and from session state (Stop checks run or reused). `unknown` when the decision log is off (`OD_HARNESS_HOOK_LOG=0`) or unreadable, and for guardrails nothing records locally: the OS sandbox and CI.
 
 The list is informational. Only the installation and Codex trust checks above set the exit code.

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { closeSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -12,7 +13,7 @@ import { stateDirectory } from "../hook/runtime/state.ts";
 import type { AgentKind } from "../hook/types.ts";
 import { AGY_SETTINGS, CODEX_SETTINGS, claudeSettings } from "./agent-hooks.ts";
 import { parseProjectJson, readProjectFile, record } from "./agent-project.ts";
-import { hookLogMode } from "./child-env.ts";
+import { claudeConfigDir, hookLogMode } from "./child-env.ts";
 import type { HarnessHooks } from "./config.ts";
 
 /**
@@ -89,17 +90,32 @@ function configuredHooks(
   return { found, total: expected.length, file: true };
 }
 
-/** `disableAllHooks` in the shared or local Claude Code settings turns every hook off. */
-function claudeHooksDisabled(root: string): boolean {
-  return [".claude/settings.json", ".claude/settings.local.json"].some((file) => {
-    try {
-      const content = readProjectFile(root, file);
-      return content !== undefined && parseProjectJson(content, file)["disableAllHooks"] === true;
-    } catch {
-      // fail-open: An unreadable settings file is reported by init --check, not here.
-      return false;
-    }
-  });
+function disableAllHooks(directory: string, file: string): boolean | undefined {
+  try {
+    const content = readProjectFile(directory, file);
+    if (content === undefined) return undefined;
+    const value = parseProjectJson(content, file)["disableAllHooks"];
+    return typeof value === "boolean" ? value : undefined;
+  } catch {
+    // fail-open: Ignore unreadable or malformed settings.
+    return undefined;
+  }
+}
+
+/** Only a local false can override a user or shared project true (Claude Code 2.1.353+). */
+function claudeHooksDisabledBy(root: string): string | undefined {
+  const localFile = ".claude/settings.local.json";
+  const local = disableAllHooks(root, localFile);
+  if (local !== undefined) return local ? localFile : undefined;
+
+  const sources: string[] = [];
+  const config = claudeConfigDir();
+  if (disableAllHooks(config || path.join(homedir(), ".claude"), "settings.json")) {
+    sources.push(config ? "$CLAUDE_CONFIG_DIR/settings.json" : "~/.claude/settings.json");
+  }
+  const project = AGENT_HOOKS.cc.file;
+  if (disableAllHooks(root, project)) sources.push(project);
+  return sources.length ? sources.join(" and ") : undefined;
 }
 
 interface Records {
@@ -210,13 +226,13 @@ export function guardrailStatus(
     const { name } = AGENT_HOOKS[agent];
     const { found, total, file } = configuredHooks(root, agent);
     const complete = found === total;
-    const disabled = agent === "cc" && complete && claudeHooksDisabled(root);
+    const disabled = agent === "cc" && complete ? claudeHooksDisabledBy(root) : undefined;
     const trusted = agent === "codex" ? codexTrusted : true;
     const active = complete && installed && !disabled ? trusted : false;
     if (active === true) stopAgents.push(agent);
     if (active === null) stopUnknown = true;
     const detail = disabled
-      ? "disableAllHooks is set in Claude Code settings"
+      ? `disableAllHooks is set in ${disabled}`
       : file && !complete
         ? `${found} of ${total} hooks match the generated settings; run od-harness init`
         : undefined;
