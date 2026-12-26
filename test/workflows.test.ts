@@ -1182,8 +1182,8 @@ describe("gates.yml messages", () => {
 });
 
 describe("ci.yml", () => {
-  it("runs Linux jobs on Blacksmith and keeps Windows jobs on GitHub", () => {
-    const linux = "blacksmith-4vcpu-ubuntu-2404";
+  it("runs Linux and Windows jobs on GitHub-hosted runners", () => {
+    const linux = "ubuntu-24.04";
     expect(load("ci.yml").jobs).toMatchObject({
       "harness-gates": { with: { "runs-on": linux } },
       "windows-hooks": { "runs-on": "windows-latest" },
