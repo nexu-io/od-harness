@@ -8,4 +8,4 @@ rules:
       # called with ./ comes from the caller's commit, not from the runner's file system. Switch
       # to `$/` once actionlint accepts it. test/workflow-lint.test.ts checks that the line below
       # is still that call.
-      - ci.yml:22
+      - ci.yml:25

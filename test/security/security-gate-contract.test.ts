@@ -9,6 +9,7 @@ const read = (file: string): string =>
   readFileSync(resolve(import.meta.dirname, "../..", file), "utf8");
 type Image = string | { image: string };
 interface Step {
+  name?: string;
   uses?: string;
   run?: string;
   if?: string;
@@ -52,7 +53,6 @@ function checkRefs(job: Partial<Job>): void {
       else assert.match(item.uses, /^[\w.-]+\/[\w./-]+@[a-f0-9]{40}$/);
     }
     assert.equal(item["continue-on-error"] ?? false, false);
-    if (item !== job) assert.equal(item.if, undefined);
     if (item.run)
       assert.doesNotMatch(
         item.run.replaceAll("2>&1", ""),
@@ -67,27 +67,18 @@ function action(job: Job, name: string): Step {
   return step;
 }
 
-function required(w: Workflow, id: string, name: string, event?: string): Job {
-  const job = w.jobs[id];
-  assert(job, `Missing ${id}`);
-  assert.equal(job.name, name);
-  assert.equal(job.if, event ? `github.event_name == '${event}'` : undefined);
-  assert(!("needs" in job));
-  const checkout = action(job, "actions/checkout");
-  assert(
-    job.steps.indexOf(checkout) <
-      job.steps.findIndex((step) => step.run || step.uses?.startsWith("docker://")),
-  );
-  return job;
+function gate(job: Job, name: string, event?: string): Step {
+  const step = job.steps.find((entry) => entry.name === name);
+  assert(step, `Missing ${name}`);
+  if (event) assert.equal(step.if, `\${{ !cancelled() && github.event_name == '${event}' }}`);
+  return step;
 }
 
-const commands = (job: Job): string[] =>
-  job.steps.flatMap((step) =>
-    (step.run ?? "")
-      .replaceAll(/\\\r?\n/g, " ")
-      .split(/\r?\n/)
-      .map((line) => line.trim().replaceAll(/\s+/g, " ")),
-  );
+const commands = (step: Step): string[] =>
+  (step.run ?? "")
+    .replaceAll(/\\\r?\n/g, " ")
+    .split(/\r?\n/)
+    .map((line) => line.trim().replaceAll(/\s+/g, " "));
 
 function checkWorkflow(w: Workflow): void {
   assert.deepEqual(w.permissions, {});
@@ -108,17 +99,32 @@ function checkWorkflow(w: Workflow): void {
     checkRefs(job);
   }
 
-  const secrets = required(w, "secret-scan", "G1 · Secret Scan");
-  assert.equal(action(secrets, "actions/checkout").with?.["fetch-depth"], 0);
-  const secretStep = secrets.steps.find((step) => step.run?.includes("docker run "));
-  const image = secretStep?.env?.["IMAGE"] ?? "";
+  assert.deepEqual(Object.keys(w.jobs), ["security-gate"]);
+  const job = w.jobs["security-gate"];
+  assert(job);
+  assert.equal(job.if, undefined);
+  assert(!("needs" in job));
+  const checkout = action(job, "actions/checkout");
+  assert.equal(job.steps.indexOf(checkout), 0);
+  assert.equal(checkout.with?.["fetch-depth"], 0);
+  const secretStep = gate(job, "G1 · Secret Scan");
+  const compare = gate(job, "G4 · Supply Chain & IaC Gate", "pull_request");
+  const report = gate(job, "Main supply chain and IaC report", "push");
+  // One job runs every gate. A failed gate must not hide the later ones, and no other condition
+  // may skip a step.
+  for (const step of job.steps) {
+    if (step === checkout || step === secretStep) assert.equal(step.if, undefined);
+    else if (step !== compare && step !== report) assert.equal(step.if, "${{ !cancelled() }}");
+  }
+
+  const image = secretStep.env?.["IMAGE"] ?? "";
   assert.match(image, digest);
   assert(image.startsWith("zricethezav/gitleaks@"));
   assert.match(
-    secretStep?.env?.["RANGE"] ?? "",
+    secretStep.env?.["RANGE"] ?? "",
     /github\.event_name == 'pull_request' && format\('\{0\}\.\.\{1\}', github\.event\.pull_request\.base\.sha, github\.event\.pull_request\.head\.sha\) \|\| '--all'/,
   );
-  const secretArgs = commands(secrets).find((line) => line.startsWith("docker run ")) ?? "";
+  const secretArgs = commands(secretStep).find((line) => line.startsWith("docker run ")) ?? "";
   assert.match(secretArgs, /--config\s+\.security\/gitleaks\.toml\s/);
   assert.match(secretArgs, /--redact\b/);
   assert.doesNotMatch(secretArgs, /--verbose|--exit-code|--no-git/);
@@ -126,10 +132,16 @@ function checkWorkflow(w: Workflow): void {
   assert(secretArgs.includes('"$IMAGE" git '));
   assert(secretArgs.includes('"$GITHUB_WORKSPACE:/repo:ro"'));
   assert(secretArgs.includes("GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo"));
-  assert(secretStep?.run?.includes("[1-9][0-9]* commits? scanned"));
+  assert(secretStep.run?.includes("[1-9][0-9]* commits? scanned"));
 
-  const semgrep = required(w, "static-security-rules", "G2 · Semgrep Security Rules");
-  assert(semgrep.container && imageName(semgrep.container).startsWith("semgrep/semgrep@"));
+  const semgrep = gate(job, "G2 · Semgrep Security Rules");
+  const semgrepImage = semgrep.env?.["IMAGE"] ?? "";
+  assert.match(semgrepImage, digest);
+  assert(semgrepImage.startsWith("semgrep/semgrep@"));
+  const semgrepArgs = commands(semgrep).find((line) => line.startsWith("docker run ")) ?? "";
+  assert(semgrepArgs.includes('"$GITHUB_WORKSPACE:/repo:ro"'));
+  // Without -e a failing fixture or scan would be hidden by the next command.
+  assert(semgrepArgs.endsWith(`"$IMAGE" sh -euc '`));
   const scans = commands(semgrep)
     .filter((line) => line.startsWith("semgrep scan "))
     .map((line) => line.split(" "));
@@ -153,46 +165,39 @@ function checkWorkflow(w: Workflow): void {
     assert(args.includes("--metrics=off"));
   }
 
-  const tests = required(w, "security-contract-tests", "G3 · Security Contract & Regression Tests");
-  assert(commands(tests).includes("pnpm exec vitest run test/security/"));
-  const compare = required(
-    w,
-    "supply-chain-and-iac",
-    "G4 · Supply Chain & IaC Gate",
-    "pull_request",
-  );
-  const report = required(w, "supply-chain-report", "Main supply chain and IaC report", "push");
-  for (const job of [tests, compare, report]) {
-    assert(commands(job).some((line) => /^pnpm install --frozen-lockfile\b/.test(line)));
-    action(job, "pnpm/action-setup");
-    action(job, "actions/setup-node");
-    if (job !== tests)
-      assert.match(
-        String(action(job, "aquasecurity/setup-trivy").with?.["version"]),
-        /^v\d+\.\d+\.\d+$/,
-      );
-  }
-  assert.equal(action(compare, "actions/checkout").with?.["fetch-depth"], 0);
-  const gate = compare.steps.find(
-    (step) => step.run?.trim() === 'node scripts/security-scan.ts compare "$BASE_SHA"',
-  );
-  assert.equal(gate?.env?.["BASE_SHA"], "${{ github.event.pull_request.base.sha }}");
-  assert(commands(report).includes("node scripts/security-scan.ts report"));
+  const install = job.steps.find((step) => step.run?.startsWith("pnpm install "));
+  assert.equal(install?.run, "pnpm install --frozen-lockfile --ignore-scripts");
+  action(job, "pnpm/action-setup");
+  action(job, "actions/setup-node");
+  const trivy = action(job, "aquasecurity/setup-trivy");
+  assert.match(String(trivy.with?.["version"]), /^v\d+\.\d+\.\d+$/);
+  assert.equal(compare.run?.trim(), 'node scripts/security-scan.ts compare "$BASE_SHA"');
+  assert.equal(compare.env?.["BASE_SHA"], "${{ github.event.pull_request.base.sha }}");
+  assert.equal(report.run?.trim(), "node scripts/security-scan.ts report");
 }
 
 describe("security workflow", () => {
   it("enforces the checked-in workflow without rewriting its triggers", () => {
     expect(() => checkWorkflow(workflow)).not.toThrow();
   });
-  it("enforces the gate independently of job and branch ordering", () => {
+  // G3 is this directory. It has no step of its own: the required gate runs it with `pnpm check`.
+  it("leaves the contract and regression tests to the required gate", () => {
+    const ci = parse(read(".github/workflows/ci.yml"));
+    expect(ci.on).toEqual({ pull_request: null, push: { branches: ["main"] }, merge_group: null });
+    const run = ci.jobs["harness-gates"].with.commands.split("\n");
+    expect(run).toContain("pnpm check");
+    const { scripts } = JSON.parse(read("package.json"));
+    expect(scripts.check.split(" && ")).toContain("pnpm test");
+    expect(scripts.test).toBe("vitest run");
+  });
+  it("enforces the gate independently of branch ordering", () => {
     const copy = structuredClone(workflow);
-    copy.jobs = Object.fromEntries(Object.entries(copy.jobs).toReversed());
     const pr = copy.on["pull_request"];
     assert(pr);
     pr.branches = pr.branches.toReversed();
     expect(() => checkWorkflow(copy)).not.toThrow();
   });
-  const mutations: [string, (w: Workflow, secrets: Job, scan: Step, gate: Step) => void][] = [
+  const mutations: [string, (w: Workflow, job: Job, scan: Step, compare: Step) => void][] = [
     [
       "missing PR trigger",
       (w) => {
@@ -290,6 +295,18 @@ describe("security workflow", () => {
       },
     ],
     [
+      "a gate hidden by an earlier failure",
+      (_, __, scan) => {
+        delete scan.if;
+      },
+    ],
+    [
+      "hidden scan failures",
+      (_, __, scan) => {
+        scan.run = scan.run?.replace("sh -euc", "sh -uc") ?? "";
+      },
+    ],
+    [
       "optional job",
       (_, job) => {
         job["continue-on-error"] = true;
@@ -297,26 +314,24 @@ describe("security workflow", () => {
     ],
     [
       "audit bypass",
-      (_, __, ___, gate) => {
-        gate.run = "node scripts/security-scan.ts report";
+      (_, __, ___, compare) => {
+        compare.run = "node scripts/security-scan.ts report";
       },
     ],
     [
       "untrusted base",
-      (_, __, ___, gate) => {
-        gate.env = { BASE_SHA: "${{ github.sha }}" };
+      (_, __, ___, compare) => {
+        compare.env = { BASE_SHA: "${{ github.sha }}" };
       },
     ],
   ];
   it.each(mutations)("rejects %s", (_, mutate) => {
     const copy = structuredClone(workflow);
-    const secrets = copy.jobs["secret-scan"];
-    const scan = copy.jobs["static-security-rules"]?.steps.find((step) =>
-      step.run?.includes("--error"),
-    );
-    const gate = copy.jobs["supply-chain-and-iac"]?.steps.find((step) => step.env?.["BASE_SHA"]);
-    assert(secrets && scan && gate);
-    mutate(copy, secrets, scan, gate);
+    const job = copy.jobs["security-gate"];
+    const scan = job?.steps.find((step) => step.run?.includes("--error"));
+    const compare = job?.steps.find((step) => step.env?.["BASE_SHA"]);
+    assert(job && scan && compare);
+    mutate(copy, job, scan, compare);
     expect(() => checkWorkflow(copy)).toThrow(assert.AssertionError);
   });
   it.each([
