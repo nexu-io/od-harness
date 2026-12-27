@@ -1,6 +1,6 @@
 # Runs the gate script of gates.yml against published harness versions in disposable consumers.
-# It installs those versions from npm and never this checkout's source, so only the inputs below
-# can change the result. One job per system runs every manager and version in turn.
+# It installs those versions from npm and never this checkout's source, but reads gates.yml with this
+# checkout's pnpm and yaml, so only the inputs below can change the result. One job per system runs every manager and version in turn.
 name: Consumer versions
 
 on:
@@ -9,6 +9,10 @@ on:
       - .github/workflows/gates.yml
       - .github/workflows/consumer-versions.yml
       - scripts/smoke-consumer.sh
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .gitattributes
       - .node-version
   workflow_dispatch:
 

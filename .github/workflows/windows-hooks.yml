@@ -11,6 +11,8 @@ on:
       - test/hook/**
       - test/hook-wiring/**
       - test/cli/**
+      - scripts/lib/**
+      - .gitattributes
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml

@@ -1245,7 +1245,9 @@ describe("path-filtered workflows", () => {
       "test/hook/paths.test.ts",
       "test/hook-wiring/runtime-fixture.ts",
       "test/cli/repo.ts",
+      "scripts/lib/oxlint-diagnostics.ts",
       "pnpm-lock.yaml",
+      ".gitattributes",
       ".github/workflows/windows-hooks.yml",
     ]) {
       expect(triggers(windows, file), file).toBe(true);
@@ -1276,6 +1278,10 @@ describe("path-filtered workflows", () => {
       ".github/workflows/gates.yml",
       ".github/workflows/consumer-versions.yml",
       "scripts/smoke-consumer.sh",
+      "package.json",
+      "pnpm-lock.yaml",
+      "pnpm-workspace.yaml",
+      ".gitattributes",
     ]) {
       expect(triggers(consumer, file), file).toBe(true);
     }
