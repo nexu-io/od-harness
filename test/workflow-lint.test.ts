@@ -1,4 +1,4 @@
-// The workflow lint (actionlint and zizmor on every PR and push to main) and the Dependabot
+// The workflow lint (actionlint and zizmor on PRs that change .github) and the Dependabot
 // configuration that keeps the pinned action SHAs current.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -12,6 +12,7 @@ const load = <T>(file: string): T => parse(read(file), { strict: true, uniqueKey
 interface Step {
   name?: string;
   uses?: string;
+  if?: string;
   with?: Record<string, unknown>;
 }
 
@@ -22,39 +23,39 @@ const lint = load<{
   permissions: Record<string, string>;
   jobs: Record<string, { permissions: Record<string, string>; steps: Step[] }>;
 }>(file);
-const step = (job: string, name: string): Step | undefined =>
-  lint.jobs[job]?.steps.find((s) => s.name === name);
+const step = (name: string): Step | undefined =>
+  lint.jobs["workflow-lint"]?.steps.find((s) => s.name === name);
 
 describe("workflow-lint.yml", () => {
-  it("runs on pull requests and pushes to main", () => {
-    expect(lint.on).toEqual({ pull_request: null, push: { branches: ["main"] } });
+  it("runs on pull requests that change the GitHub configuration", () => {
+    expect(lint.on).toEqual({ pull_request: { paths: [".github/**"] } });
   });
 
-  it("runs actionlint and zizmor on GitHub-hosted runners with read access to the contents only", () => {
+  it("runs actionlint and zizmor in one GitHub-hosted job with read access to the contents only", () => {
     expect(lint.permissions).toEqual({});
-    expect(Object.keys(lint.jobs)).toEqual(["actionlint", "zizmor"]);
+    expect(Object.keys(lint.jobs)).toEqual(["workflow-lint"]);
     for (const job of Object.values(lint.jobs)) {
       expect(job).toHaveProperty("runs-on", "ubuntu-24.04");
       expect(job.permissions).toEqual({ contents: "read" });
       expect(job.steps[0]?.uses).toMatch(/^actions\/checkout@/);
       expect(job.steps[0]?.with).toEqual({ "persist-credentials": false });
     }
+    // A failing actionlint must not hide zizmor's findings.
+    expect(step("zizmor")?.if).toBe("${{ !cancelled() }}");
   });
 
   it("pins every action to a commit SHA and the actionlint image to a digest", () => {
     const uses = [...text.matchAll(/^\s*(?:- )?uses: (.+)$/gm)].map((m) => m[1] ?? "");
     const actions = uses.filter((u) => !u.startsWith("docker://"));
-    expect(actions).toHaveLength(3);
+    expect(actions).toHaveLength(2);
     for (const line of actions) {
       expect(line).toMatch(/^[\w-]+\/[\w-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
     }
-    expect(step("actionlint", "actionlint")?.uses).toMatch(
-      /^docker:\/\/rhysd\/actionlint@sha256:[0-9a-f]{64}$/,
-    );
+    expect(step("actionlint")?.uses).toMatch(/^docker:\/\/rhysd\/actionlint@sha256:[0-9a-f]{64}$/);
   });
 
   it("pins the zizmor version and reports through annotations, not code scanning", () => {
-    expect(step("zizmor", "zizmor")?.with).toEqual({
+    expect(step("zizmor")?.with).toEqual({
       version: expect.stringMatching(/^\d+\.\d+\.\d+$/) as unknown,
       "advanced-security": false,
       annotations: true,

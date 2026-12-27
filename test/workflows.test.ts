@@ -1182,16 +1182,10 @@ describe("gates.yml messages", () => {
 });
 
 describe("ci.yml", () => {
-  it("runs Linux and Windows jobs on GitHub-hosted runners", () => {
-    const linux = "ubuntu-24.04";
-    expect(load("ci.yml").jobs).toMatchObject({
-      "harness-gates": { with: { "runs-on": linux } },
-      "windows-hooks": { "runs-on": "windows-latest" },
-      "consumer-versions": {
-        "runs-on": "${{ matrix.os }}",
-        strategy: { matrix: { os: [linux, "windows-latest"] } },
-      },
-    });
+  it("runs only the required gate, on a GitHub-hosted runner", () => {
+    const { jobs } = load("ci.yml") as { jobs: Record<string, unknown> };
+    expect(Object.keys(jobs)).toEqual(["harness-gates"]);
+    expect(jobs).toMatchObject({ "harness-gates": { with: { "runs-on": "ubuntu-24.04" } } });
   });
 
   it("allows only pull request events to cancel runs already in progress", () => {
@@ -1200,23 +1194,6 @@ describe("ci.yml", () => {
       "ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
     );
     expect(ci.concurrency["cancel-in-progress"]).toBe("${{ github.event_name == 'pull_request' }}");
-  });
-
-  it("bounds concurrent Windows hook launches and budgets Git fixture setup separately", () => {
-    const ci = load("ci.yml") as { jobs: { "windows-hooks": { steps: Step[] } } };
-    const run = ci.jobs["windows-hooks"].steps.find((step) =>
-      step.run?.includes("vitest run"),
-    )?.run;
-    expect(run?.split(/\s+/)).toEqual(
-      expect.arrayContaining([
-        "--maxWorkers=2",
-        "--maxConcurrency=1",
-        "--hookTimeout=30000",
-        "test/hook",
-        "test/cli/init.test.ts",
-        "test/cli/doctor.test.ts",
-      ]),
-    );
   });
 
   it("runs this repository through its own gate", () => {
@@ -1240,6 +1217,92 @@ describe("ci.yml", () => {
       expect(gate?.with.commands).toContain(
         `node dist/cli.mjs ${command} --base "$HARNESS_BASE_REF"`,
       );
+    }
+  });
+});
+
+describe("path-filtered workflows", () => {
+  interface Filtered {
+    on: { pull_request: { paths: string[] } } & Record<string, unknown>;
+    jobs: Record<string, { "runs-on": string; strategy?: unknown; steps: Step[] }>;
+  }
+  const windows = load("windows-hooks.yml") as unknown as Filtered;
+  const consumer = load("consumer-versions.yml") as unknown as Filtered;
+  const triggers = (workflow: Filtered, file: string): boolean =>
+    workflow.on.pull_request.paths.some((pattern) => path.matchesGlob(file, pattern));
+
+  it("runs on pull requests or by hand, never again on main", () => {
+    for (const workflow of [windows, consumer]) {
+      expect(Object.keys(workflow.on)).toEqual(["pull_request", "workflow_dispatch"]);
+    }
+  });
+
+  it("runs the Windows hook tests for code, tests and dependencies, not for docs", () => {
+    for (const file of [
+      "src/hook/runtime/io.ts",
+      "src/cli/doctor.ts",
+      "skills/any/SKILL.md",
+      "test/hook/paths.test.ts",
+      "test/hook-wiring/runtime-fixture.ts",
+      "test/cli/repo.ts",
+      "scripts/lib/oxlint-diagnostics.ts",
+      "pnpm-lock.yaml",
+      ".gitattributes",
+      ".github/workflows/windows-hooks.yml",
+    ]) {
+      expect(triggers(windows, file), file).toBe(true);
+    }
+    for (const file of ["README.md", "docs/hooks.md", ".github/workflows/ci.yml"]) {
+      expect(triggers(windows, file), file).toBe(false);
+    }
+  });
+
+  it("bounds concurrent Windows hook launches and budgets Git fixture setup separately", () => {
+    const hooks = windows.jobs["windows-hooks"];
+    expect(hooks?.["runs-on"]).toBe("windows-latest");
+    const run = hooks?.steps.find((step) => step.run?.includes("vitest run"))?.run;
+    expect(run?.split(/\s+/)).toEqual(
+      expect.arrayContaining([
+        "--maxWorkers=2",
+        "--maxConcurrency=1",
+        "--hookTimeout=30000",
+        "test/hook",
+        "test/cli/init.test.ts",
+        "test/cli/doctor.test.ts",
+      ]),
+    );
+  });
+
+  it("checks every consumer combination in one job per system when the gate changes", () => {
+    for (const file of [
+      ".github/workflows/gates.yml",
+      ".github/workflows/consumer-versions.yml",
+      "scripts/smoke-consumer.sh",
+      "package.json",
+      "pnpm-lock.yaml",
+      "pnpm-workspace.yaml",
+      ".gitattributes",
+    ]) {
+      expect(triggers(consumer, file), file).toBe(true);
+    }
+    const versions = consumer.jobs["consumer-versions"];
+    expect(versions?.strategy).toEqual({
+      "fail-fast": false,
+      matrix: { os: ["ubuntu-24.04", "windows-latest"] },
+    });
+    const script = versions?.steps.find((step) => step.run?.includes("smoke-consumer.sh"))?.run;
+    for (const failing of ["", "npm 0.4.0-alpha.0"]) {
+      // Stand in for the smoke script: list each combination and fail the selected one.
+      const stub = `bash() { echo "ran $2 $3"; [ "$2 $3" != "${failing}" ]; }\n${script}`;
+      const result = spawnSync("bash", ["-eo", "pipefail", "-c", stub], { encoding: "utf8" });
+      expect(result.stdout.match(/^ran .+$/gm)).toEqual([
+        "ran npm 0.4.0-alpha.0",
+        "ran npm 0.7.0-alpha.2",
+        "ran pnpm 0.4.0-alpha.0",
+        "ran pnpm 0.7.0-alpha.2",
+      ]);
+      expect(result.status).toBe(failing === "" ? 0 : 1);
+      expect(result.stdout.includes("::error")).toBe(failing !== "");
     }
   });
 });

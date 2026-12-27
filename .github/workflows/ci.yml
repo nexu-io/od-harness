@@ -1,3 +1,6 @@
+# The only required check. Windows, consumer and workflow checks run in their own files on the pull
+# requests that touch their inputs (windows-hooks.yml, consumer-versions.yml, workflow-lint.yml):
+# a workflow that a path filter skips takes no runner.
 name: CI
 
 on:
@@ -36,46 +39,3 @@ jobs:
         node dist/cli.mjs clones --base "$HARNESS_BASE_REF"
         node dist/cli.mjs unused --base "$HARNESS_BASE_REF"
         pnpm smoke
-  windows-hooks:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      # Two files can run together, but avoid launching five corpus cases per file.
-      # Git setup can exceed Vitest's 10 s hook timeout. Keep real hook deadlines intact.
-      - run: >-
-          pnpm exec vitest run --maxWorkers=2 --maxConcurrency=1 --hookTimeout=30000
-          test/hook test/cli/init.test.ts test/cli/doctor.test.ts
-
-  consumer-versions:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-        manager: [npm, pnpm]
-        version: ["0.4.0-alpha.0", "0.7.0-alpha.2"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - run: pnpm install --frozen-lockfile
-      - name: Check published CLI, hooks and both gate modes
-        shell: bash
-        env:
-          MANAGER: ${{ matrix.manager }}
-          VERSION: ${{ matrix.version }}
-        run: bash scripts/smoke-consumer.sh "$MANAGER" "$VERSION"

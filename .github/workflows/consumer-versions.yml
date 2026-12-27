@@ -1,0 +1,60 @@
+# Runs the gate script of gates.yml against published harness versions in disposable consumers.
+# It installs those versions from npm and never this checkout's source, but reads gates.yml with this
+# checkout's pnpm and yaml, so only the inputs below can change the result. One job per system runs every manager and version in turn.
+name: Consumer versions
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/gates.yml
+      - .github/workflows/consumer-versions.yml
+      - scripts/smoke-consumer.sh
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .gitattributes
+      - .node-version
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: consumer-versions-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  consumer-versions:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - name: Check published CLI, hooks and both gate modes
+        shell: bash
+        run: |
+          status=0
+          for manager in npm pnpm; do
+            for version in 0.4.0-alpha.0 0.7.0-alpha.2; do
+              echo "::group::$manager $version"
+              code=0
+              bash scripts/smoke-consumer.sh "$manager" "$version" || code=$?
+              echo "::endgroup::"
+              if [ "$code" -ne 0 ]; then
+                echo "::error title=consumer-versions::$manager with harness $version failed (exit $code). Its output is in the group above."
+                status=1
+              fi
+            done
+          done
+          exit "$status"

@@ -201,7 +201,7 @@ With `report-verdict: true`, the workflow publishes three outputs. An empty verd
 | `raw-exit`    | Corresponding status before advisory policy applies (`0`, `1` or `2`, respectively).           |
 | `has-notices` | `true` if gates reported notices or baseline maintenance warnings, independent of the verdict. |
 
-This repository's own workflows are linted by `.github/workflows/workflow-lint.yml` (actionlint with shellcheck, and zizmor; known findings are listed in `.github/zizmor.yml`), and Dependabot (`.github/dependabot.yml`) proposes updates of the pinned action SHAs once a week; the actionlint image digest and the zizmor version are updated by hand.
+This repository's own workflows are linted by `.github/workflows/workflow-lint.yml` on pull requests that change `.github` (actionlint with shellcheck, and zizmor; known findings are listed in `.github/zizmor.yml`), and Dependabot (`.github/dependabot.yml`) proposes updates of the pinned action SHAs once a week; the actionlint image digest and the zizmor version are updated by hand. Hook tests on Windows (`windows-hooks.yml`) and the published consumer versions (`consumer-versions.yml`) also run only on pull requests that change their inputs, or by hand.
 
 ## Versioning
 
